@@ -66,7 +66,8 @@ pub struct HttpLimits {
     /// is declared) before its first byte is read; a POST that does not fit is
     /// refused `503` with `Retry-After`. Peak resident memory for bodies is up to
     /// about twice this while bodies are being joined into one buffer. Must be at
-    /// least `max_json_bytes` ([`HttpLimits::with_overrides`] checks it).
+    /// least `max_json_bytes` and at most `u32::MAX` (4 GiB - 1)
+    /// ([`HttpLimits::with_overrides`] checks it).
     pub max_inflight_body_bytes: usize,
     /// POST bodies one principal may have in flight; the next is refused `429`
     /// with `Retry-After`, before its body is read.
