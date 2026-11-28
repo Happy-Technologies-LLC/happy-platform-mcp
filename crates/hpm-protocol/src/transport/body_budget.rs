@@ -914,7 +914,7 @@ mod tests {
         assert_eq!(budget.held_bytes(&alice()), 2 * U + 300);
         assert_eq!(budget.available(), 2 * U);
         // ...even when the global budget is empty.
-        let mut rest = budget.try_admit(&bob(), 2 * U).expect("bob takes the rest");
+        let rest = budget.try_admit(&bob(), 2 * U).expect("bob takes the rest");
         assert_eq!(budget.available(), 0);
         let mut again = admitted_with_cost(&budget, &alice(), 0, SMALL_CHARGE);
         assert!(again.retain().is_ok());
