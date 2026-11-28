@@ -522,7 +522,12 @@ async fn repeated_auth_failures_are_rate_limited() {
         assert_eq!(r.status, 401);
     }
     let r = authed(s.addr, "GET", "/health", &[], b"").await;
-    assert_eq!(r.status, 429, "even a valid token is refused while limited");
+    assert_eq!(
+        r.status, 200,
+        "a valid token is never refused by the limiter"
+    );
+    let r = send(s.addr, "GET", "/health", &[("Authorization", &wrong)], b"").await;
+    assert_eq!(r.status, 429, "a further failed attempt is limited");
     assert_eq!(
         r.json(),
         json!({"error": "Too many failed authentication attempts"})
@@ -532,6 +537,31 @@ async fn repeated_auth_failures_are_rate_limited() {
         .and_then(|v| v.parse().ok())
         .expect("retry-after");
     assert!((1..=60).contains(&retry));
+    // A locked peer's token-less request still gets the ordinary 401 challenge.
+    let r = send(s.addr, "GET", "/health", &[], b"").await;
+    assert_eq!(r.status, 401);
+    assert_eq!(r.header("www-authenticate").as_deref(), Some("Bearer"));
+}
+
+// F-LIM: requests without an Authorization header are not failures and never exhaust the budget.
+#[tokio::test]
+async fn tokenless_requests_do_not_consume_the_failure_budget() {
+    let limits = HttpLimits {
+        auth_failure_limit: 2,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    for _ in 0..10 {
+        let r = send(s.addr, "GET", "/health", &[], b"").await;
+        assert_eq!(r.status, 401);
+    }
+    let wrong = format!("Bearer {}", "f".repeat(64));
+    for _ in 0..2 {
+        let r = send(s.addr, "GET", "/health", &[("Authorization", &wrong)], b"").await;
+        assert_eq!(r.status, 401);
+    }
+    let r = send(s.addr, "GET", "/health", &[("Authorization", &wrong)], b"").await;
+    assert_eq!(r.status, 429);
 }
 
 // 'serves /health and /instances to authenticated callers'

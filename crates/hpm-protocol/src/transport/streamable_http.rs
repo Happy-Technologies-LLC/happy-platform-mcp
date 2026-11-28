@@ -541,8 +541,8 @@ async fn guard(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Res
 /// RFC 9728 well-known path of the protected-resource metadata.
 const RESOURCE_METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
 
-/// Failure limiter → Host → Origin → (metadata) → authenticator → eviction check;
-/// inserts the verified identity.
+/// Host → Origin → (metadata) → authenticator → failure limiter (failed attempts
+/// only) → eviction check; inserts the verified identity.
 async fn front_guard(front: &FrontDoor, mut req: Request, next: Next) -> Response {
     let Some(ConnectInfo(addrs)) = req.extensions().get::<ConnectInfo<PeerAddrs>>().copied() else {
         // Served without connect info: no Host or peer basis, fail closed.
@@ -550,9 +550,6 @@ async fn front_guard(front: &FrontDoor, mut req: Request, next: Next) -> Respons
     };
     let peer = peer_key(addrs.remote.ip());
     let now = Instant::now();
-    if let Some(retry) = front.auth_failures.retry_after_seconds(&peer, now) {
-        return too_many_failures(retry);
-    }
     let h = req.headers();
     if !host_allowed(h, addrs.local, &front.allowed_hosts) {
         return json_error(StatusCode::FORBIDDEN, "Host not allowed");
@@ -578,9 +575,16 @@ async fn front_guard(front: &FrontDoor, mut req: Request, next: Next) -> Respons
     let identity = match verdict {
         Ok(identity) => identity,
         Err(challenge) => {
-            if challenge.counts_as_failure && !front.auth_failures.record_failure(&peer, now) {
-                let window = front.auth_failures.window().as_millis().div_ceil(1000) as u64;
-                return too_many_failures(window);
+            if challenge.counts_as_failure {
+                // Only a failed attempt is limited (a request that authenticates is
+                // never refused here): past the budget it is answered 429, not 401.
+                if let Some(retry) = front.auth_failures.retry_after_seconds(&peer, now) {
+                    return too_many_failures(retry);
+                }
+                if !front.auth_failures.record_failure(&peer, now) {
+                    let window = front.auth_failures.window().as_millis().div_ceil(1000) as u64;
+                    return too_many_failures(window);
+                }
             }
             let msg = match challenge.status {
                 StatusCode::UNAUTHORIZED => "Unauthorized",
@@ -1337,8 +1341,10 @@ mod tests {
         let bad = send(&app, Method::POST, "/probe", Some("Bearer nope")).await;
         assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(www(&bad), Some("Bearer"));
-        // Third failure trips the limiter (limit 2), then the peer is locked out.
-        let limited = send(&app, Method::POST, "/probe", None).await;
+        let bad = send(&app, Method::POST, "/probe", Some("Bearer nope")).await;
+        assert_eq!(bad.status(), StatusCode::UNAUTHORIZED);
+        // Third failed attempt: the budget (limit 2) is spent, so it is answered 429.
+        let limited = send(&app, Method::POST, "/probe", Some("Bearer nope")).await;
         assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(
             limited
@@ -1347,6 +1353,7 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("60")
         );
+        // The limiter bounds failed attempts only: a valid token still passes.
         let ok_but_locked = send(
             &app,
             Method::POST,
@@ -1354,7 +1361,98 @@ mod tests {
             Some(&format!("Bearer {TOKEN}")),
         )
         .await;
-        assert_eq!(ok_but_locked.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(ok_but_locked.status(), StatusCode::OK);
+    }
+
+    /// Locks the shared peer with `n` bad tokens (limit `n`): the first `n` answer 401,
+    /// the next presented-and-rejected token answers 429.
+    async fn lock_peer(app: &Router, n: u32) {
+        for i in 1..=n {
+            let r = send(app, Method::POST, "/probe", Some(&format!("Bearer bad{i}"))).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "bad token #{i}");
+        }
+        let r = send(app, Method::POST, "/probe", Some("Bearer bad-after")).await;
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            r.headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("60")
+        );
+    }
+
+    // Bad tokens still give ten 401s and then 429 (default budget), with a Retry-After.
+    #[tokio::test]
+    async fn ten_bad_tokens_then_429() {
+        let token = ApiToken::parse(Some(TOKEN)).expect("token");
+        let app = app(front(Arc::new(StaticBearerAuthenticator::new(token)), 10));
+        lock_peer(&app, 10).await;
+    }
+
+    // F-LIM: behind a load balancer every client shares one peer address. While that
+    // address is locked by bad tokens, a caller with a valid token is served.
+    #[tokio::test]
+    async fn valid_token_is_served_while_the_shared_peer_is_locked() {
+        let token = ApiToken::parse(Some(TOKEN)).expect("token");
+        let app = app(front(Arc::new(StaticBearerAuthenticator::new(token)), 10));
+        lock_peer(&app, 10).await;
+        let good = format!("Bearer {TOKEN}");
+        for method in [Method::POST, Method::GET] {
+            let r = send(&app, method.clone(), "/probe", Some(&good)).await;
+            assert_eq!(r.status(), StatusCode::OK, "{method} with a valid token");
+        }
+    }
+
+    // Requests without an `Authorization` header (a client starting discovery) are not
+    // failures: any number of them leaves the budget untouched, and each is answered 401
+    // with the challenge.
+    #[tokio::test]
+    async fn tokenless_requests_do_not_consume_the_budget() {
+        let token = ApiToken::parse(Some(TOKEN)).expect("token");
+        let app = app(front(Arc::new(StaticBearerAuthenticator::new(token)), 10));
+        for _ in 0..50 {
+            let r = send(&app, Method::GET, "/probe", None).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(www(&r), Some("Bearer"));
+        }
+        // The full budget of ten bad tokens is still available.
+        lock_peer(&app, 10).await;
+    }
+
+    // A locked peer's token-less request still gets the ordinary 401 challenge, not 429,
+    // so a new client behind the shared address can start discovery.
+    #[tokio::test]
+    async fn tokenless_request_gets_the_challenge_while_the_peer_is_locked() {
+        let token = ApiToken::parse(Some(TOKEN)).expect("token");
+        let app = app(front(Arc::new(StaticBearerAuthenticator::new(token)), 10));
+        lock_peer(&app, 10).await;
+        let r = send(&app, Method::GET, "/probe", None).await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(www(&r), Some("Bearer"));
+        assert_eq!(body(r).await, r#"{"error":"Unauthorized"}"#);
+    }
+
+    // Host and Origin are checked before the limiter: a locked peer with a foreign Host
+    // is answered 403 (it was 429 before the limiter moved behind the authenticator).
+    #[tokio::test]
+    async fn host_and_origin_are_refused_before_the_limiter() {
+        let token = ApiToken::parse(Some(TOKEN)).expect("token");
+        let app = app(front(Arc::new(StaticBearerAuthenticator::new(token)), 10));
+        lock_peer(&app, 10).await;
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri("/probe")
+            .header(header::HOST, "evil.example")
+            .header(header::AUTHORIZATION, "Bearer bad")
+            .body(Body::empty())
+            .expect("request");
+        let local: SocketAddr = LOCAL.parse().expect("addr");
+        req.extensions_mut().insert(ConnectInfo(PeerAddrs {
+            local,
+            remote: "127.0.0.1:50000".parse().expect("addr"),
+        }));
+        let r = app.clone().oneshot(req).await.expect("infallible");
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
@@ -1400,9 +1498,10 @@ mod tests {
             www(&r),
             Some(format!("Bearer resource_metadata=\"{METADATA_URL}\"").as_str())
         );
-        // The 401 counted: the peer is now limited before the authenticator runs.
+        // The 401 counted (the custom authenticator reports every 401 as a failure): the
+        // peer's budget is spent, so the next failed attempt is answered 429.
         let r = send(&app, Method::POST, "/probe", None).await;
         assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(custom.calls.load(Ordering::SeqCst), 4);
+        assert_eq!(custom.calls.load(Ordering::SeqCst), 5);
     }
 }

@@ -18,7 +18,8 @@ use zeroize::Zeroizing;
 use super::limits::ConfigError;
 
 /// What an [`HttpAuthenticator`] sees of a request. The front guard has already
-/// passed the failure limiter and the Host and Origin checks; no body has been read.
+/// passed the Host and Origin checks; no body has been read. The failure limiter
+/// has not run: a request that authenticates is never refused by it.
 #[derive(Clone, Copy, Debug)]
 pub struct AuthRequest<'a> {
     pub headers: &'a HeaderMap,
@@ -35,14 +36,29 @@ pub struct AuthChallenge {
     /// 401 or 403 (503 for fail-closed).
     pub status: StatusCode,
     pub www_authenticate: HeaderValue,
-    /// 401s count toward the per-peer failure limiter; 403/503 do not.
+    /// Whether the refusal counts toward the per-peer failure limiter: a 401 for a
+    /// credential that was presented and rejected does; a 401 for a missing
+    /// credential, 403 and 503 do not.
     pub counts_as_failure: bool,
 }
 
 impl AuthChallenge {
     /// 401 with a bare `Bearer` challenge, or `Bearer resource_metadata="<url>"`
-    /// when a protected-resource metadata URL is configured. Counts as a failure.
+    /// when a protected-resource metadata URL is configured. Counts as a failure:
+    /// use it when a credential was presented and rejected.
     pub fn unauthorized(resource_metadata: Option<&str>) -> Self {
+        Self::challenge(resource_metadata, true)
+    }
+
+    /// The same 401 challenge for a request that presented no credential at all
+    /// (no `Authorization` header). Does **not** count as a failure: nothing was
+    /// guessed, and a client discovering the authorization server starts exactly
+    /// this way, so behind a shared address such probes must not lock each other out.
+    pub fn credentials_missing(resource_metadata: Option<&str>) -> Self {
+        Self::challenge(resource_metadata, false)
+    }
+
+    fn challenge(resource_metadata: Option<&str>, counts_as_failure: bool) -> Self {
         let www_authenticate = resource_metadata
             .and_then(|url| {
                 HeaderValue::from_str(&format!("Bearer resource_metadata=\"{url}\"")).ok()
@@ -51,7 +67,7 @@ impl AuthChallenge {
         Self {
             status: StatusCode::UNAUTHORIZED,
             www_authenticate,
-            counts_as_failure: true,
+            counts_as_failure,
         }
     }
 }
@@ -92,6 +108,9 @@ impl HttpAuthenticator for StaticBearerAuthenticator {
     ) -> BoxFut<'a, Result<VerifiedHttpIdentity, AuthChallenge>> {
         let result = if self.token.matches(req.headers) {
             Ok(operator_identity(&self.token))
+        } else if !req.headers.contains_key(header::AUTHORIZATION) {
+            // No credential was presented, so nothing was guessed: not a failure.
+            Err(AuthChallenge::credentials_missing(None))
         } else {
             Err(AuthChallenge::unauthorized(None))
         };
