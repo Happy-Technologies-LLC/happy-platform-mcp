@@ -15,6 +15,15 @@
 //! [`exceeds_json_nodes`]): the parsed `Value` is many times the size of its text
 //! (36-90x for the densest shapes), and the count bounds that.
 //!
+//! A request that is outstanding (a JSON-RPC call whose response has not been sent)
+//! keeps its arguments in memory until it ends, long after the body was handed to
+//! the MCP engine and its count slot was returned. It is charged to the same
+//! per-principal share and global budget for that time (see
+//! [`BodyPermit::retain`]): an estimate of the memory it holds, taken from the
+//! body's size and structural token count, and released when the response is sent,
+//! the request is cancelled or the session closes. A call that does not fit is
+//! refused like a body that does not fit.
+//!
 //! A refusal is immediate: nothing queues while holding memory.
 
 use std::collections::HashMap;
@@ -25,7 +34,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use hpm_types::context::Principal;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 
 use super::json_error;
 use super::limits::HttpLimits;
@@ -41,7 +50,7 @@ pub(crate) enum Refused {
 
 /// The global byte budget and the per-principal counts. One per listener.
 pub(crate) struct BodyBudget {
-    bytes: Arc<Semaphore>,
+    bytes: Semaphore,
     total: usize,
     per_principal: usize,
     /// Reserved bytes one principal may hold: `max(max_json_bytes, total / 8)`, so
@@ -53,37 +62,113 @@ pub(crate) struct BodyBudget {
 /// What one principal has in flight.
 #[derive(Clone, Copy, Default)]
 struct Held {
+    /// Bodies being read.
     bodies: usize,
+    /// Bytes reserved by the bodies being read.
     bytes: usize,
+    /// Bytes charged to outstanding requests. Counted apart from `bytes`, so a
+    /// principal whose calls are all outstanding can still send a small message
+    /// (a cancel, a ping): each kind is capped at the principal's share.
+    retained: usize,
 }
 
-/// Holds a body's share of the budget; dropping it returns the bytes and the
-/// principal's slot.
-#[must_use = "dropping the permit releases the body's share of the budget"]
+/// Bytes of memory a request is assumed to hold per byte of its body while it is
+/// outstanding: the buffer, the engine's parse, the handler's arguments and the
+/// copy the dispatcher keeps for its audit record.
+const COPIES_PER_BODY_BYTE: usize = 4;
+/// Bytes assumed per structural token, per copy: a parsed `Value` costs tens of
+/// bytes for each element or member whatever the text length.
+const BYTES_PER_NODE: usize = 256;
+
+/// The estimated memory held by an outstanding request of `len` body bytes and
+/// `nodes` structural tokens.
+fn retained_cost(len: usize, nodes: usize) -> usize {
+    len.saturating_mul(COPIES_PER_BODY_BYTE)
+        .saturating_add(nodes.saturating_mul(BYTES_PER_NODE))
+}
+
+/// Holds a share of the budget; dropping it returns the bytes and the
+/// principal's slot. A permit starts as one body in flight (a count slot and its
+/// reservation); [`BodyPermit::retain`] splits off the part an outstanding request
+/// keeps.
+#[must_use = "dropping the permit releases its share of the budget"]
 pub(crate) struct BodyPermit {
-    _bytes: OwnedSemaphorePermit,
     budget: Arc<BodyBudget>,
     principal: Principal,
-    charge: usize,
+    /// Count slots held: 1 for a body being read, 0 for a retained charge.
+    bodies: usize,
+    /// Bytes held against the principal's share and the global budget.
+    bytes: usize,
+    /// Whether `bytes` is the charge of an outstanding request rather than the
+    /// reservation of a body being read.
+    retained: bool,
+    /// What the request will hold once it is outstanding, from its body.
+    cost: usize,
 }
 
 impl Drop for BodyPermit {
     fn drop(&mut self) {
         // The map holds plain counters that are updated in one step, so a lock
         // poisoned by a panic elsewhere is still consistent: recover it rather
-        // than leak this body's share.
+        // than leak this share.
         let mut open = self
             .budget
             .open
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(h) = open.get_mut(&self.principal) {
-            h.bodies -= 1;
-            h.bytes -= self.charge;
-            if h.bodies == 0 {
+            h.bodies -= self.bodies;
+            if self.retained {
+                h.retained -= self.bytes;
+            } else {
+                h.bytes -= self.bytes;
+            }
+            if h.bodies == 0 && h.bytes == 0 && h.retained == 0 {
                 open.remove(&self.principal);
             }
         }
+        self.budget.bytes.add_permits(self.bytes);
+    }
+}
+
+impl BodyPermit {
+    /// Turns this body's reservation into the charge of an outstanding request:
+    /// the reservation is returned and the returned permit holds the request's
+    /// estimated memory (no count slot), to be kept until the request ends. The
+    /// charge is capped at the principal's share and the whole budget, so a
+    /// request that is too large for them alone is still admitted when nothing
+    /// else of the principal's is outstanding; the share limits the principal's
+    /// outstanding requests, as it limits its bodies being read. When it does not fit, nothing changes and `self` still
+    /// holds its reservation.
+    pub(crate) fn retain(&mut self) -> Result<BodyPermit, Refused> {
+        let budget = &self.budget;
+        let charge = self.cost.min(budget.per_principal_bytes).min(budget.total);
+        let mut open = budget.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = open.get(&self.principal).copied().unwrap_or_default();
+        if held.retained + charge > budget.per_principal_bytes {
+            return Err(Refused::Principal);
+        }
+        if charge > self.bytes {
+            budget
+                .bytes
+                .try_acquire_many(u32::try_from(charge - self.bytes).unwrap_or(u32::MAX))
+                .map_err(|_| Refused::Global)?
+                .forget();
+        } else {
+            budget.bytes.add_permits(self.bytes - charge);
+        }
+        let h = open.entry(self.principal.clone()).or_default();
+        h.bytes -= self.bytes;
+        h.retained += charge;
+        self.bytes = 0;
+        Ok(BodyPermit {
+            budget: budget.clone(),
+            principal: self.principal.clone(),
+            bodies: 0,
+            bytes: charge,
+            retained: true,
+            cost: 0,
+        })
     }
 }
 
@@ -91,7 +176,7 @@ impl BodyBudget {
     pub(crate) fn new(limits: &HttpLimits) -> Arc<Self> {
         let total = limits.max_inflight_body_bytes.min(Semaphore::MAX_PERMITS);
         Arc::new(Self {
-            bytes: Arc::new(Semaphore::new(total)),
+            bytes: Semaphore::new(total),
             total,
             per_principal: limits.max_inflight_bodies_per_principal,
             per_principal_bytes: limits.max_json_bytes.max(total / 8),
@@ -114,19 +199,20 @@ impl BodyBudget {
         if held.bodies >= self.per_principal || held.bytes + charge > self.per_principal_bytes {
             return Err(Refused::Principal);
         }
-        let bytes = self
-            .bytes
-            .clone()
-            .try_acquire_many_owned(permits)
-            .map_err(|_| Refused::Global)?;
+        self.bytes
+            .try_acquire_many(permits)
+            .map_err(|_| Refused::Global)?
+            .forget();
         let h = open.entry(principal.clone()).or_default();
         h.bodies += 1;
         h.bytes += charge;
         Ok(BodyPermit {
-            _bytes: bytes,
             budget: self.clone(),
             principal: principal.clone(),
-            charge,
+            bodies: 1,
+            bytes: charge,
+            retained: false,
+            cost: 0,
         })
     }
 
@@ -145,6 +231,16 @@ impl BodyBudget {
             .get(principal)
             .map_or(0, |h| h.bodies)
     }
+
+    /// Bytes held by `principal`: bodies being read plus outstanding requests.
+    #[cfg(test)]
+    fn held_bytes(&self, principal: &Principal) -> usize {
+        self.open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(principal)
+            .map_or(0, |h| h.bytes + h.retained)
+    }
 }
 
 /// The declared body length, when the header is a single plain number.
@@ -156,13 +252,14 @@ fn declared_length(headers: &HeaderMap) -> Option<usize> {
     v.to_str().ok()?.trim().parse().ok()
 }
 
-/// Whether `body` holds more than `max` structural JSON tokens (`[`, `{`, `,`,
-/// `:`) outside strings. Every parsed value costs at least one of them, so the
-/// count bounds the size of the parsed tree (and of any other parse of the same
-/// text) to a small multiple of `max`, whatever the shape of the body. A string
-/// is skipped whole, honouring backslash escapes, so its content is never counted. Text that
-/// is not valid JSON may count either way: the parser refuses it afterwards.
-pub(crate) fn exceeds_json_nodes(body: &[u8], max: usize) -> bool {
+/// The number of structural JSON tokens (`[`, `{`, `,`, `:`) outside strings in
+/// `body`, or `None` when there are more than `max`. Every parsed value costs at
+/// least one of them, so the count bounds the size of the parsed tree (and of any
+/// other parse of the same text) to a small multiple of `max`, whatever the shape
+/// of the body. A string is skipped whole, honouring backslash escapes, so its
+/// content is never counted. Text that is not valid JSON may count either way: the
+/// parser refuses it afterwards.
+pub(crate) fn json_node_count(body: &[u8], max: usize) -> Option<usize> {
     let mut nodes = 0usize;
     let mut in_string = false;
     let mut bytes = body.iter();
@@ -181,14 +278,14 @@ pub(crate) fn exceeds_json_nodes(body: &[u8], max: usize) -> bool {
                 b'[' | b'{' | b',' | b':' => {
                     nodes += 1;
                     if nodes > max {
-                        return true;
+                        return None;
                     }
                 }
                 _ => {}
             }
         }
     }
-    false
+    Some(nodes)
 }
 
 fn refusal(status: StatusCode, msg: &str) -> Response {
@@ -196,6 +293,15 @@ fn refusal(status: StatusCode, msg: &str) -> Response {
     r.headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
     r
+}
+
+/// The response to a refusal: `429` when the principal is over its own cap, `503`
+/// when the listener as a whole has no room.
+pub(crate) fn refused_response(why: Refused) -> Response {
+    match why {
+        Refused::Principal => principal_refused(),
+        Refused::Global => global_refused(),
+    }
 }
 
 /// `429`: this principal is over its own cap, so it is the one to slow down (the
@@ -218,7 +324,9 @@ fn global_refused() -> Response {
 }
 
 /// Admits the body of one POST, reads it under the read deadline and returns the
-/// bytes with the permit that must be held for as long as they are. The body is
+/// bytes with the permit that must be held for as long as they are; the permit
+/// also knows what the request will hold if it becomes outstanding (see
+/// [`BodyPermit::retain`]). The body is
 /// not polled until it is admitted. A body with more than `max_json_nodes`
 /// structural tokens is refused `413` after the read. Every error is the response
 /// to send.
@@ -238,12 +346,9 @@ pub(crate) async fn read_body(
         )));
     }
     let charge = declared.unwrap_or(limits.max_json_bytes);
-    let permit = budget
+    let mut permit = budget
         .try_admit(principal, charge)
-        .map_err(|why| match why {
-            Refused::Principal => principal_refused(),
-            Refused::Global => global_refused(),
-        })?;
+        .map_err(refused_response)?;
     // The reservation is the declared length, so the read may not exceed it.
     let read = axum::body::to_bytes(body, declared.unwrap_or(limits.max_json_bytes));
     let deadline: Duration = limits.body_read_timeout.min(limits.request_timeout);
@@ -256,10 +361,16 @@ pub(crate) async fn read_body(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Request body too large",
         ))),
-        Ok(Ok(bytes)) if exceeds_json_nodes(&bytes, limits.max_json_nodes) => Err(Box::new(
-            json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too complex"),
-        )),
-        Ok(Ok(bytes)) => Ok((bytes, permit)),
+        Ok(Ok(bytes)) => {
+            let Some(nodes) = json_node_count(&bytes, limits.max_json_nodes) else {
+                return Err(Box::new(json_error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Request body too complex",
+                )));
+            };
+            permit.cost = retained_cost(bytes.len(), nodes);
+            Ok((bytes, permit))
+        }
     }
 }
 
@@ -274,6 +385,10 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+
+    fn exceeds_json_nodes(body: &[u8], max: usize) -> bool {
+        json_node_count(body, max).is_none()
+    }
 
     /// A body fed by hand: nothing arrives until the test sends a chunk, and it
     /// ends when the sender is dropped.
@@ -619,6 +734,138 @@ mod tests {
         assert_eq!(budget.available(), 0);
         let r = read_body(&budget, &l, &alice(), &length(1), Body::from("x")).await;
         assert_eq!(status(r), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// A permit for a body of `declared` bytes that will hold `cost` once outstanding.
+    fn admitted_with_cost(
+        budget: &Arc<BodyBudget>,
+        who: &Principal,
+        declared: usize,
+        cost: usize,
+    ) -> BodyPermit {
+        let mut p = budget.try_admit(who, declared).expect("admit");
+        p.cost = cost;
+        p
+    }
+
+    #[test]
+    fn retain_swaps_the_reservation_for_the_request_charge() {
+        let l = limits(10_000, 8);
+        let budget = BodyBudget::new(&l);
+        let mut body = admitted_with_cost(&budget, &alice(), 100, 400);
+        assert_eq!(
+            (budget.available(), budget.held_bytes(&alice())),
+            (9_900, 100)
+        );
+        let charge = body.retain().expect("retain");
+        // The reservation went back; the charge replaced it.
+        assert_eq!(
+            (budget.available(), budget.held_bytes(&alice())),
+            (9_600, 400)
+        );
+        assert_eq!(budget.in_flight(&alice()), 1);
+        // The body's count slot is returned when the body is, the bytes stay charged.
+        drop(body);
+        assert_eq!(budget.in_flight(&alice()), 0);
+        assert_eq!(
+            (budget.available(), budget.held_bytes(&alice())),
+            (9_600, 400)
+        );
+        // A cost below the reservation returns the difference.
+        let mut small = admitted_with_cost(&budget, &bob(), 300, 100);
+        let small_charge = small.retain().expect("retain");
+        assert_eq!(budget.held_bytes(&bob()), 100);
+        drop((small, small_charge));
+        drop(charge);
+        assert_eq!(
+            (budget.available(), budget.held_bytes(&alice())),
+            (10_000, 0)
+        );
+        assert_eq!(budget.held_bytes(&bob()), 0);
+    }
+
+    #[test]
+    fn outstanding_charges_are_capped_per_principal_and_come_back() {
+        // Budget 8000, json cap 1000: a principal's share is max(1000, 8000 / 8) = 1000.
+        let l = HttpLimits {
+            max_json_bytes: 1000,
+            ..limits(8_000, 8)
+        };
+        let budget = BodyBudget::new(&l);
+        let mut first = admitted_with_cost(&budget, &alice(), 100, 600);
+        let first_charge = first.retain().expect("first fits");
+        let mut second = admitted_with_cost(&budget, &alice(), 100, 600);
+        // 600 + 600 > 1000: refused as alice's own doing, and nothing changed.
+        assert_eq!(second.retain().err(), Some(Refused::Principal));
+        assert_eq!(budget.held_bytes(&alice()), 700);
+        // Another principal has its own share.
+        let mut other = admitted_with_cost(&budget, &bob(), 100, 600);
+        let other_charge = other.retain().expect("bob fits");
+        // The first charge ends: the second now fits.
+        drop(first_charge);
+        let second_charge = second.retain().expect("fits after the first ended");
+        assert_eq!(budget.held_bytes(&alice()), 600);
+        drop((second_charge, other_charge));
+        drop((first, second, other));
+        assert_eq!(budget.available(), 8_000);
+    }
+
+    #[test]
+    fn outstanding_charges_are_taken_from_the_global_budget() {
+        let l = HttpLimits {
+            max_json_bytes: 1000,
+            ..limits(1_000, 8)
+        };
+        let budget = BodyBudget::new(&l);
+        let mut a = admitted_with_cost(&budget, &alice(), 100, 900);
+        let a_charge = a.retain().expect("alice fits");
+        assert_eq!(budget.available(), 100);
+        let mut b = admitted_with_cost(&budget, &bob(), 50, 600);
+        // Bob is within his share, but the budget has no room: 503 for the listener.
+        assert_eq!(b.retain().err(), Some(Refused::Global));
+        assert_eq!(budget.available(), 50);
+        drop(a_charge);
+        assert!(b.retain().is_ok());
+    }
+
+    #[test]
+    fn a_charge_above_the_share_is_clamped_so_one_request_is_still_admitted() {
+        let l = HttpLimits {
+            max_json_bytes: 100,
+            ..limits(800, 8)
+        };
+        let budget = BodyBudget::new(&l);
+        let mut big = admitted_with_cost(&budget, &alice(), 10, 5_000);
+        let charge = big.retain().expect("clamped to the share");
+        assert_eq!(budget.held_bytes(&alice()), 100);
+        // ...and it takes the whole share: a second outstanding request waits for
+        // it, while a small message is still read.
+        let mut next = admitted_with_cost(&budget, &alice(), 10, 5_000);
+        assert_eq!(next.retain().err(), Some(Refused::Principal));
+        let small = budget
+            .try_admit(&alice(), 10)
+            .expect("a small message is read");
+        drop(small);
+        drop(charge);
+        assert!(next.retain().is_ok());
+        drop(big);
+    }
+
+    #[tokio::test]
+    async fn a_read_body_knows_what_it_will_hold() {
+        let l = limits(1 << 20, 8);
+        let budget = BodyBudget::new(&l);
+        let text = r#"{"a":[1,2]}"#;
+        let (bytes, permit) =
+            read_body(&budget, &l, &alice(), &length(text.len()), Body::from(text))
+                .await
+                .expect("read");
+        // `{`, `:`, `[` and `,`: four structural tokens.
+        assert_eq!(
+            permit.cost,
+            bytes.len() * COPIES_PER_BODY_BYTE + 4 * BYTES_PER_NODE
+        );
+        assert_eq!(retained_cost(usize::MAX, usize::MAX), usize::MAX);
     }
 
     #[test]

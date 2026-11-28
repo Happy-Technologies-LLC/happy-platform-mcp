@@ -29,6 +29,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, WriteHalf};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
+use super::body_budget::{BodyPermit, refused_response};
 use super::expiry::StreamDeadline;
 use super::json_error;
 use super::limits::{HttpLimits, StreamPermit};
@@ -131,7 +132,9 @@ pub(crate) fn cancelled_request_key(m: &Value) -> Option<String> {
 
 #[derive(Default)]
 struct Outstanding {
-    keys: HashSet<String>,
+    /// Each outstanding request with its byte charge (see `BodyPermit::retain`),
+    /// which is returned when the entry is removed or the session closes.
+    keys: HashMap<String, BodyPermit>,
     /// Set by `close` under the same lock: no key is reserved after the session's
     /// accounting was released.
     closed: bool,
@@ -237,24 +240,29 @@ impl SseSessions {
         // Exactly when the session ends (LIM-S-06).
         drop(session.permit.lock().ok().and_then(|mut p| p.take()));
         session.posts.close();
-        let n = session.outstanding.lock().map_or(0, |mut o| {
-            o.closed = true;
-            let n = o.keys.len();
-            o.keys.clear();
-            n
-        });
-        self.global.release(n);
+        // Taken out under the lock and dropped after it, so the charges go back
+        // to the budget without holding the session's lock.
+        let released = session.outstanding.lock().map_or_else(
+            |_| HashMap::new(),
+            |mut o| {
+                o.closed = true;
+                std::mem::take(&mut o.keys)
+            },
+        );
+        self.global.release(released.len());
+        drop(released);
         if let Ok(mut c) = session.cancelled.lock() {
             c.clear();
         }
     }
 
     fn release_outstanding(&self, session: &Session, key: &str) {
-        if session
+        let charge = session
             .outstanding
             .lock()
-            .is_ok_and(|mut o| o.keys.remove(key))
-        {
+            .ok()
+            .and_then(|mut o| o.keys.remove(key));
+        if charge.is_some() {
             self.global.release(1);
         }
     }
@@ -423,14 +431,17 @@ impl SseSessions {
         r
     }
 
-    /// `POST /mcp?sessionId=<id>`. `body` is the raw request body; `identity` is
-    /// the verified identity of this request.
-    pub async fn post(
+    /// `POST /mcp?sessionId=<id>`. `body` is the raw request body and `permit` its
+    /// admission (held while the request waits for its turn; a request that stays
+    /// outstanding keeps a byte charge until it ends); `identity` is the verified
+    /// identity of this request.
+    pub(crate) async fn post(
         &self,
         session_id: &str,
         identity: &VerifiedHttpIdentity,
         headers: &HeaderMap,
         body: Bytes,
+        permit: BodyPermit,
     ) -> Response {
         let Some(session) = self.get(session_id) else {
             // Recorded deviation (plan §5.3 rule 7): 404, 6.2.0 answered 400.
@@ -488,25 +499,26 @@ impl SseSessions {
             )
                 .into_response();
         }
-        self.dispatch(&session, message).await
+        self.dispatch(&session, message, permit).await
     }
 
-    async fn dispatch(&self, session: &Session, message: Value) -> Response {
-        // Only messages rmcp will accept may reserve a slot: rmcp answers malformed
-        // ones without their id, which would never release it (review M3).
-        if serde_json::from_value::<ClientJsonRpcMessage>(message.clone()).is_err() {
-            return json_error(StatusCode::BAD_REQUEST, "Invalid message");
-        }
-        let mut line = message.to_string().into_bytes();
-        // What the rest needs from the message is read now so the `Value` (many
-        // times the size of its text) is dropped before the writer lock is awaited.
-        let cancelled = cancelled_request_key(&message);
-        let request_key = json_rpc_request_key(&message);
-        drop(message);
-        if line.len() >= MAX_LINE_BYTES {
-            return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large");
-        }
-        line.push(b'\n');
+    async fn dispatch(
+        &self,
+        session: &Session,
+        message: Value,
+        mut permit: BodyPermit,
+    ) -> Response {
+        // The message is consumed by a function that cannot await, so the `Value`
+        // (many times the size of its text) cannot be alive while the writer lock
+        // is awaited below.
+        let Prepared {
+            line,
+            cancelled,
+            request_key,
+        } = match prepare(message) {
+            Ok(p) => p,
+            Err(refusal) => return *refusal,
+        };
         // F3/C7: the notification reaches rmcp, which cancels the handler and drops
         // its response, so the slot is released now. A response rmcp sent before
         // it saw the cancel is discarded via `cancelled`; that set is bounded and
@@ -515,7 +527,7 @@ impl SseSessions {
             && session
                 .outstanding
                 .lock()
-                .is_ok_and(|o| o.keys.contains(&key))
+                .is_ok_and(|o| o.keys.contains_key(&key))
         {
             if let Ok(mut c) = session.cancelled.lock() {
                 if c.len() >= self.limits.max_outstanding_requests_per_session {
@@ -535,18 +547,29 @@ impl SseSessions {
             if o.closed {
                 return json_error(StatusCode::NOT_FOUND, SESSION_REFUSED);
             }
-            if o.keys.contains(key) {
+            if o.keys.contains_key(key) {
                 return json_error(StatusCode::BAD_REQUEST, "Duplicate request id");
             }
-            if o.keys.len() >= self.limits.max_outstanding_requests_per_session
-                || !self.global.reserve()
-            {
+            if o.keys.len() >= self.limits.max_outstanding_requests_per_session {
                 return json_error(
                     StatusCode::TOO_MANY_REQUESTS,
                     "Too many outstanding requests",
                 );
             }
-            o.keys.insert(key.clone());
+            // The request keeps its arguments in memory until its response or
+            // cancel: charge them to the principal's share and the budget. The
+            // count slot of `permit` is returned when this call ends.
+            let charge = match permit.retain() {
+                Ok(c) => c,
+                Err(why) => return refused_response(why),
+            };
+            if !self.global.reserve() {
+                return json_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many outstanding requests",
+                );
+            }
+            o.keys.insert(key.clone(), charge);
             if let Ok(mut c) = session.cancelled.lock() {
                 c.remove(key);
             }
@@ -559,6 +582,43 @@ impl SseSessions {
         }
         (StatusCode::ACCEPTED, "Accepted").into_response()
     }
+}
+
+/// What `dispatch` needs from a message once it is validated.
+struct Prepared {
+    /// The message as one newline-terminated JSON line.
+    line: Vec<u8>,
+    /// The request a `notifications/cancelled` message cancels.
+    cancelled: Option<String>,
+    /// The key of the request the message is, if it is one.
+    request_key: Option<String>,
+}
+
+/// Validates `message` and extracts what the dispatch needs, consuming it. A
+/// refusal is the response to send. Synchronous on purpose: the `Value` is dropped
+/// here, before the caller can wait for anything.
+fn prepare(message: Value) -> Result<Prepared, Box<Response>> {
+    // Only messages rmcp will accept may reserve a slot: rmcp answers malformed
+    // ones without their id, which would never release it (review M3).
+    if serde_json::from_value::<ClientJsonRpcMessage>(message.clone()).is_err() {
+        return Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid message",
+        )));
+    }
+    let mut line = message.to_string().into_bytes();
+    if line.len() >= MAX_LINE_BYTES {
+        return Err(Box::new(json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Request body too large",
+        )));
+    }
+    line.push(b'\n');
+    Ok(Prepared {
+        line,
+        cancelled: cancelled_request_key(&message),
+        request_key: json_rpc_request_key(&message),
+    })
 }
 
 /// Closes the session when the client drops the event stream.

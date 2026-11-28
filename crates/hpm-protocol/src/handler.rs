@@ -592,17 +592,22 @@ impl ServerHandler for McpHandler {
         let ctx = self.admit(&context, args.get("instance"), cancel.clone())?;
 
         let subject_name = inner.dispatcher.get_tool(&request.name).map(|d| d.name);
+        // Taken once, so the arguments can be moved into the call below instead of
+        // being copied for as long as the call runs.
+        let digest = subject_name.map(|_| args_digest(&args));
         let binding = |expires_at: SystemTime| {
-            subject_name.map(|name| ContinuationBinding {
-                principal: ctx.principal().clone(),
-                client_id: ctx.client().client_id.clone(),
-                method: "tools/call",
-                subject: Subject::Tool(name),
-                args_digest: args_digest(&args),
-                instance_id: ctx.instance().map(|i| i.instance_id.clone()),
-                config_version: ctx.instance().map_or(0, |i| i.config_version),
-                expires_at,
-            })
+            subject_name
+                .zip(digest)
+                .map(|(name, digest)| ContinuationBinding {
+                    principal: ctx.principal().clone(),
+                    client_id: ctx.client().client_id.clone(),
+                    method: "tools/call",
+                    subject: Subject::Tool(name),
+                    args_digest: digest,
+                    instance_id: ctx.instance().map(|i| i.instance_id.clone()),
+                    config_version: ctx.instance().map_or(0, |i| i.config_version),
+                    expires_at,
+                })
         };
 
         // MRTR retry: redeem the single-use handle before anything is admitted.
@@ -621,9 +626,7 @@ impl ServerHandler for McpHandler {
             self.session_closed.as_ref(),
             &context,
             &cancel,
-            inner
-                .dispatcher
-                .call_tool(&ctx, &request.name, args.clone()),
+            inner.dispatcher.call_tool(&ctx, &request.name, args),
         )
         .await
         {

@@ -42,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 use tower::Service;
 
 use super::auth::{AuthFailureLimiter, AuthRequest, HttpAuthenticator, StaticBearerAuthenticator};
-use super::body_budget::{BodyBudget, read_body};
+use super::body_budget::{BodyBudget, BodyPermit, read_body, refused_response};
 use super::expiry::StreamDeadline;
 use super::json_error;
 use super::limits::{
@@ -677,6 +677,8 @@ async fn forward(st: &AppState, parts: axum::http::request::Parts, body: Body) -
 struct RequestGuard {
     _permit: OwnedSemaphorePermit,
     reserved: Option<Arc<GlobalLimits>>,
+    /// The byte charge of an outstanding request, returned with the reservation.
+    _retained: Option<BodyPermit>,
     /// PS-7 permit of a `subscriptions/listen` response, if any.
     _stream: Option<StreamPermit>,
 }
@@ -850,7 +852,7 @@ async fn post(
     // the global byte budget, then read it under `body_read_timeout`. The permit
     // is held while the buffer is parsed and queued for a POST slot, and goes to
     // rmcp with the body (see `GuardedBody`).
-    let (bytes, body_permit) = match read_body(
+    let (bytes, mut body_permit) = match read_body(
         &st.body_budget,
         &st.limits,
         &identity.principal,
@@ -870,7 +872,10 @@ async fn post(
         // The `Value` is dropped before the queue: it can be tens of times the
         // size of the text, and the POST may wait a long time for its turn.
         drop(parsed);
-        return st.sse.post(sid, &identity, &parts.headers, bytes).await;
+        return st
+            .sse
+            .post(sid, &identity, &parts.headers, bytes, body_permit)
+            .await;
     }
     // Rule 8: malformed JSON-RPC → 400 / -32700 before any routing.
     let Ok(value) = parsed else {
@@ -986,11 +991,21 @@ async fn post(
     } else {
         None
     };
-    let guard = RequestGuard {
+    let mut guard = RequestGuard {
         _permit: permit,
         reserved,
+        _retained: None,
         _stream: stream_permit,
     };
+    // A request keeps its arguments in memory until its response ends: charge
+    // them to the principal's share and the budget for as long as the guard lives
+    // (the count slot still goes with the body, to rmcp).
+    if is_request {
+        match body_permit.retain() {
+            Ok(charge) => guard._retained = Some(charge),
+            Err(why) => return refused_response(why),
+        }
+    }
     // The body permit goes with the body: it drops once rmcp has read the body
     // to its end (or drops it), not when the tool call returns.
     let body = Body::new(GuardedBody {

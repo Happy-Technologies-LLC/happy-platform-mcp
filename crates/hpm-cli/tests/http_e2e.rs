@@ -370,6 +370,17 @@ impl SseStream {
             "no response for {id}: {}",
             self.buf
         );
+        // The id comes early in the message: wait for the end of its line.
+        let at = self.buf.find(&needle).expect("needle");
+        let mut chunk = [0u8; 8192];
+        while !self.buf[at..].contains('\n') {
+            let n = tokio::time::timeout(Duration::from_secs(10), self.stream.read(&mut chunk))
+                .await
+                .expect("read timeout")
+                .expect("read");
+            assert!(n > 0, "stream ended inside a message");
+            self.buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        }
         let line = self
             .buf
             .lines()
@@ -885,7 +896,15 @@ fn modern_meta() -> Value {
     })
 }
 
-async fn modern(addr: SocketAddr, id: u64, method: &str, mut params: Value) -> Value {
+async fn modern(addr: SocketAddr, id: u64, method: &str, params: Value) -> Value {
+    let r = modern_raw(addr, id, method, params).await;
+    assert_eq!(r.status, 200, "{method}: {}", r.body);
+    assert!(r.header("mcp-session-id").is_none(), "stateless");
+    rpc_reply(&r, id)
+}
+
+/// A stateless `2026-07-28` POST, answered as the server sent it.
+async fn modern_raw(addr: SocketAddr, id: u64, method: &str, mut params: Value) -> Reply {
     params["_meta"] = modern_meta();
     let body = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
     let name = params["name"].as_str().map(str::to_string);
@@ -898,10 +917,7 @@ async fn modern(addr: SocketAddr, id: u64, method: &str, mut params: Value) -> V
     if let Some(n) = &name {
         h.push(("Mcp-Name", n.as_str()));
     }
-    let r = authed(addr, "POST", "/mcp", &h, body.to_string().as_bytes()).await;
-    assert_eq!(r.status, 200, "{method}: {}", r.body);
-    assert!(r.header("mcp-session-id").is_none(), "stateless");
-    rpc_reply(&r, id)
+    authed(addr, "POST", "/mcp", &h, body.to_string().as_bytes()).await
 }
 
 // Review H1: the stateless `2026-07-28` path (server/discover, tools/list, tools/call).
@@ -1349,6 +1365,162 @@ async fn body_permit_is_held_until_handoff() {
     }
     // Both calls are over: the permit is back.
     admitted_after_refusal(s.addr, 100, 429).await;
+}
+
+/// A `tools/call` whose arguments are `n` bytes of padding.
+fn padded(id: u64, n: usize) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+        "params":{"name":SLOW_TOOL,"arguments":{"pad":"x".repeat(n)}}})
+}
+
+/// A principal's share is 64 KiB here (`maxJsonBytes`); a padded call of 8000
+/// bytes is charged about 35 KB while it is outstanding, so one fits and two do not.
+fn charge_limits() -> HttpLimits {
+    HttpLimits {
+        max_json_bytes: 64 * 1024,
+        max_inflight_body_bytes: 512 * 1024,
+        ..HttpLimits::default()
+    }
+}
+
+const PRINCIPAL_FULL: &str = "Too many requests in flight for this principal";
+
+// RT-mcp2-04 review B1: a call that stays outstanding keeps its arguments in
+// memory after the 202, so it is charged to the principal's share until its
+// response. Past the share the next call is refused 429; a small one still fits,
+// and the response gives the charge back.
+#[tokio::test]
+async fn outstanding_request_bytes_are_capped_per_principal() {
+    let s = start(charge_limits()).await;
+    let (mut sse, sid) = initialized_session(s.addr).await;
+    assert_eq!(
+        post_message(s.addr, &sid, &padded(1, 8000)).await.status,
+        202
+    );
+    until_entered(&s, 1).await;
+    let r = post_message(s.addr, &sid, &padded(2, 8000)).await;
+    assert_eq!(
+        (r.status, r.json()),
+        (429, json!({"error": PRINCIPAL_FULL}))
+    );
+    assert_eq!(r.header("retry-after").as_deref(), Some("1"));
+    // The cap is on bytes: a small call is still taken.
+    assert_eq!(post_message(s.addr, &sid, &call(3)).await.status, 202);
+    until_entered(&s, 2).await;
+    s.gate.add_permits(2);
+    sse.response(&json!(1)).await;
+    sse.response(&json!(3)).await;
+    // Both responses are out: the charge is back and the big call is taken.
+    assert_eq!(
+        post_message(s.addr, &sid, &padded(2, 8000)).await.status,
+        202
+    );
+    s.gate.add_permits(1);
+    sse.response(&json!(2)).await;
+}
+
+// B1: a cancelled call gives its charge back at once, though its handler may not
+// have stopped; the charge does not wait for the late response.
+#[tokio::test]
+async fn cancelling_a_call_releases_its_byte_charge() {
+    let s = start(charge_limits()).await;
+    let (mut sse, sid) = initialized_session(s.addr).await;
+    assert_eq!(
+        post_message(s.addr, &sid, &padded(1, 8000)).await.status,
+        202
+    );
+    until_entered(&s, 1).await;
+    let r = post_message(s.addr, &sid, &padded(2, 8000)).await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    let cancel =
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}});
+    // Even with the share full a small message is read, so a cancel gets through.
+    assert_eq!(post_message(s.addr, &sid, &cancel).await.status, 202);
+    assert_eq!(
+        post_message(s.addr, &sid, &padded(2, 8000)).await.status,
+        202
+    );
+    s.gate.add_permits(2);
+    sse.response(&json!(2)).await;
+}
+
+// B1: closing a session (here the client drops its event stream) gives back the
+// charges of its outstanding calls, so they do not leak the principal's share.
+#[tokio::test]
+async fn closing_a_session_releases_its_byte_charges() {
+    let s = start(charge_limits()).await;
+    let (sse, sid) = initialized_session(s.addr).await;
+    assert_eq!(
+        post_message(s.addr, &sid, &padded(1, 8000)).await.status,
+        202
+    );
+    until_entered(&s, 1).await;
+    let (mut other, other_sid) = initialized_session(s.addr).await;
+    let r = post_message(s.addr, &other_sid, &padded(2, 8000)).await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    drop(sse);
+    let mut taken = false;
+    for _ in 0..50 {
+        if post_message(s.addr, &other_sid, &padded(2, 8000))
+            .await
+            .status
+            == 202
+        {
+            taken = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(taken, "the closed session's charge was never returned");
+    s.gate.add_permits(2);
+    other.response(&json!(2)).await;
+}
+
+// B1, stateless `2026-07-28`: the same charge applies while the call runs, and a
+// held call still does not hold a body slot (review M1).
+#[tokio::test]
+async fn stateless_calls_are_charged_while_outstanding() {
+    let s = start(charge_limits()).await;
+    let held = tokio::spawn({
+        let addr = s.addr;
+        async move {
+            modern(
+                addr,
+                1,
+                "tools/call",
+                json!({"name": SLOW_TOOL, "arguments": {"pad": "x".repeat(8000)}}),
+            )
+            .await
+        }
+    });
+    until_entered(&s, 1).await;
+    let over = modern_raw(
+        s.addr,
+        2,
+        "tools/call",
+        json!({"name": SLOW_TOOL, "arguments": {"pad": "x".repeat(8000)}}),
+    )
+    .await;
+    assert_eq!(
+        (over.status, over.json()),
+        (429, json!({"error": PRINCIPAL_FULL}))
+    );
+    // A small request is served meanwhile.
+    let list = modern(s.addr, 3, "tools/list", json!({})).await;
+    assert!(list["result"]["tools"].is_array(), "{list}");
+    s.gate.add_permits(1);
+    let v = held.await.expect("call task");
+    assert_ne!(v["result"]["isError"], json!(true), "{v}");
+    // The response ended: the charge is back.
+    s.gate.add_permits(1);
+    let again = modern(
+        s.addr,
+        4,
+        "tools/call",
+        json!({"name": SLOW_TOOL, "arguments": {"pad": "x".repeat(8000)}}),
+    )
+    .await;
+    assert_ne!(again["result"]["isError"], json!(true), "{again}");
 }
 
 // RT-mcp2-04 review H2: a body that is small but built to expand into a huge
