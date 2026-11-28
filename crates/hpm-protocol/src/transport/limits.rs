@@ -28,7 +28,12 @@ pub struct HttpLimits {
     pub max_json_bytes: usize,
     pub max_queued_posts_per_session: usize,
     pub max_concurrent_posts: usize,
+    /// Requests one legacy session may have outstanding; also the running small
+    /// `tools/call`s (charge of 64 KiB or less) one principal may have, across all its
+    /// sessions, until their handlers end.
     pub max_outstanding_requests_per_session: usize,
+    /// Requests outstanding in the process; also the running small `tools/call`s of
+    /// all principals together, until their handlers end.
     pub max_outstanding_requests: usize,
     pub auth_failure_limit: u32,
     pub auth_failure_window: Duration,
