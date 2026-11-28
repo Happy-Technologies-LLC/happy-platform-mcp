@@ -4,6 +4,7 @@
 //! loopback.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -35,11 +36,13 @@ const LEGACY: &str = "2024-11-05";
 static KEY: LazyLock<AdmissionKey> =
     LazyLock::new(|| AdmissionKey::mint().expect("first mint in this process"));
 
-/// Blocks until the test adds a permit, so a call can be held in flight.
-struct Gate(Arc<Semaphore>);
+/// Blocks until the test adds a permit, so a call can be held in flight; counts
+/// the calls that reached the handler.
+struct Gate(Arc<Semaphore>, Arc<AtomicUsize>);
 impl ToolHandler for Gate {
     fn call<'a>(&'a self, _: &'a RequestContext, args: Value) -> BoxFut<'a, HandlerCompletion> {
         Box::pin(async move {
+            self.1.fetch_add(1, Ordering::SeqCst);
             if let Ok(p) = self.0.acquire().await {
                 p.forget();
             }
@@ -62,7 +65,7 @@ fn render(body: &ResultBody) -> String {
     }
 }
 
-fn dispatcher(gate: Arc<Semaphore>) -> Arc<Dispatcher> {
+fn dispatcher(gate: Arc<Semaphore>, entered: Arc<AtomicUsize>) -> Arc<Dispatcher> {
     let mut registry = ToolRegistry::new().expect("registry");
     registry
         .register_tool(
@@ -71,7 +74,7 @@ fn dispatcher(gate: Arc<Semaphore>) -> Arc<Dispatcher> {
                 "held until released",
                 r#"{"type":"object","properties":{}}"#,
                 normalize,
-                Arc::new(Gate(gate)),
+                Arc::new(Gate(gate, entered)),
                 render,
             )
             .output(OutputClass::Records)
@@ -97,6 +100,8 @@ struct Server {
     addr: SocketAddr,
     app: HttpApp,
     gate: Arc<Semaphore>,
+    /// Tool calls that have reached the handler (and wait on `gate`).
+    entered: Arc<AtomicUsize>,
     /// Resolves the `serve` shutdown future.
     stop: Arc<Notify>,
     serving: tokio::task::JoinHandle<()>,
@@ -130,7 +135,8 @@ async fn start_app(
     instances: InstancesFn,
 ) -> Server {
     let gate = Arc::new(Semaphore::new(0));
-    let d = dispatcher(gate.clone());
+    let entered = Arc::new(AtomicUsize::new(0));
+    let d = dispatcher(gate.clone(), entered.clone());
     let origins: Vec<String> = origins.iter().map(|s| s.to_string()).collect();
     let security = HttpSecurity::new(TOKEN, &[], &origins).expect("security");
     let mut config = HttpConfig::new(
@@ -161,6 +167,7 @@ async fn start_app(
         addr,
         app,
         gate,
+        entered,
         stop,
         serving,
     }
@@ -1186,25 +1193,28 @@ async fn per_principal_body_cap_refuses_before_reading() {
     drop(second);
 }
 
-// RT-mcp2-04: the global in-flight byte budget refuses with 503 and recovers.
+// RT-mcp2-04 review M2: one principal may reserve only `max(maxJsonBytes, budget /
+// 8)` bytes, whatever its body count; past it the next body is refused 429 from its
+// head alone, and a body that ends frees the share. (The 503 of a full budget needs
+// a second principal: see `protocol_seams`.)
 #[tokio::test]
-async fn global_body_budget_refuses_and_recovers() {
+async fn per_principal_body_bytes_are_capped() {
     let limits = HttpLimits {
         max_json_bytes: 1024,
-        max_inflight_body_bytes: 1024,
+        max_inflight_body_bytes: 8 * 1024,
         ..HttpLimits::default()
     };
     let s = start(limits).await;
+    // 8 KiB / 8 = 1 KiB = maxJsonBytes: one 1000-byte reservation leaves 24.
     let held = stalled_post(s.addr, 1000).await;
-    // 24 bytes are left; a 100-byte body does not fit.
-    let r = refused_with(s.addr, 100, 503).await;
+    let r = refused_with(s.addr, 100, 429).await;
     assert_eq!(r.header("retry-after").as_deref(), Some("1"));
     assert_eq!(
         r.json(),
-        json!({"error": "Server is busy receiving other requests"})
+        json!({"error": "Too many requests in flight for this principal"})
     );
     drop(held);
-    admitted_after_refusal(s.addr, 100, 503).await;
+    admitted_after_refusal(s.addr, 100, 429).await;
 }
 
 // RT-mcp2-04: a stalled body is cut off by `body_read_timeout`, far inside the
@@ -1259,6 +1269,116 @@ async fn unauthenticated_post_is_refused_without_a_body_read() {
         (r.status, r.json()),
         (413, json!({"error": "Request body too large"}))
     );
+}
+
+/// Waits until `n` tool calls are held in the handler.
+async fn until_entered(s: &Server, n: usize) {
+    for _ in 0..200 {
+        if s.entered.load(Ordering::SeqCst) >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{n} calls never reached the handler");
+}
+
+/// A stateless `tools/call` that stays in the handler until the gate is opened.
+fn held_call(addr: SocketAddr, id: u64) -> tokio::task::JoinHandle<Value> {
+    tokio::spawn(async move {
+        modern(
+            addr,
+            id,
+            "tools/call",
+            json!({"name": SLOW_TOOL, "arguments": {}}),
+        )
+        .await
+    })
+}
+
+// RT-mcp2-04 review M1: a stateless POST's body permit goes with its body, when
+// rmcp has read it, not when the tool call returns. Eight held calls leave the
+// principal's eight slots free for the next request.
+#[tokio::test]
+async fn held_stateless_calls_do_not_hold_body_permits() {
+    let limits = HttpLimits {
+        max_inflight_bodies_per_principal: 8,
+        max_concurrent_posts: 16,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    let calls: Vec<_> = (1..=8).map(|id| held_call(s.addr, id)).collect();
+    until_entered(&s, 8).await;
+    // A ninth POST from the same principal is served (200), not refused 429.
+    let list = modern(s.addr, 100, "tools/list", json!({})).await;
+    assert!(list["result"]["tools"].is_array(), "{list}");
+    s.gate.add_permits(8);
+    for c in calls {
+        let v = c.await.expect("call task");
+        assert_ne!(v["result"]["isError"], json!(true), "{v}");
+    }
+}
+
+// RT-mcp2-04 review L1: the permit is held while the body waits for a POST slot,
+// that is until it is handed to rmcp. One held call takes the only slot; a second
+// call queues with its body buffered and keeps the principal's only body slot.
+#[tokio::test]
+async fn body_permit_is_held_until_handoff() {
+    let limits = HttpLimits {
+        max_inflight_bodies_per_principal: 1,
+        max_concurrent_posts: 1,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    let first = held_call(s.addr, 1);
+    until_entered(&s, 1).await;
+    let queued = held_call(s.addr, 2);
+    // Let the second call be admitted before probing, so the probe cannot take
+    // the principal's only slot first.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Once the second call has been admitted, a third POST is refused for the
+    // principal's cap, from its head alone.
+    let r = refused_with(s.addr, 100, 429).await;
+    assert_eq!(
+        r.json(),
+        json!({"error": "Too many requests in flight for this principal"})
+    );
+    s.gate.add_permits(2);
+    for c in [first, queued] {
+        let v = c.await.expect("call task");
+        assert_ne!(v["result"]["isError"], json!(true), "{v}");
+    }
+    // Both calls are over: the permit is back.
+    admitted_after_refusal(s.addr, 100, 429).await;
+}
+
+// RT-mcp2-04 review H2: a body that is small but built to expand into a huge
+// parsed tree is refused 413 before it is parsed; the same size of string
+// content, which parses to one node, is not.
+#[tokio::test]
+async fn pathological_small_body_is_refused_before_parsing() {
+    let s = start(HttpLimits::default()).await;
+    let h = [JSON_CT, ACCEPT_BOTH];
+    // ~300 KB, 150 000 commas: far under maxJsonBytes, over maxJsonNodes.
+    let flat = format!("[{}0]", "0,".repeat(150_000));
+    assert!(flat.len() < 400_000);
+    let r = authed(s.addr, "POST", "/mcp", &h, flat.as_bytes()).await;
+    assert_eq!(
+        (r.status, r.json()),
+        (413, json!({"error": "Request body too complex"}))
+    );
+    // Nesting: 150 000 `[` is just as many nodes (and past any parser depth).
+    let deep = format!("{}{}", "[".repeat(150_000), "]".repeat(150_000));
+    let r = authed(s.addr, "POST", "/mcp", &h, deep.as_bytes()).await;
+    assert_eq!(r.status, 413, "{}", r.body);
+    // The same bytes as string content are one node and reach the parser.
+    let text = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{"x":"{}"}}}}"#,
+        ",[{".repeat(100_000)
+    );
+    let r = authed(s.addr, "POST", "/mcp", &h, text.as_bytes()).await;
+    assert_ne!(r.status, 413, "{}", r.body);
+    // Everything was released.
+    admitted_after_refusal(s.addr, 100, 429).await;
 }
 
 /// Opens a keep-alive connection and authenticates it with one `/health` call.

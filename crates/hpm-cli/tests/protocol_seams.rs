@@ -2,6 +2,11 @@
 //! (session and stream admission), 7.2.0. SEAM-T-02, SEAM-T-03, SEAM-T-07.
 //!
 //! In-process router and duplex stdio; real time (every wait is bounded by 5 s).
+//!
+//! The binary counts live heap bytes (a thin wrapper over the system allocator,
+//! the only `unsafe` in the test tree) so a test can bound the peak memory of one
+//! request.
+#![allow(unsafe_code)]
 
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -34,6 +39,42 @@ use hpm_types::policy::ListChangeSource;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower::Service;
+
+/// Live and peak heap bytes of the whole test binary.
+struct Counting;
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: every call is forwarded unchanged to `System`; the counters only observe.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        let p = unsafe { std::alloc::System.alloc(l) };
+        if !p.is_null() {
+            let now = LIVE.fetch_add(l.size(), Ordering::Relaxed) + l.size();
+            PEAK.fetch_max(now, Ordering::Relaxed);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        LIVE.fetch_sub(l.size(), Ordering::Relaxed);
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, new: usize) -> *mut u8 {
+        let q = unsafe { std::alloc::System.realloc(p, l, new) };
+        if !q.is_null() {
+            let now = if new >= l.size() {
+                LIVE.fetch_add(new - l.size(), Ordering::Relaxed) + (new - l.size())
+            } else {
+                LIVE.fetch_sub(l.size() - new, Ordering::Relaxed) - (l.size() - new)
+            };
+            PEAK.fetch_max(now, Ordering::Relaxed);
+        }
+        q
+    }
+}
+
+#[global_allocator]
+static ALLOC: Counting = Counting;
 
 const LOCAL: &str = "127.0.0.1:3000";
 const LEGACY: &str = "2024-11-05";
@@ -853,4 +894,165 @@ async fn t07_admission_is_consulted_per_principal() {
     let _a = legacy_open(&router, "alice").await;
     let _b = legacy_open(&router, "bob").await;
     assert_eq!(*seen.0.lock().expect("seen"), ["alice", "bob"]);
+}
+
+// RT-mcp2-04: the body budget is shared by every principal, and each principal is
+// held to a share of it (`max(maxJsonBytes, budget / 8)`), so one principal cannot
+// fill it and refusals for a full budget (503) differ from a principal over its
+// own share (429).
+#[tokio::test]
+async fn body_budget_is_global_and_each_principal_has_a_share() {
+    let mut cfg = config();
+    cfg.limits.max_json_bytes = 1024;
+    cfg.limits.max_inflight_body_bytes = 2048;
+    let (streamable, sse) = handlers(None);
+    let router = HttpApp::with_authenticator(streamable, sse, cfg, Arc::new(Subject)).router();
+
+    // A POST that declares `n` bytes and never sends them: its read stays open
+    // while the returned writer lives.
+    let stalled = |who: &'static str, n: usize| {
+        let router = router.clone();
+        // The caller waits (below) for the spawned POST to be admitted.
+        let (writer, reader) = tokio::io::duplex(64);
+        let task = tokio::spawn(async move {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, LOCAL)
+                .header(header::AUTHORIZATION, format!("Bearer {who}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, n)
+                .body(Body::from_stream(tokio_util::io::ReaderStream::new(reader)))
+                .expect("request");
+            req.extensions_mut().insert(ConnectInfo(PeerAddrs {
+                local: LOCAL.parse().expect("addr"),
+                remote: "127.0.0.1:50000".parse().expect("addr"),
+            }));
+            router.clone().call(req).await.expect("infallible")
+        });
+        (writer, task)
+    };
+    // A POST declaring `n` bytes and carrying none, answered from its head alone
+    // when it is refused. `None` when it was admitted (no answer within 300 ms).
+    let probe = |who: &'static str, n: usize| {
+        let router = router.clone();
+        async move {
+            let (_writer, reader) = tokio::io::duplex(64);
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, LOCAL)
+                .header(header::AUTHORIZATION, format!("Bearer {who}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, n)
+                .body(Body::from_stream(tokio_util::io::ReaderStream::new(reader)))
+                .expect("request");
+            req.extensions_mut().insert(ConnectInfo(PeerAddrs {
+                local: LOCAL.parse().expect("addr"),
+                remote: "127.0.0.1:50000".parse().expect("addr"),
+            }));
+            let mut router = router;
+            tokio::time::timeout(Duration::from_millis(300), router.call(req))
+                .await
+                .ok()
+                .map(|r| r.expect("infallible"))
+        }
+    };
+    let refused_with = |want: StatusCode, who: &'static str, n: usize| {
+        let probe = &probe;
+        async move {
+            for _ in 0..30 {
+                if let Some(r) = probe(who, n).await
+                    && r.status() == want
+                {
+                    return r;
+                }
+            }
+            panic!("{who}'s POST of {n} bytes was never refused with {want}");
+        }
+    };
+
+    // The spawned POSTs run on this test's single thread: give each time to be
+    // admitted before anything is probed, so a probe cannot take its place.
+    let admitted = || tokio::time::sleep(Duration::from_millis(300));
+    // alice reserves her whole share (1024); a second 1000 is hers to wait for.
+    let (alice_writer, alice_task) = stalled("alice", 1000);
+    admitted().await;
+    let r = refused_with(StatusCode::TOO_MANY_REQUESTS, "alice", 1000).await;
+    assert_eq!(r.headers()[header::RETRY_AFTER], "1");
+    // bob takes the rest of the budget; carol is refused 503 although she has
+    // reserved nothing: the budget itself is full.
+    let (bob_writer, bob_task) = stalled("bob", 1000);
+    admitted().await;
+    let r = refused_with(StatusCode::SERVICE_UNAVAILABLE, "carol", 100).await;
+    assert_eq!(r.headers()[header::RETRY_AFTER], "1");
+    // Ending alice's body returns her share to the budget: carol is admitted.
+    drop(alice_writer);
+    let _ = alice_task.await;
+    assert!(
+        probe("carol", 100).await.is_none(),
+        "carol is still refused"
+    );
+    drop(bob_writer);
+    let _ = bob_task.await;
+}
+
+// RT-mcp2-04 review H1: a legacy POST must not keep its parsed `Value` (tens of
+// times the size of its text) while it goes on to the session queue, where
+// `sse.post` parses it again. One 2 MiB body shaped `[[0],[0],...]`, whose parsed
+// tree is far larger than its text, must peak at one tree plus the buffers, not two.
+#[tokio::test]
+async fn legacy_post_does_not_keep_its_parsed_value_while_queued() {
+    let mut cfg = config();
+    cfg.limits.max_json_nodes = 10_000_000;
+    let (streamable, sse) = handlers(None);
+    let router = HttpApp::with_authenticator(streamable, sse, cfg, Arc::new(Subject)).router();
+    let (_stream, sid, _) = legacy_session(&router, "alice").await;
+    let text = format!("[{}[0]]", "[0],".repeat(500_000));
+    let mut req = Request::builder()
+        .method("POST")
+        .uri(format!("/mcp?sessionId={sid}"))
+        .header(header::HOST, LOCAL)
+        .header(header::AUTHORIZATION, "Bearer alice")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(text.clone()))
+        .expect("request");
+    req.extensions_mut().insert(ConnectInfo(PeerAddrs {
+        local: LOCAL.parse().expect("addr"),
+        remote: "127.0.0.1:50000".parse().expect("addr"),
+    }));
+    // What one parsed tree of this body costs.
+    let before = LIVE.load(Ordering::Relaxed);
+    let tree: Value = serde_json::from_str(&text).expect("json");
+    let tree_bytes = LIVE.load(Ordering::Relaxed) - before;
+    drop(tree);
+    assert!(
+        tree_bytes > 20 * text.len(),
+        "{tree_bytes} for {}",
+        text.len()
+    );
+
+    let base = LIVE.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let r = router.clone().call(req).await.expect("infallible");
+    let peak = PEAK.load(Ordering::Relaxed) - base;
+    // A batch is refused after the parse: the request is over.
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    // One tree and a few buffers; a second tree alive at once would be over this.
+    assert!(
+        peak < tree_bytes + tree_bytes / 2,
+        "peak {peak} B for a body of {} B whose tree is {tree_bytes} B",
+        text.len()
+    );
+}
+
+// RT-mcp2-04 review L4: limits filled in field by field are validated by the
+// listener too, not only those built from overrides.
+#[test]
+#[should_panic(expected = "invalid HTTP limits")]
+fn listener_refuses_limits_that_with_overrides_would_refuse() {
+    let mut cfg = config();
+    cfg.limits.max_inflight_bodies_per_principal = 0;
+    let (streamable, sse) = handlers(None);
+    let _ = HttpApp::with_authenticator(streamable, sse, cfg, Arc::new(Subject));
 }

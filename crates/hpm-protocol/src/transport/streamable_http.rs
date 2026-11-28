@@ -189,6 +189,12 @@ impl HttpApp {
     /// session-to-principal binding) is unchanged. When the authenticator returns
     /// [`HttpAuthenticator::protected_resource_metadata`], GET
     /// `/.well-known/oauth-protected-resource` serves it without authentication.
+    ///
+    /// # Panics
+    ///
+    /// When `config.limits` fails [`HttpLimits::validate`]: a zero body limit or a
+    /// body budget below `max_json_bytes` is a configuration error, caught here
+    /// rather than served with limits the listener cannot honour.
     pub fn with_authenticator(
         streamable: McpHandler,
         sse: McpHandler,
@@ -203,6 +209,9 @@ impl HttpApp {
             health,
             instances,
         } = config;
+        if let Err(e) = limits.validate() {
+            panic!("invalid HTTP limits: {e}");
+        }
         let shutdown = CancellationToken::new();
         // Host checks are ours (rule 1); rmcp re-checks Origin as defence in depth.
         let rmcp_config = StreamableHttpServerConfig::default()
@@ -839,9 +848,9 @@ async fn post(
 ) -> Response {
     // The principal is known: admit the body against the per-principal cap and
     // the global byte budget, then read it under `body_read_timeout`. The permit
-    // lives to the end of this function, so the buffer is counted while it is
-    // parsed, queued for a POST slot and handed to rmcp.
-    let (bytes, _body_permit) = match read_body(
+    // is held while the buffer is parsed and queued for a POST slot, and goes to
+    // rmcp with the body (see `GuardedBody`).
+    let (bytes, body_permit) = match read_body(
         &st.body_budget,
         &st.limits,
         &identity.principal,
@@ -858,6 +867,9 @@ async fn post(
     if let Some(sid) = &query_sid
         && !parsed.as_ref().is_ok_and(has_modern_meta)
     {
+        // The `Value` is dropped before the queue: it can be tens of times the
+        // size of the text, and the POST may wait a long time for its turn.
+        drop(parsed);
         return st.sse.post(sid, &identity, &parts.headers, bytes).await;
     }
     // Rule 8: malformed JSON-RPC → 400 / -32700 before any routing.
@@ -979,7 +991,13 @@ async fn post(
         reserved,
         _stream: stream_permit,
     };
-    let resp = forward(st, parts, Body::from(bytes)).await;
+    // The body permit goes with the body: it drops once rmcp has read the body
+    // to its end (or drops it), not when the tool call returns.
+    let body = Body::new(GuardedBody {
+        inner: Body::from(bytes),
+        _guard: body_permit,
+    });
+    let resp = forward(st, parts, body).await;
     // T-K02: a session's streams share its deadline; a stateless response gets one
     // from this request's identity.
     let deadline = session.unwrap_or_else(|| StreamDeadline::new(&identity));

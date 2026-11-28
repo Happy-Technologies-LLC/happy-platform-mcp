@@ -62,6 +62,11 @@ pub struct HttpLimits {
     /// read. Shorter than `request_timeout`; the lower of the two applies. A body
     /// that stalls or trickles in is answered `408` and its memory released.
     pub body_read_timeout: Duration,
+    /// Most structural JSON tokens (`[`, `{`, `,`, `:` outside strings) a POST body
+    /// may hold; a body over it is refused `413` after it is read, before it is
+    /// parsed. The parsed tree of a body can be 36-90 times its size, and this
+    /// bounds it independently of `max_json_bytes`.
+    pub max_json_nodes: usize,
 }
 
 impl Default for HttpLimits {
@@ -88,6 +93,7 @@ impl Default for HttpLimits {
             max_inflight_body_bytes: 256 * 1024 * 1024,
             max_inflight_bodies_per_principal: 8,
             body_read_timeout: Duration::from_millis(30_000),
+            max_json_nodes: 100_000,
         }
     }
 }
@@ -120,6 +126,7 @@ impl HttpLimits {
                 "maxInflightBodyBytes",
                 "maxInflightBodiesPerPrincipal",
                 "bodyReadTimeoutMs",
+                "maxJsonNodes",
             ];
             if !known.contains(&key.as_str()) {
                 return Err(ConfigError(format!("Unknown HTTP limit \"{key}\"")));
@@ -155,17 +162,53 @@ impl HttpLimits {
                 "maxInflightBodyBytes" => l.max_inflight_body_bytes = count,
                 "maxInflightBodiesPerPrincipal" => l.max_inflight_bodies_per_principal = count,
                 "bodyReadTimeoutMs" => l.body_read_timeout = ms,
+                "maxJsonNodes" => l.max_json_nodes = count,
                 _ => l.max_connections = count,
             }
         }
         // Checked after every key is applied, so the order of the keys is free.
-        if l.max_inflight_body_bytes < l.max_json_bytes {
+        l.validate()?;
+        Ok(l)
+    }
+
+    /// Checks the body limits against each other and against what the listener
+    /// can account for. [`HttpLimits::with_overrides`] runs it, and so does
+    /// `HttpApp::with_authenticator`, so limits filled in field by field are held to
+    /// the same rules.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let positive = |name: &str, ok: bool| {
+            if ok {
+                Ok(())
+            } else {
+                Err(ConfigError(format!(
+                    "HTTP limit \"{name}\" must be a positive integer"
+                )))
+            }
+        };
+        positive("maxJsonBytes", self.max_json_bytes > 0)?;
+        positive("maxInflightBodyBytes", self.max_inflight_body_bytes > 0)?;
+        positive(
+            "maxInflightBodiesPerPrincipal",
+            self.max_inflight_bodies_per_principal > 0,
+        )?;
+        positive("bodyReadTimeoutMs", !self.body_read_timeout.is_zero())?;
+        positive("maxJsonNodes", self.max_json_nodes > 0)?;
+        // The body budget is counted in `u32` units, so a body above that cannot be
+        // charged in full.
+        if u32::try_from(self.max_json_bytes).is_err() {
             return Err(ConfigError(format!(
-                "HTTP limit \"maxInflightBodyBytes\" ({}) must be at least \"maxJsonBytes\" ({})",
-                l.max_inflight_body_bytes, l.max_json_bytes
+                "HTTP limit \"maxJsonBytes\" ({}) must be at most {}",
+                self.max_json_bytes,
+                u32::MAX
             )));
         }
-        Ok(l)
+        if self.max_inflight_body_bytes < self.max_json_bytes {
+            return Err(ConfigError(format!(
+                "HTTP limit \"maxInflightBodyBytes\" ({}) must be at least \"maxJsonBytes\" ({})",
+                self.max_inflight_body_bytes, self.max_json_bytes
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -505,6 +548,7 @@ mod tests {
         assert_eq!(l.max_inflight_body_bytes, 256 * 1024 * 1024);
         assert_eq!(l.max_inflight_bodies_per_principal, 8);
         assert_eq!(l.body_read_timeout, Duration::from_millis(30_000));
+        assert_eq!(l.max_json_nodes, 100_000);
         // The defaults must satisfy their own validation.
         assert!(HttpLimits::with_overrides(&serde_json::Map::new()).is_ok());
     }
@@ -516,6 +560,7 @@ mod tests {
                 "maxInflightBodyBytes": 64 * 1024 * 1024,
                 "maxInflightBodiesPerPrincipal": 4,
                 "bodyReadTimeoutMs": 5000,
+                "maxJsonNodes": 500,
             })
             .as_object()
             .expect("obj"),
@@ -524,7 +569,10 @@ mod tests {
         assert_eq!(l.max_inflight_body_bytes, 64 * 1024 * 1024);
         assert_eq!(l.max_inflight_bodies_per_principal, 4);
         assert_eq!(l.body_read_timeout, Duration::from_millis(5000));
+        assert_eq!(l.max_json_nodes, 500);
         for o in [
+            json!({"maxJsonNodes": 0}),
+            json!({"maxJsonNodes": -5}),
             json!({"maxInflightBodyBytes": 0}),
             json!({"maxInflightBodiesPerPrincipal": 0}),
             json!({"bodyReadTimeoutMs": -1}),
@@ -544,6 +592,41 @@ mod tests {
         )
         .expect("both raised");
         assert_eq!(l.max_json_bytes, 512 * 1024 * 1024);
+        // The budget is counted in u32 units: a body cap above u32::MAX is refused
+        // even when the budget is raised to match.
+        let e = HttpLimits::with_overrides(
+            json!({"maxJsonBytes": 5_000_000_000_u64, "maxInflightBodyBytes": 9_000_000_000_u64})
+                .as_object()
+                .expect("obj"),
+        )
+        .expect_err("above u32::MAX");
+        assert!(e.0.contains("maxJsonBytes"), "{}", e.0);
+    }
+
+    #[test]
+    fn validate_holds_directly_built_limits_to_the_same_rules() {
+        assert!(HttpLimits::default().validate().is_ok());
+        let bad = [
+            HttpLimits {
+                max_inflight_bodies_per_principal: 0,
+                ..HttpLimits::default()
+            },
+            HttpLimits {
+                max_inflight_body_bytes: 1024,
+                ..HttpLimits::default()
+            },
+            HttpLimits {
+                body_read_timeout: Duration::ZERO,
+                ..HttpLimits::default()
+            },
+            HttpLimits {
+                max_json_nodes: 0,
+                ..HttpLimits::default()
+            },
+        ];
+        for l in bad {
+            assert!(l.validate().is_err());
+        }
     }
 
     // 'parses approved reverse-proxy authorities and browser origins'

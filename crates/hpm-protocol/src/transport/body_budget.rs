@@ -4,17 +4,21 @@
 //! rmcp as one `Bytes`), so memory is spent per in-flight body. Three bounds
 //! apply, all checked after authentication and before the read starts:
 //!
-//! - a per-principal cap on in-flight bodies, so one principal cannot take the
-//!   whole budget;
+//! - a per-principal cap on in-flight bodies and on their reserved bytes, so one
+//!   principal cannot take the whole budget;
 //! - a global budget of in-flight body bytes, charged the declared
 //!   `Content-Length` (or `max_json_bytes` when the length is not declared);
 //! - a body-read deadline measured from the start of the read, much shorter than
 //!   `request_timeout`, so a stalled or slow-drip body gives its memory back.
 //!
+//! A body that is read is then scanned for its structural token count (see
+//! [`exceeds_json_nodes`]): the parsed `Value` is many times the size of its text
+//! (36-90x for the densest shapes), and the count bounds that.
+//!
 //! A refusal is immediate: nothing queues while holding memory.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -40,7 +44,17 @@ pub(crate) struct BodyBudget {
     bytes: Arc<Semaphore>,
     total: usize,
     per_principal: usize,
-    open: Mutex<HashMap<Principal, usize>>,
+    /// Reserved bytes one principal may hold: `max(max_json_bytes, total / 8)`, so
+    /// at least eight principals are needed to take the whole budget.
+    per_principal_bytes: usize,
+    open: Mutex<HashMap<Principal, Held>>,
+}
+
+/// What one principal has in flight.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    bodies: usize,
+    bytes: usize,
 }
 
 /// Holds a body's share of the budget; dropping it returns the bytes and the
@@ -50,17 +64,23 @@ pub(crate) struct BodyPermit {
     _bytes: OwnedSemaphorePermit,
     budget: Arc<BodyBudget>,
     principal: Principal,
+    charge: usize,
 }
 
 impl Drop for BodyPermit {
     fn drop(&mut self) {
-        // A poisoned lock means another admission panicked; the count is
-        // unrecoverable but only ever errs towards refusing, never over-admitting.
-        if let Ok(mut open) = self.budget.open.lock()
-            && let Some(n) = open.get_mut(&self.principal)
-        {
-            *n -= 1;
-            if *n == 0 {
+        // The map holds plain counters that are updated in one step, so a lock
+        // poisoned by a panic elsewhere is still consistent: recover it rather
+        // than leak this body's share.
+        let mut open = self
+            .budget
+            .open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(h) = open.get_mut(&self.principal) {
+            h.bodies -= 1;
+            h.bytes -= self.charge;
+            if h.bodies == 0 {
                 open.remove(&self.principal);
             }
         }
@@ -74,6 +94,7 @@ impl BodyBudget {
             bytes: Arc::new(Semaphore::new(total)),
             total,
             per_principal: limits.max_inflight_bodies_per_principal,
+            per_principal_bytes: limits.max_json_bytes.max(total / 8),
             open: Mutex::new(HashMap::new()),
         })
     }
@@ -86,24 +107,26 @@ impl BodyBudget {
         principal: &Principal,
         charge: usize,
     ) -> Result<BodyPermit, Refused> {
-        let charge = u32::try_from(charge.min(self.total)).unwrap_or(u32::MAX);
-        let mut open = self.open.lock().map_err(|_| Refused::Global)?;
-        if open
-            .get(principal)
-            .is_some_and(|n| *n >= self.per_principal)
-        {
+        let charge = charge.min(self.total);
+        let permits = u32::try_from(charge).unwrap_or(u32::MAX);
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = open.get(principal).copied().unwrap_or_default();
+        if held.bodies >= self.per_principal || held.bytes + charge > self.per_principal_bytes {
             return Err(Refused::Principal);
         }
         let bytes = self
             .bytes
             .clone()
-            .try_acquire_many_owned(charge)
+            .try_acquire_many_owned(permits)
             .map_err(|_| Refused::Global)?;
-        *open.entry(principal.clone()).or_insert(0) += 1;
+        let h = open.entry(principal.clone()).or_default();
+        h.bodies += 1;
+        h.bytes += charge;
         Ok(BodyPermit {
             _bytes: bytes,
             budget: self.clone(),
             principal: principal.clone(),
+            charge,
         })
     }
 
@@ -118,7 +141,9 @@ impl BodyBudget {
     fn in_flight(&self, principal: &Principal) -> usize {
         self.open
             .lock()
-            .map_or(0, |o| o.get(principal).copied().unwrap_or(0))
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(principal)
+            .map_or(0, |h| h.bodies)
     }
 }
 
@@ -129,6 +154,41 @@ fn declared_length(headers: &HeaderMap) -> Option<usize> {
         return None;
     };
     v.to_str().ok()?.trim().parse().ok()
+}
+
+/// Whether `body` holds more than `max` structural JSON tokens (`[`, `{`, `,`,
+/// `:`) outside strings. Every parsed value costs at least one of them, so the
+/// count bounds the size of the parsed tree (and of any other parse of the same
+/// text) to a small multiple of `max`, whatever the shape of the body. A string
+/// is skipped whole, honouring backslash escapes, so its content is never counted. Text that
+/// is not valid JSON may count either way: the parser refuses it afterwards.
+pub(crate) fn exceeds_json_nodes(body: &[u8], max: usize) -> bool {
+    let mut nodes = 0usize;
+    let mut in_string = false;
+    let mut bytes = body.iter();
+    while let Some(&c) = bytes.next() {
+        if in_string {
+            match c {
+                b'\\' => {
+                    bytes.next();
+                }
+                b'"' => in_string = false,
+                _ => {}
+            }
+        } else {
+            match c {
+                b'"' => in_string = true,
+                b'[' | b'{' | b',' | b':' => {
+                    nodes += 1;
+                    if nodes > max {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 fn refusal(status: StatusCode, msg: &str) -> Response {
@@ -159,7 +219,9 @@ fn global_refused() -> Response {
 
 /// Admits the body of one POST, reads it under the read deadline and returns the
 /// bytes with the permit that must be held for as long as they are. The body is
-/// not polled until it is admitted. Every error is the response to send.
+/// not polled until it is admitted. A body with more than `max_json_nodes`
+/// structural tokens is refused `413` after the read. Every error is the response
+/// to send.
 pub(crate) async fn read_body(
     budget: &Arc<BodyBudget>,
     limits: &HttpLimits,
@@ -194,6 +256,9 @@ pub(crate) async fn read_body(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Request body too large",
         ))),
+        Ok(Ok(bytes)) if exceeds_json_nodes(&bytes, limits.max_json_nodes) => Err(Box::new(
+            json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too complex"),
+        )),
         Ok(Ok(bytes)) => Ok((bytes, permit)),
     }
 }
@@ -448,5 +513,132 @@ mod tests {
         assert_eq!(status(r), StatusCode::REQUEST_TIMEOUT);
         assert_eq!(start.elapsed(), Duration::from_secs(5));
         drop(tx);
+    }
+
+    #[test]
+    fn json_node_scan_counts_structure_and_not_string_content() {
+        // [ , : { are structure; the commas, colons and brackets inside strings
+        // (and behind escaped quotes) are not.
+        assert!(!exceeds_json_nodes(br#"{"a":"[[[,,,:::{{{"}"#, 2));
+        assert!(!exceeds_json_nodes(br#"["a\"b,c,d,[[[","e\\"]"#, 2));
+        // ...but they count outside strings: `{`, `:`, `[`, `,` = 4.
+        assert!(!exceeds_json_nodes(br#"{"a":[1,2]}"#, 5));
+        assert!(exceeds_json_nodes(br#"{"a":[1,2]}"#, 3));
+        // A string ending in an escaped backslash ends there: the comma after it counts.
+        assert!(exceeds_json_nodes(br#"["x\\",1]"#, 1));
+        assert!(!exceeds_json_nodes(b"", 0));
+    }
+
+    #[test]
+    fn json_node_scan_nesting_is_exact_at_the_limit() {
+        // Depth n costs n `[`.
+        let nested = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        assert!(!exceeds_json_nodes(nested(100).as_bytes(), 100));
+        assert!(exceeds_json_nodes(nested(101).as_bytes(), 100));
+        // Flat arrays: n elements cost n - 1 commas plus the opening bracket.
+        let flat = |n: usize| format!("[{}]", vec!["0"; n].join(","));
+        assert!(!exceeds_json_nodes(flat(100).as_bytes(), 100));
+        assert!(exceeds_json_nodes(flat(101).as_bytes(), 100));
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_node_limit_is_refused_after_the_read() {
+        let l = HttpLimits {
+            max_json_nodes: 10,
+            ..limits(1 << 20, 8)
+        };
+        let budget = BodyBudget::new(&l);
+        let ok = "[".repeat(10) + &"]".repeat(10);
+        let r = read_body(&budget, &l, &alice(), &length(ok.len()), Body::from(ok)).await;
+        assert_eq!(status(r), StatusCode::OK);
+        let over = "[".repeat(11) + &"]".repeat(11);
+        let r = read_body(&budget, &l, &alice(), &length(over.len()), Body::from(over)).await;
+        assert_eq!(status(r), StatusCode::PAYLOAD_TOO_LARGE);
+        // The refused body gave its reservation back.
+        assert_eq!(
+            (budget.available(), budget.in_flight(&alice())),
+            (1 << 20, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn per_principal_bytes_are_capped_so_many_principals_are_needed() {
+        // Budget 800, json cap 100: one principal may reserve max(100, 800 / 8) = 100.
+        let l = HttpLimits {
+            max_json_bytes: 100,
+            ..limits(800, 8)
+        };
+        let budget = BodyBudget::new(&l);
+        let (_t1, h1) = hold(&budget, &l, &alice(), 60);
+        admitted(&budget, &alice(), 1).await;
+        // 60 + 60 > 100: refused as alice's own doing (429), though the budget has room.
+        let body = chunked(mpsc::channel(1).1);
+        let Err(refused) = read_body(&budget, &l, &alice(), &length(60), body).await else {
+            panic!("admitted past the per-principal byte cap");
+        };
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(retry_after(&refused), Some("1"));
+        // 60 + 40 = 100 fits exactly, and others are unaffected.
+        let (_t2, h2) = hold(&budget, &l, &alice(), 40);
+        admitted(&budget, &alice(), 2).await;
+        let ok = read_body(&budget, &l, &bob(), &length(2), Body::from("{}")).await;
+        assert_eq!(status(ok), StatusCode::OK);
+        // Releasing alice's bytes lets her reserve again.
+        h1.abort();
+        let _ = h1.await;
+        let again = read_body(
+            &budget,
+            &l,
+            &alice(),
+            &length(60),
+            Body::from(vec![b'x'; 60]),
+        )
+        .await;
+        assert_eq!(status(again), StatusCode::OK);
+        drop(h2);
+    }
+
+    #[tokio::test]
+    async fn eight_principals_are_needed_to_exhaust_the_budget() {
+        // Budget 800 / 8 = 100 per principal; json cap 100.
+        let l = HttpLimits {
+            max_json_bytes: 100,
+            ..limits(800, 8)
+        };
+        let budget = BodyBudget::new(&l);
+        let mut held = Vec::new();
+        for i in 0..8 {
+            let who = Principal::Federated {
+                org: "acme".into(),
+                iss: "https://idp.example".into(),
+                sub: format!("u{i}"),
+            };
+            held.push(hold(&budget, &l, &who, 100));
+            admitted(&budget, &who, 1).await;
+        }
+        assert_eq!(budget.available(), 0);
+        let r = read_body(&budget, &l, &alice(), &length(1), Body::from("x")).await;
+        assert_eq!(status(r), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn a_poisoned_lock_neither_refuses_nor_leaks() {
+        let l = limits(1000, 8);
+        let budget = BodyBudget::new(&l);
+        let permit = budget.try_admit(&alice(), 10).expect("admit");
+        let b = budget.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = b.open.lock().expect("lock");
+            panic!("poison the lock");
+        })
+        .join();
+        assert!(budget.open.is_poisoned());
+        // Admission still works, and dropping the permit still returns its share.
+        let second = budget
+            .try_admit(&alice(), 10)
+            .expect("admit while poisoned");
+        assert_eq!(budget.in_flight(&alice()), 2);
+        drop((permit, second));
+        assert_eq!((budget.available(), budget.in_flight(&alice())), (1000, 0));
     }
 }

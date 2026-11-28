@@ -488,16 +488,21 @@ impl SseSessions {
             )
                 .into_response();
         }
-        self.dispatch(&session, &message).await
+        self.dispatch(&session, message).await
     }
 
-    async fn dispatch(&self, session: &Session, message: &Value) -> Response {
+    async fn dispatch(&self, session: &Session, message: Value) -> Response {
         // Only messages rmcp will accept may reserve a slot: rmcp answers malformed
         // ones without their id, which would never release it (review M3).
         if serde_json::from_value::<ClientJsonRpcMessage>(message.clone()).is_err() {
             return json_error(StatusCode::BAD_REQUEST, "Invalid message");
         }
         let mut line = message.to_string().into_bytes();
+        // What the rest needs from the message is read now so the `Value` (many
+        // times the size of its text) is dropped before the writer lock is awaited.
+        let cancelled = cancelled_request_key(&message);
+        let request_key = json_rpc_request_key(&message);
+        drop(message);
         if line.len() >= MAX_LINE_BYTES {
             return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large");
         }
@@ -506,7 +511,7 @@ impl SseSessions {
         // its response, so the slot is released now. A response rmcp sent before
         // it saw the cancel is discarded via `cancelled`; that set is bounded and
         // forgets an id once the client reuses it.
-        if let Some(key) = cancelled_request_key(message)
+        if let Some(key) = cancelled
             && session
                 .outstanding
                 .lock()
@@ -520,7 +525,6 @@ impl SseSessions {
             }
             self.release_outstanding(session, &key);
         }
-        let request_key = json_rpc_request_key(message);
         if let Some(key) = &request_key {
             let Ok(mut o) = session.outstanding.lock() else {
                 return json_error(
