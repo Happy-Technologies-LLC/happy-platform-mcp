@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `hpm-protocol`: a POST body is now admitted before it is read, and its memory is bounded. After authentication, and before the first body byte is read, the listener checks three new `HttpLimits`: `max_inflight_bodies_per_principal` (default 8; the next body from that principal is refused `429` with `Retry-After: 1`), `max_inflight_body_bytes` (default 256 MiB across all principals; a body reserves its declared `Content-Length`, or `max_json_bytes` when none is declared, and one that does not fit is refused `503` with `Retry-After: 1`) and `body_read_timeout` (default 30 s from the start of the read; the lower of it and `request_timeout` applies, and a body that has not arrived is answered `408`). Nothing queues while holding memory, the reservation is returned as soon as the request is handed to the MCP engine or fails, and a declared length above `max_json_bytes` is answered `413` without a read. The parsed JSON value is dropped before the request waits for a POST slot. The override keys are `maxInflightBodiesPerPrincipal`, `maxInflightBodyBytes` and `bodyReadTimeoutMs`; `maxInflightBodyBytes` must be at least `maxJsonBytes`. Normal clients are unaffected: a typical request is a few KiB and arrives at once.
+
 ## 7.2.3 - 2026-11-27 (npm `next` only; `latest` stays 6.2.0)
 
 ### Security

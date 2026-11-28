@@ -42,6 +42,7 @@ use tokio_util::sync::CancellationToken;
 use tower::Service;
 
 use super::auth::{AuthFailureLimiter, AuthRequest, HttpAuthenticator, StaticBearerAuthenticator};
+use super::body_budget::{BodyBudget, read_body};
 use super::expiry::StreamDeadline;
 use super::json_error;
 use super::limits::{
@@ -154,6 +155,8 @@ struct AppState {
     /// Serializes session admission so the shared cap cannot be overshot.
     admit_lock: tokio::sync::Mutex<()>,
     global: Arc<GlobalLimits>,
+    /// In-flight POST body admission, checked before a body is read.
+    body_budget: Arc<BodyBudget>,
     sse: Arc<SseSessions>,
     health: JsonFn,
     instances: InstancesFn,
@@ -223,6 +226,7 @@ impl HttpApp {
             rmcp_config,
         );
         let global = Arc::new(GlobalLimits::new(&limits));
+        let body_budget = BodyBudget::new(&limits);
         let streamable_count = Arc::new(AtomicUsize::new(0));
         let state = Arc::new(AppState {
             front: FrontDoor {
@@ -251,6 +255,7 @@ impl HttpApp {
             bindings: Mutex::new(HashMap::new()),
             streamable_count,
             admit_lock: tokio::sync::Mutex::new(()),
+            body_budget,
             global,
             health,
             instances,
@@ -832,16 +837,21 @@ async fn post(
     query_sid: Option<String>,
     identity: VerifiedHttpIdentity,
 ) -> Response {
-    // Node `requestTimeout`: the whole body within the deadline (review M1).
-    let bytes = match tokio::time::timeout(
-        st.limits.request_timeout,
-        axum::body::to_bytes(body, st.limits.max_json_bytes),
+    // The principal is known: admit the body against the per-principal cap and
+    // the global byte budget, then read it under `body_read_timeout`. The permit
+    // lives to the end of this function, so the buffer is counted while it is
+    // parsed, queued for a POST slot and handed to rmcp.
+    let (bytes, _body_permit) = match read_body(
+        &st.body_budget,
+        &st.limits,
+        &identity.principal,
+        &parts.headers,
+        body,
     )
     .await
     {
-        Err(_) => return json_error(StatusCode::REQUEST_TIMEOUT, "Request timeout"),
-        Ok(Err(_)) => return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
-        Ok(Ok(b)) => b,
+        Ok(read) => read,
+        Err(refused) => return *refused,
     };
     let parsed = serde_json::from_slice::<Value>(&bytes);
     // Rule 7: legacy HTTP+SSE POST keeps 6.2.0 body errors.
@@ -854,10 +864,10 @@ async fn post(
     let Ok(value) = parsed else {
         return jsonrpc_error(Value::Null, -32700, "Parse error");
     };
-    let id = value.get("id").cloned().unwrap_or(Value::Null);
     if let Some(v) = parts.headers.get(VERSION_HEADER)
         && !v.to_str().is_ok_and(is_supported_version)
     {
+        let id = value.get("id").cloned().unwrap_or(Value::Null);
         // UnsupportedProtocolVersionError: `data` echoes the request and lists ours.
         let data = json!({
             "requested": String::from_utf8_lossy(v.as_bytes()),
@@ -882,6 +892,14 @@ async fn post(
     // Rule 3: modern `_meta` → stateless; a stale session id never downgrades.
     let mut parts = parts;
     let modern = has_modern_meta(&value);
+    // Everything routing needs from the parsed message, read once. The `Value`
+    // can be several times the size of its text, so it is dropped here, before
+    // any await: it never sits alongside the buffer in a queue or in `forward`.
+    let method = value.get("method").and_then(Value::as_str);
+    let is_initialize = method == Some("initialize");
+    let is_listen = method == Some("subscriptions/listen");
+    let is_request = json_rpc_request_key(&value).is_some();
+    drop(value);
     if modern {
         parts.headers.remove(SESSION_HEADER);
     }
@@ -896,11 +914,10 @@ async fn post(
         .and_then(|sid| session_deadline(st, sid, &identity));
     // Review F2: rmcp opens a session for every initialize, `_meta` or not, so
     // each one is admitted against the cap and bound.
-    let method = value.get("method").and_then(Value::as_str);
-    let creates_session = sid.is_none() && method == Some("initialize");
+    let creates_session = sid.is_none() && is_initialize;
     // PS-7: a `2026-07-28` `subscriptions/listen` holds its response open
     // indefinitely; its permit lives with the response body.
-    let stream_permit = if modern && method == Some("subscriptions/listen") {
+    let stream_permit = if modern && is_listen {
         match admit_stream(
             st,
             &identity,
@@ -946,7 +963,7 @@ async fn post(
             return json_error(StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down");
         }
     };
-    let reserved = if json_rpc_request_key(&value).is_some() {
+    let reserved = if is_request {
         if !st.global.reserve() {
             return json_error(
                 StatusCode::TOO_MANY_REQUESTS,

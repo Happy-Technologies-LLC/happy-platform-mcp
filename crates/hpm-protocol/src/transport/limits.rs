@@ -48,6 +48,20 @@ pub struct HttpLimits {
     pub max_unauthenticated_per_peer: usize,
     /// A connection with no authenticated request within this is closed (F1).
     pub preauth_timeout: Duration,
+    /// Bytes of POST bodies being received or handed on, all principals together.
+    /// A body reserves its declared `Content-Length` (`max_json_bytes` when none
+    /// is declared) before its first byte is read; a POST that does not fit is
+    /// refused `503` with `Retry-After`. Peak resident memory for bodies is up to
+    /// about twice this while bodies are being joined into one buffer. Must be at
+    /// least `max_json_bytes` ([`HttpLimits::with_overrides`] checks it).
+    pub max_inflight_body_bytes: usize,
+    /// POST bodies one principal may have in flight; the next is refused `429`
+    /// with `Retry-After`, before its body is read.
+    pub max_inflight_bodies_per_principal: usize,
+    /// The whole body must arrive within this, counted from the start of the
+    /// read. Shorter than `request_timeout`; the lower of the two applies. A body
+    /// that stalls or trickles in is answered `408` and its memory released.
+    pub body_read_timeout: Duration,
 }
 
 impl Default for HttpLimits {
@@ -71,6 +85,9 @@ impl Default for HttpLimits {
             max_connections: 128,
             max_unauthenticated_per_peer: 16,
             preauth_timeout: Duration::from_millis(10_000),
+            max_inflight_body_bytes: 256 * 1024 * 1024,
+            max_inflight_bodies_per_principal: 8,
+            body_read_timeout: Duration::from_millis(30_000),
         }
     }
 }
@@ -100,6 +117,9 @@ impl HttpLimits {
                 "maxConnections",
                 "maxUnauthenticatedConnectionsPerPeer",
                 "preAuthTimeoutMs",
+                "maxInflightBodyBytes",
+                "maxInflightBodiesPerPrincipal",
+                "bodyReadTimeoutMs",
             ];
             if !known.contains(&key.as_str()) {
                 return Err(ConfigError(format!("Unknown HTTP limit \"{key}\"")));
@@ -132,8 +152,18 @@ impl HttpLimits {
                 "requestTimeoutMs" => l.request_timeout = ms,
                 "maxUnauthenticatedConnectionsPerPeer" => l.max_unauthenticated_per_peer = count,
                 "preAuthTimeoutMs" => l.preauth_timeout = ms,
+                "maxInflightBodyBytes" => l.max_inflight_body_bytes = count,
+                "maxInflightBodiesPerPrincipal" => l.max_inflight_bodies_per_principal = count,
+                "bodyReadTimeoutMs" => l.body_read_timeout = ms,
                 _ => l.max_connections = count,
             }
+        }
+        // Checked after every key is applied, so the order of the keys is free.
+        if l.max_inflight_body_bytes < l.max_json_bytes {
+            return Err(ConfigError(format!(
+                "HTTP limit \"maxInflightBodyBytes\" ({}) must be at least \"maxJsonBytes\" ({})",
+                l.max_inflight_body_bytes, l.max_json_bytes
+            )));
         }
         Ok(l)
     }
@@ -472,6 +502,48 @@ mod tests {
         assert_eq!(l.max_concurrent_posts, 8);
         assert_eq!(l.auth_failure_limit, 10);
         assert_eq!(l.auth_failure_window, Duration::from_millis(60_000));
+        assert_eq!(l.max_inflight_body_bytes, 256 * 1024 * 1024);
+        assert_eq!(l.max_inflight_bodies_per_principal, 8);
+        assert_eq!(l.body_read_timeout, Duration::from_millis(30_000));
+        // The defaults must satisfy their own validation.
+        assert!(HttpLimits::with_overrides(&serde_json::Map::new()).is_ok());
+    }
+
+    #[test]
+    fn body_limits_overrides() {
+        let l = HttpLimits::with_overrides(
+            json!({
+                "maxInflightBodyBytes": 64 * 1024 * 1024,
+                "maxInflightBodiesPerPrincipal": 4,
+                "bodyReadTimeoutMs": 5000,
+            })
+            .as_object()
+            .expect("obj"),
+        )
+        .expect("ok");
+        assert_eq!(l.max_inflight_body_bytes, 64 * 1024 * 1024);
+        assert_eq!(l.max_inflight_bodies_per_principal, 4);
+        assert_eq!(l.body_read_timeout, Duration::from_millis(5000));
+        for o in [
+            json!({"maxInflightBodyBytes": 0}),
+            json!({"maxInflightBodiesPerPrincipal": 0}),
+            json!({"bodyReadTimeoutMs": -1}),
+            json!({"bodyReadTimeoutMs": "30"}),
+            // A budget below one maximum body could never admit it.
+            json!({"maxInflightBodyBytes": 1024}),
+            // Raising the body cap past the default budget needs the budget too.
+            json!({"maxJsonBytes": 512 * 1024 * 1024}),
+        ] {
+            let e = HttpLimits::with_overrides(o.as_object().expect("obj")).expect_err("bad");
+            assert!(e.0.contains("HTTP limit"), "{o}: {}", e.0);
+        }
+        let l = HttpLimits::with_overrides(
+            json!({"maxJsonBytes": 512 * 1024 * 1024, "maxInflightBodyBytes": 1024 * 1024 * 1024})
+                .as_object()
+                .expect("obj"),
+        )
+        .expect("both raised");
+        assert_eq!(l.max_json_bytes, 512 * 1024 * 1024);
     }
 
     // 'parses approved reverse-proxy authorities and browser origins'

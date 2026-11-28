@@ -1094,6 +1094,173 @@ async fn slow_body_is_timed_out() {
     );
 }
 
+/// The head of an authenticated `POST /mcp` that declares `declared` body bytes,
+/// followed by the `sent` bytes of them (the rest never arrive unless written).
+fn partial_post(addr: SocketAddr, auth: Option<&str>, declared: usize, sent: &[u8]) -> Vec<u8> {
+    let mut head = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n\
+         Content-Length: {declared}\r\n",
+        addr.port(),
+    );
+    if let Some(a) = auth {
+        head.push_str(&format!("Authorization: {a}\r\n"));
+    }
+    head.push_str("\r\n");
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(sent);
+    bytes
+}
+
+/// An authenticated POST that declares `declared` bytes and sends one of them,
+/// then stalls: its body read stays open (and its reservation held) until the
+/// stream is dropped.
+async fn stalled_post(addr: SocketAddr, declared: usize) -> TcpStream {
+    let mut c = TcpStream::connect(addr).await.expect("connect");
+    c.write_all(&partial_post(addr, Some(&bearer()), declared, b"{"))
+        .await
+        .expect("write");
+    c
+}
+
+/// Sends only the head of an authenticated POST declaring `declared` bytes. An
+/// answer means the request was refused without the body: an admitted request
+/// waits for it. `None` when nothing came back within `wait`.
+async fn head_only_post(addr: SocketAddr, declared: usize, wait: Duration) -> Option<Reply> {
+    let mut c = TcpStream::connect(addr).await.expect("connect");
+    c.write_all(&partial_post(addr, Some(&bearer()), declared, b""))
+        .await
+        .expect("write");
+    let mut buf = vec![0u8; 4096];
+    let n = tokio::time::timeout(wait, c.read(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
+    Some(parse(&buf[..n]))
+}
+
+/// Re-sends a head-only POST until the server refuses it with `status` (the
+/// holders were admitted by then), at most for 10 s.
+async fn refused_with(addr: SocketAddr, declared: usize, status: u16) -> Reply {
+    for _ in 0..40 {
+        if let Some(r) = head_only_post(addr, declared, Duration::from_millis(250)).await
+            && r.status == status
+        {
+            return r;
+        }
+    }
+    panic!("a POST declaring {declared} bytes was never refused with {status}");
+}
+
+/// Re-sends a head-only POST until the server stops refusing it with `status`
+/// (an admitted one waits for its body, so no answer counts as admitted).
+async fn admitted_after_refusal(addr: SocketAddr, declared: usize, status: u16) {
+    for _ in 0..40 {
+        match head_only_post(addr, declared, Duration::from_millis(250)).await {
+            Some(r) if r.status == status => {}
+            _ => return,
+        }
+    }
+    panic!("a POST declaring {declared} bytes is still refused with {status}");
+}
+
+// RT-mcp2-04: one principal cannot hold more than its cap of bodies in flight.
+// The refused request answers from its head alone, before any body byte is read.
+#[tokio::test]
+async fn per_principal_body_cap_refuses_before_reading() {
+    let limits = HttpLimits {
+        max_inflight_bodies_per_principal: 2,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    let first = stalled_post(s.addr, 1000).await;
+    let second = stalled_post(s.addr, 1000).await;
+    let r = refused_with(s.addr, 1000, 429).await;
+    assert_eq!(r.header("retry-after").as_deref(), Some("1"));
+    assert_eq!(
+        r.json(),
+        json!({"error": "Too many requests in flight for this principal"})
+    );
+    // Ending a stalled body frees its slot.
+    drop(first);
+    admitted_after_refusal(s.addr, 1000, 429).await;
+    drop(second);
+}
+
+// RT-mcp2-04: the global in-flight byte budget refuses with 503 and recovers.
+#[tokio::test]
+async fn global_body_budget_refuses_and_recovers() {
+    let limits = HttpLimits {
+        max_json_bytes: 1024,
+        max_inflight_body_bytes: 1024,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    let held = stalled_post(s.addr, 1000).await;
+    // 24 bytes are left; a 100-byte body does not fit.
+    let r = refused_with(s.addr, 100, 503).await;
+    assert_eq!(r.header("retry-after").as_deref(), Some("1"));
+    assert_eq!(
+        r.json(),
+        json!({"error": "Server is busy receiving other requests"})
+    );
+    drop(held);
+    admitted_after_refusal(s.addr, 100, 503).await;
+}
+
+// RT-mcp2-04: a stalled body is cut off by `body_read_timeout`, far inside the
+// 300 s `request_timeout`, and answers 408.
+#[tokio::test]
+async fn stalled_body_is_cut_off_by_the_body_read_timeout() {
+    let limits = HttpLimits {
+        body_read_timeout: Duration::from_millis(300),
+        ..HttpLimits::default()
+    };
+    assert!(limits.request_timeout >= Duration::from_secs(300));
+    let s = start(limits).await;
+    let mut c = TcpStream::connect(s.addr).await.expect("connect");
+    let req = partial_post(s.addr, Some(&bearer()), 1000, b"{");
+    c.write_all(&req).await.expect("write");
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut raw))
+        .await
+        .expect("answered long before request_timeout")
+        .expect("read");
+    let r = parse(&raw);
+    assert_eq!(
+        (r.status, r.json()),
+        (408, json!({"error": "Request timeout"}))
+    );
+}
+
+// RT-mcp2-04: nothing is read or reserved for a request that is not authenticated;
+// it is refused 401 from its head alone, and so is a declared length over the cap.
+#[tokio::test]
+async fn unauthenticated_post_is_refused_without_a_body_read() {
+    let s = start(HttpLimits::default()).await;
+    let mut c = TcpStream::connect(s.addr).await.expect("connect");
+    c.write_all(&partial_post(s.addr, None, 5_000_000, b"{"))
+        .await
+        .expect("write");
+    let mut buf = vec![0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(5), c.read(&mut buf))
+        .await
+        .expect("401 without waiting for the body")
+        .expect("read");
+    let r = parse(&buf[..n]);
+    assert_eq!(
+        (r.status, r.json()),
+        (401, json!({"error": "Unauthorized"}))
+    );
+    // Authenticated, but declaring more than `max_json_bytes`: 413 from the head.
+    let r = head_only_post(s.addr, 9 * 1024 * 1024, Duration::from_secs(5))
+        .await
+        .expect("413 without waiting for the body");
+    assert_eq!(
+        (r.status, r.json()),
+        (413, json!({"error": "Request body too large"}))
+    );
+}
+
 /// Opens a keep-alive connection and authenticates it with one `/health` call.
 async fn authed_keepalive(addr: SocketAddr) -> TcpStream {
     let mut c = TcpStream::connect(addr).await.expect("connect");
