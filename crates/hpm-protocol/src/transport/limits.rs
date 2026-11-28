@@ -206,12 +206,19 @@ impl HttpLimits {
         )?;
         positive("bodyReadTimeoutMs", !self.body_read_timeout.is_zero())?;
         positive("maxJsonNodes", self.max_json_nodes > 0)?;
-        // The body budget is counted in `u32` units, so a body above that cannot be
-        // charged in full.
+        // The body budget is counted in `u32` units, so neither a body nor the budget
+        // can be above that.
         if u32::try_from(self.max_json_bytes).is_err() {
             return Err(ConfigError(format!(
                 "HTTP limit \"maxJsonBytes\" ({}) must be at most {}",
                 self.max_json_bytes,
+                u32::MAX
+            )));
+        }
+        if u32::try_from(self.max_inflight_body_bytes).is_err() {
+            return Err(ConfigError(format!(
+                "HTTP limit \"maxInflightBodyBytes\" ({}) must be at most {}",
+                self.max_inflight_body_bytes,
                 u32::MAX
             )));
         }
@@ -634,6 +641,10 @@ mod tests {
             },
             HttpLimits {
                 max_json_nodes: 0,
+                ..HttpLimits::default()
+            },
+            HttpLimits {
+                max_inflight_body_bytes: u32::MAX as usize + 1,
                 ..HttpLimits::default()
             },
         ];

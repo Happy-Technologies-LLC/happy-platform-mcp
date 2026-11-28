@@ -107,9 +107,9 @@ const COPIES_PER_BODY_BYTE: usize = 4;
 /// it is counted in the principal's share (so large calls see it) but takes no
 /// bytes of the global budget. It takes a small-request slot instead, for as long
 /// as it is outstanding: at most `max_outstanding_requests_per_session` (16 by
-/// default) per principal and `max_outstanding_requests` (64) in the process, so
-/// the memory of running small requests is bounded by 64 x this size (4 MiB)
-/// plus the fixed cost of each running call.
+/// default) per principal and the derived process cap in all (see the module
+/// docs: 128 at the defaults), so the memory of running small requests is bounded
+/// by 128 x this size (8 MiB) plus the fixed cost of each running call.
 const SMALL_CHARGE: usize = 64 * 1024;
 /// Bytes assumed per structural token, all copies together: a parsed `Value`
 /// costs tens of bytes for each element or member whatever the text length.
@@ -247,9 +247,12 @@ impl BodyPermit {
             return Err(Refused::Global);
         }
         if permits > self.permits {
+            // Fails closed: a charge is returned in full when it ends, so it must
+            // be taken in full.
+            let more = u32::try_from(permits - self.permits).map_err(|_| Refused::Global)?;
             budget
                 .bytes
-                .try_acquire_many(u32::try_from(permits - self.permits).unwrap_or(u32::MAX))
+                .try_acquire_many(more)
                 .map_err(|_| Refused::Global)?
                 .forget();
         } else {
@@ -295,7 +298,13 @@ impl RequestCharge {
 
 impl BodyBudget {
     pub(crate) fn new(limits: &HttpLimits) -> Arc<Self> {
-        let total = limits.max_inflight_body_bytes.min(Semaphore::MAX_PERMITS);
+        // The budget is counted in `u32` units (`Semaphore::acquire_many`), so no
+        // charge, which never exceeds it, can fail to convert and be returned in a
+        // different amount than it was taken.
+        let total = limits
+            .max_inflight_body_bytes
+            .min(Semaphore::MAX_PERMITS)
+            .min(u32::MAX as usize);
         let per_principal_bytes = limits.max_json_bytes.max(total / 8);
         // Slots for running small requests: as many principals as the byte budget
         // takes to fill, each with its own cap, but never fewer than the
@@ -324,7 +333,7 @@ impl BodyBudget {
         charge: usize,
     ) -> Result<BodyPermit, Refused> {
         let charge = charge.min(self.total);
-        let permits = u32::try_from(charge).unwrap_or(u32::MAX);
+        let permits = u32::try_from(charge).map_err(|_| Refused::Global)?;
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let held = open.get(principal).copied().unwrap_or_default();
         if held.bodies >= self.per_principal || held.bytes + charge > self.per_principal_bytes {
@@ -1054,6 +1063,33 @@ mod tests {
         assert_eq!(budget.available(), 4 * U);
         assert_eq!(budget.held_bytes(&alice()), 0);
         assert_eq!(budget.small.available_permits(), 4);
+    }
+
+    // A charge is returned in the amount it was taken: with a budget above
+    // `u32::MAX` bytes, a charge above it used to be taken clamped and returned in
+    // full, so the budget grew past its size.
+    #[test]
+    fn a_charge_above_u32_max_does_not_grow_the_budget() {
+        const GIB: usize = 1 << 30;
+        let l = HttpLimits {
+            max_inflight_body_bytes: 64 * GIB,
+            max_json_bytes: 8 * 1024 * 1024,
+            ..HttpLimits::default()
+        };
+        let budget = BodyBudget::new(&l);
+        let initial = budget.available();
+        let who = alice();
+        let mut body = budget.try_admit(&who, 8 * 1024 * 1024).expect("admit");
+        body.cost = 6 * GIB;
+        let retained = body.retain();
+        drop(retained);
+        drop(body);
+        assert_eq!(budget.available(), initial, "the budget changed size");
+        assert!(initial <= u32::MAX as usize);
+        // The same through the reservation of a body.
+        let huge = budget.try_admit(&who, 6 * GIB);
+        drop(huge);
+        assert_eq!(budget.available(), initial, "the budget changed size");
     }
 
     #[test]
