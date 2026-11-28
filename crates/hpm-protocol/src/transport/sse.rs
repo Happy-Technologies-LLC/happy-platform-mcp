@@ -29,7 +29,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, WriteHalf};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
-use super::body_budget::{BodyPermit, refused_response};
+use super::body_budget::{BodyPermit, is_short_method, refused_response};
 use super::expiry::StreamDeadline;
 use super::json_error;
 use super::limits::{HttpLimits, StreamPermit};
@@ -140,6 +140,13 @@ struct Outstanding {
     /// can start no more calls (not at `close`: a request the engine has read but
     /// not yet started would otherwise lose its charge just before it runs).
     keys: HashMap<String, Option<BodyPermit>>,
+    /// Charges of requests that were cancelled before their handler took the
+    /// charge. rmcp cancels the request but its handler still starts and runs (a
+    /// tool stops itself when it sees the cancel), so the charge must outlive the
+    /// cancel: the handler takes it from here, and `finish` returns what is left.
+    /// Only charges of requests that may run long are kept, at most one session's
+    /// outstanding cap of them; any other is returned at the cancel.
+    orphans: HashMap<String, BodyPermit>,
     /// Set by `close` under the same lock: no key is reserved after the session's
     /// accounting was released, and the entries left in `keys` no longer count
     /// against the process-wide outstanding limit.
@@ -265,26 +272,46 @@ impl SseSessions {
 
     /// The handler's side of the charge: takes the byte charge of request `key`.
     fn take_charge(session: &Session, key: &str) -> Option<BodyPermit> {
-        session
-            .outstanding
-            .lock()
-            .ok()
-            .and_then(|mut o| o.keys.get_mut(key).and_then(Option::take))
+        session.outstanding.lock().ok().and_then(|mut o| {
+            // A cancelled request's charge first: its handler started before any
+            // request that reuses the id.
+            o.orphans
+                .remove(key)
+                .or_else(|| o.keys.get_mut(key).and_then(Option::take))
+        })
     }
 
     /// Returns the byte charges of requests no handler took, once the session's
     /// engine has stopped and can start no more calls.
     fn finish(session: &Session) {
-        let left = session
-            .outstanding
-            .lock()
-            .map_or_else(|_| HashMap::new(), |mut o| std::mem::take(&mut o.keys));
+        let left = session.outstanding.lock().map_or_else(
+            |_| (HashMap::new(), HashMap::new()),
+            |mut o| (std::mem::take(&mut o.keys), std::mem::take(&mut o.orphans)),
+        );
         drop(left);
     }
 
     fn release_outstanding(&self, session: &Session, key: &str) {
+        self.release_key(session, key, false);
+    }
+
+    /// The request was cancelled: its slot in the outstanding counts is returned,
+    /// but a charge its handler has not taken yet stays (see `Outstanding::orphans`).
+    fn cancel_outstanding(&self, session: &Session, key: &str) {
+        self.release_key(session, key, true);
+    }
+
+    fn release_key(&self, session: &Session, key: &str, cancelled: bool) {
         let removed = session.outstanding.lock().ok().and_then(|mut o| {
-            let entry = o.keys.remove(key)?;
+            let mut entry = o.keys.remove(key)?;
+            if cancelled
+                && !o.closed
+                && o.orphans.len() < self.limits.max_outstanding_requests_per_session
+                && entry.as_ref().is_some_and(BodyPermit::may_run_long)
+                && let Some(charge) = entry.take()
+            {
+                o.orphans.insert(key.to_owned(), charge);
+            }
             // After `close` the entry no longer counts against the limit.
             Some((entry, !o.closed))
         });
@@ -557,7 +584,7 @@ impl SseSessions {
             line,
             cancelled,
             request_key,
-            runs_tool,
+            may_run_long,
         } = match prepare(message) {
             Ok(p) => p,
             Err(refusal) => return *refusal,
@@ -578,7 +605,7 @@ impl SseSessions {
                 }
                 c.insert(key.clone());
             }
-            self.release_outstanding(session, &key);
+            self.cancel_outstanding(session, &key);
         }
         if let Some(key) = &request_key {
             let Ok(mut o) = session.outstanding.lock() else {
@@ -602,7 +629,7 @@ impl SseSessions {
             // The request keeps its arguments in memory until its response or
             // cancel: charge them to the principal's share and the budget. The
             // count slot of `permit` is returned when this call ends.
-            permit.runs_tool = runs_tool;
+            permit.may_run_long = may_run_long;
             let charge = match permit.retain() {
                 Ok(c) => c,
                 Err(why) => return refused_response(why),
@@ -636,8 +663,8 @@ struct Prepared {
     cancelled: Option<String>,
     /// The key of the request the message is, if it is one.
     request_key: Option<String>,
-    /// Whether the message is a `tools/call`, the one request that runs for long.
-    runs_tool: bool,
+    /// Whether the request may run for long (every method but the short ones).
+    may_run_long: bool,
 }
 
 /// Validates `message` and extracts what the dispatch needs, consuming it. A
@@ -664,7 +691,7 @@ fn prepare(message: Value) -> Result<Prepared, Box<Response>> {
         line,
         cancelled: cancelled_request_key(&message),
         request_key: json_rpc_request_key(&message),
-        runs_tool: message.get("method").and_then(Value::as_str) == Some("tools/call"),
+        may_run_long: !is_short_method(message.get("method").and_then(Value::as_str)),
     })
 }
 

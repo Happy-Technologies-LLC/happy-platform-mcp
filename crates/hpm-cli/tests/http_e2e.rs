@@ -21,8 +21,8 @@ use hpm_types::context::{AdmissionKey, DeploymentMode, RequestContext, TrustedRo
 use hpm_types::credential::CredentialNeed;
 use hpm_types::operation::{Action, Operation, OperationSet, ScriptOperandGuard, Subject};
 use hpm_types::tool::{
-    HandlerCompletion, NormalizeInput, OutputClass, ResultBody, ToolDescriptor, ToolError,
-    ToolHandler,
+    HandlerCompletion, NormalizeInput, OutputClass, ResourceDescriptor, ResourceHandler,
+    ResultBody, ToolDescriptor, ToolError, ToolHandler,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -60,6 +60,23 @@ impl ToolHandler for Gate {
     }
 }
 
+const GATE_RESOURCE: &str = "servicenow://gate";
+
+/// A resource whose read is held by the same gate as the tool, and counted in the
+/// same counter.
+struct GateResource(Arc<Semaphore>, Arc<AtomicUsize>);
+impl ResourceHandler for GateResource {
+    fn read<'a>(&'a self, _: &'a RequestContext) -> BoxFut<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            if let Ok(p) = self.0.acquire().await {
+                p.forget();
+            }
+            Ok(json!({"gate": true}))
+        })
+    }
+}
+
 fn normalize(_: &Value, _: &NormalizeInput<'_>) -> Result<OperationSet, ToolError> {
     Ok(OperationSet(vec![Operation::new(
         Subject::Tool(SLOW_TOOL),
@@ -83,13 +100,23 @@ fn dispatcher(gate: Arc<Semaphore>, entered: Arc<AtomicUsize>) -> Arc<Dispatcher
                 "held until released",
                 r#"{"type":"object","properties":{}}"#,
                 normalize,
-                Arc::new(Gate(gate, entered)),
+                Arc::new(Gate(gate.clone(), entered.clone())),
                 render,
             )
             .output(OutputClass::Records)
             .credentials(CredentialNeed::None),
         )
         .expect("register");
+    registry
+        .register_resource(ResourceDescriptor::new(
+            GATE_RESOURCE,
+            "gate",
+            "held until released",
+            "application/json",
+            OutputClass::Records,
+            Arc::new(GateResource(gate, entered)),
+        ))
+        .expect("register resource");
     let services = Services {
         validator: Arc::new(RequiredPropertiesValidator),
         classification: Arc::new(UnloadedClassification),
@@ -916,7 +943,10 @@ async fn modern(addr: SocketAddr, id: u64, method: &str, params: Value) -> Value
 async fn modern_raw(addr: SocketAddr, id: u64, method: &str, mut params: Value) -> Reply {
     params["_meta"] = modern_meta();
     let body = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-    let name = params["name"].as_str().map(str::to_string);
+    let name = params["name"]
+        .as_str()
+        .or_else(|| params["uri"].as_str())
+        .map(str::to_string);
     let mut h = vec![
         JSON_CT,
         ACCEPT_BOTH,
@@ -1681,6 +1711,84 @@ async fn small_stateless_calls_are_bounded_per_principal() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(ok, "the slots were never released");
+}
+
+// A `resources/read` runs a handler that can last as long as a tool, so it takes a
+// slot like one: the principal's slots held by reads refuse the next request that
+// is not a short method (429), and a listing is still served.
+#[tokio::test]
+async fn a_resource_read_takes_a_small_call_slot() {
+    let s = start(small_cap_limits()).await;
+    let held: Vec<_> = (1..=4)
+        .map(|id| {
+            let addr = s.addr;
+            tokio::spawn(async move {
+                modern(addr, id, "resources/read", json!({"uri": GATE_RESOURCE})).await
+            })
+        })
+        .collect();
+    until_entered(&s, 4).await;
+    let over = modern_raw(s.addr, 9, "resources/read", json!({"uri": GATE_RESOURCE})).await;
+    assert_eq!(
+        (over.status, over.json()),
+        (429, json!({"error": PRINCIPAL_FULL}))
+    );
+    let call_over = modern_raw(
+        s.addr,
+        10,
+        "tools/call",
+        json!({"name": SLOW_TOOL, "arguments": {}}),
+    )
+    .await;
+    assert_eq!(call_over.status, 429);
+    let list = modern_raw(s.addr, 11, "tools/list", json!({})).await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "more handlers ran");
+    s.gate.add_permits(4);
+    for h in held {
+        let r = h.await.expect("read task");
+        assert!(r.get("result").is_some(), "{r}");
+    }
+    s.gate.add_permits(1);
+    let mut ok = false;
+    for _ in 0..30 {
+        let r = modern_raw(s.addr, 12, "resources/read", json!({"uri": GATE_RESOURCE})).await;
+        if r.status == 200 {
+            ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ok, "the slots were never released");
+}
+
+// A cancel that arrives before the handler has taken its charge must not free the
+// slot: the handler still starts and runs (the tool here ignores the cancel, as one
+// in the middle of an operation does). Calls posted back to back with their cancels
+// leave at most the principal's four slots running, whichever of them the cancel
+// overtakes.
+#[tokio::test]
+async fn a_cancel_before_the_handler_starts_keeps_the_slot() {
+    let s = start(small_cap_limits()).await;
+    let (_sse, sid) = initialized_session(s.addr).await;
+    let mut admitted = 0;
+    for id in 1..=12u64 {
+        let status = post_message(s.addr, &sid, &call(id)).await.status;
+        if status == 202 {
+            admitted += 1;
+            let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+            assert_eq!(post_message(s.addr, &sid, &cancel).await.status, 202);
+        } else {
+            assert_eq!(status, 429);
+        }
+    }
+    assert_eq!(admitted, 4);
+    until_entered(&s, 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "a cancel freed a slot");
+    // The handlers end, and the slots are free again.
+    s.gate.add_permits(4);
+    assert!(accepted_soon(&s, &sid, &call(99)).await);
 }
 
 // B1: a handler that panics gives its charge back.

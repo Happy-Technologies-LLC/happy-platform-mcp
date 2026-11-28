@@ -572,6 +572,9 @@ impl ServerHandler for McpHandler {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        // Held by this future until it ends, like a tool call's: a resource read
+        // runs the embedder's dispatcher and can last as long as a tool.
+        let _charge = self.take_charge(&context);
         let cancel = CancellationToken::new();
         let ctx = self.admit(&context, None, cancel.clone())?;
         let Some(res) = self

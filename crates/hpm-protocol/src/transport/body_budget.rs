@@ -25,15 +25,24 @@
 //! for Streamable HTTP, the session's outstanding map for legacy SSE), and the
 //! handler holds it until its call ends, whatever ends it (a response, a cancel, a
 //! panic, a session that closed while the call still ran). A call that does not fit
-//! is refused like a body that does not fit. A request whose charge is at most
-//! [`SMALL_CHARGE`] is not subject to the byte share (it is still counted in it),
-//! so a principal that holds its whole share with large calls can still ping and
-//! list tools. A small `tools/call` (the one request that runs for long) takes a
-//! small-call slot instead, held for the same time: the
-//! principal may run at most `max_outstanding_requests_per_session` of them
-//! (`429`), and the process at most `max_outstanding_requests` (`503`), which
-//! bounds their memory to that many times [`SMALL_CHARGE`] (plus the fixed cost of
-//! a running task) however many sessions are opened and abandoned.
+//! is refused like a body that does not fit.
+//!
+//! A request whose charge is at most [`SMALL_CHARGE`] is not subject to the byte
+//! share (it is still counted in it), so a principal that holds its whole share
+//! with large calls can still ping and list tools. Whether it can run for long is
+//! decided by its method: only the methods of [`is_short_method`] are known to end
+//! with their response. Every other request takes a small-call slot, held for as
+//! long as its handler runs (a tool, a resource read, or any handler an embedder
+//! adds can run for minutes): the principal may run at most
+//! `max_outstanding_requests_per_session` of them (`429`), and the process at most
+//! the derived process cap (`503`). The process cap is derived from the
+//! existing limits so that it takes at least as many principals to fill it as it
+//! takes to fill the byte budget: `max(max_outstanding_requests,
+//! (max_inflight_body_bytes / principal share) x max_outstanding_requests_per_session)`,
+//! which is 128 at the defaults (8 principals x 16). It bounds the memory of
+//! running small requests to that many times [`SMALL_CHARGE`] (8 MiB at the
+//! defaults, plus the fixed cost of a running task), however many sessions are
+//! opened and abandoned.
 //!
 //! A refusal is immediate: nothing queues while holding memory.
 
@@ -115,6 +124,37 @@ fn retained_cost(len: usize, nodes: usize) -> usize {
         .saturating_add(nodes.saturating_mul(BYTES_PER_NODE))
 }
 
+/// Whether a request of this method is known to end with its response, whatever
+/// the embedder adds: such a request needs no small-call slot. The list is
+/// explicit, so a method it does not name (including `tools/call`,
+/// `resources/read`, `prompts/get` and anything an embedder's handler serves) takes
+/// a slot for as long as it runs.
+///
+/// - `ping`, `initialize`, `server/discover`: answered by the engine or from static
+///   data, without awaiting anything.
+/// - `tools/list`, `resources/list`: a per-caller filter over the registry; they do
+///   not run the tools or read the resources.
+/// - `prompts/list`, `resources/templates/list`: no prompts or templates exist;
+///   the answer is a constant.
+/// - `subscriptions/listen`: lives as long as the stream does, by design. Its
+///   count is bounded by the per-principal stream admission (and by
+///   `max_outstanding_requests`), and it holds no arguments.
+pub(crate) fn is_short_method(method: Option<&str>) -> bool {
+    matches!(
+        method,
+        Some(
+            "ping"
+                | "initialize"
+                | "server/discover"
+                | "tools/list"
+                | "resources/list"
+                | "prompts/list"
+                | "resources/templates/list"
+                | "subscriptions/listen"
+        )
+    )
+}
+
 /// Holds a share of the budget; dropping it returns the bytes and the
 /// principal's slot. A permit starts as one body in flight (a count slot and its
 /// reservation); [`BodyPermit::retain`] splits off the part an outstanding request
@@ -137,10 +177,9 @@ pub(crate) struct BodyPermit {
     retained: bool,
     /// What the request will hold once it is outstanding, from its body.
     cost: usize,
-    /// Whether the request runs a tool handler, which can last for minutes. Only
-    /// such a request takes a small-request slot; `ping`, `initialize` and
-    /// listings end with their response. Set by the caller from the method.
-    pub(crate) runs_tool: bool,
+    /// Whether the request may run for long, so a small one takes a small-request
+    /// slot: every method but [`is_short_method`]'s. Set by the caller.
+    pub(crate) may_run_long: bool,
 }
 
 impl Drop for BodyPermit {
@@ -171,6 +210,11 @@ impl Drop for BodyPermit {
 }
 
 impl BodyPermit {
+    /// Whether the request this charge belongs to may run for long: a slot holder.
+    pub(crate) fn may_run_long(&self) -> bool {
+        self.may_run_long
+    }
+
     /// Turns this body's reservation into the charge of an outstanding request:
     /// the reservation is returned and the returned permit holds the request's
     /// estimated memory (no count slot), to be kept until the request ends. The
@@ -189,7 +233,7 @@ impl BodyPermit {
         let mut open = budget.open.lock().unwrap_or_else(PoisonError::into_inner);
         let held = open.get(&self.principal).copied().unwrap_or_default();
         if small {
-            if self.runs_tool && held.small >= budget.small_per_principal {
+            if self.may_run_long && held.small >= budget.small_per_principal {
                 return Err(Refused::Principal);
             }
         } else if held.retained + charge > budget.per_principal_bytes {
@@ -198,7 +242,7 @@ impl BodyPermit {
         let permits = if small { 0 } else { charge };
         // A small charge acquires nothing from the byte budget, so this slot is the
         // only thing that can still fail, and it is taken before anything changes.
-        let slot = small && self.runs_tool;
+        let slot = small && self.may_run_long;
         if slot && budget.small.try_acquire().map(|p| p.forget()).is_err() {
             return Err(Refused::Global);
         }
@@ -226,7 +270,7 @@ impl BodyPermit {
             small: usize::from(slot),
             retained: true,
             cost: 0,
-            runs_tool: true,
+            may_run_long: self.may_run_long,
         })
     }
 }
@@ -252,12 +296,20 @@ impl RequestCharge {
 impl BodyBudget {
     pub(crate) fn new(limits: &HttpLimits) -> Arc<Self> {
         let total = limits.max_inflight_body_bytes.min(Semaphore::MAX_PERMITS);
+        let per_principal_bytes = limits.max_json_bytes.max(total / 8);
+        // Slots for running small requests: as many principals as the byte budget
+        // takes to fill, each with its own cap, but never fewer than the
+        // configured process-wide count of outstanding requests.
+        let small_total = (total / per_principal_bytes.max(1))
+            .saturating_mul(limits.max_outstanding_requests_per_session)
+            .max(limits.max_outstanding_requests)
+            .min(Semaphore::MAX_PERMITS);
         Arc::new(Self {
             bytes: Semaphore::new(total),
             total,
             per_principal: limits.max_inflight_bodies_per_principal,
-            per_principal_bytes: limits.max_json_bytes.max(total / 8),
-            small: Semaphore::new(limits.max_outstanding_requests.min(Semaphore::MAX_PERMITS)),
+            per_principal_bytes,
+            small: Semaphore::new(small_total),
             small_per_principal: limits.max_outstanding_requests_per_session,
             open: Mutex::new(HashMap::new()),
         })
@@ -294,7 +346,7 @@ impl BodyBudget {
             small: 0,
             retained: false,
             cost: 0,
-            runs_tool: true,
+            may_run_long: true,
         })
     }
 
@@ -937,9 +989,18 @@ mod tests {
         drop(big);
     }
 
+    fn principal(sub: &str) -> Principal {
+        Principal::Federated {
+            org: "acme".into(),
+            iss: "https://idp.example".into(),
+            sub: sub.into(),
+        }
+    }
+
     #[test]
     fn a_small_request_ignores_the_share_but_takes_a_slot() {
-        // A share of 2 U, all of it held by one large request.
+        // A share of 2 U, all of it held by one large request; two small slots
+        // per principal.
         let l = HttpLimits {
             max_json_bytes: 2 * U,
             max_outstanding_requests_per_session: 2,
@@ -947,34 +1008,37 @@ mod tests {
             ..limits(4 * U, 8)
         };
         let budget = BodyBudget::new(&l);
+        // 4 U of budget / 2 U of share = 2 principals x 2 slots = 4 slots.
+        assert_eq!(budget.small.available_permits(), 4);
         let mut big = admitted_with_cost(&budget, &alice(), 10, 50 * U);
         let big_charge = big.retain().expect("clamped to the share");
         assert_eq!(budget.available(), 2 * U);
         // A request of at most SMALL_CHARGE passes: it is counted for the
         // principal but takes nothing from the global byte budget.
         let mut ping = admitted_with_cost(&budget, &alice(), 10, 300);
-        ping.runs_tool = false;
+        ping.may_run_long = false;
         let ping_charge = ping.retain().expect("small request admitted");
         assert_eq!(budget.held_bytes(&alice()), 2 * U + 300);
         assert_eq!(budget.available(), 2 * U);
-        // A request that is not a tool call takes no slot at all.
-        assert_eq!(budget.small.available_permits(), 3);
+        // A request that is known to be short takes no slot at all.
+        assert_eq!(budget.small.available_permits(), 4);
         // ...even when the global byte budget is empty.
         let rest = budget.try_admit(&bob(), 2 * U).expect("bob takes the rest");
         assert_eq!(budget.available(), 0);
+        // Any other request takes one, whatever its method.
         let mut again = admitted_with_cost(&budget, &alice(), 0, SMALL_CHARGE);
         let again_charge = again.retain().expect("first slot");
         let mut call = admitted_with_cost(&budget, &alice(), 0, 5);
         let call_charge = call.retain().expect("second slot");
-        // Alice is at her cap of two small slots: the third call is refused 429 and
+        assert_eq!(budget.small.available_permits(), 2);
+        // Alice is at her cap of two small slots: the third is refused 429 and
         // changes nothing (the reservation is still held, once)...
         let mut third = admitted_with_cost(&budget, &alice(), 0, 5);
         assert_eq!(third.retain().err(), Some(Refused::Principal));
-        // ...but a ping is still served.
+        // ...but a short request is still served.
         let mut ping2 = admitted_with_cost(&budget, &alice(), 0, 5);
-        ping2.runs_tool = false;
+        ping2.may_run_long = false;
         let ping2_charge = ping2.retain().expect("a ping needs no slot");
-        assert_eq!(budget.available(), 0);
         // One byte more than SMALL_CHARGE is a large request.
         let mut over = admitted_with_cost(&budget, &alice(), 0, SMALL_CHARGE + 1);
         assert_eq!(over.retain().err(), Some(Refused::Principal));
@@ -982,36 +1046,93 @@ mod tests {
             big_charge,
             ping_charge,
             again_charge,
+            call_charge,
             ping,
             again,
-            big,
-            rest,
         ));
-        drop((third, over, ping2, ping2_charge, call, call_charge));
+        drop((big, rest, third, over, ping2, ping2_charge, call));
         assert_eq!(budget.available(), 4 * U);
         assert_eq!(budget.held_bytes(&alice()), 0);
-        assert_eq!(budget.small.available_permits(), 3);
+        assert_eq!(budget.small.available_permits(), 4);
+    }
+
+    #[test]
+    fn the_short_methods_are_an_explicit_list() {
+        for m in [
+            "ping",
+            "initialize",
+            "server/discover",
+            "tools/list",
+            "resources/list",
+            "prompts/list",
+            "resources/templates/list",
+            "subscriptions/listen",
+        ] {
+            assert!(is_short_method(Some(m)), "{m}");
+        }
+        // Everything else may run long: handlers an embedder adds included.
+        for m in [
+            "tools/call",
+            "resources/read",
+            "prompts/get",
+            "completion/complete",
+            "logging/setLevel",
+            "resources/subscribe",
+            "x/custom",
+            "",
+        ] {
+            assert!(!is_short_method(Some(m)), "{m}");
+        }
+        assert!(!is_short_method(None));
+    }
+
+    #[test]
+    fn the_process_cap_is_derived_from_the_existing_limits() {
+        // Defaults: 256 MiB of budget / 32 MiB of share = 8 principals x 16 slots.
+        let budget = BodyBudget::new(&HttpLimits::default());
+        assert_eq!(budget.small.available_permits(), 128);
+        // A configured process-wide count above the derived one still applies.
+        let l = HttpLimits {
+            max_outstanding_requests: 500,
+            ..HttpLimits::default()
+        };
+        assert_eq!(BodyBudget::new(&l).small.available_permits(), 500);
+    }
+
+    #[test]
+    fn four_principals_at_their_cap_leave_room_for_a_fifth() {
+        let budget = BodyBudget::new(&HttpLimits::default());
+        let mut held = Vec::new();
+        for who in ["a", "b", "c", "d"] {
+            for _ in 0..16 {
+                let mut body = admitted_with_cost(&budget, &principal(who), 0, 100);
+                held.push(body.retain().expect("slot"));
+            }
+        }
+        // 64 slots are taken, as many as the old process-wide cap.
+        assert_eq!(budget.small.available_permits(), 64);
+        let mut fifth = admitted_with_cost(&budget, &principal("e"), 0, 100);
+        assert!(fifth.retain().is_ok(), "the fifth principal is locked out");
+        drop(held);
+        drop(fifth);
+        assert_eq!(budget.small.available_permits(), 128);
     }
 
     #[test]
     fn small_requests_of_many_principals_stop_at_the_global_cap() {
-        let l = HttpLimits {
-            max_outstanding_requests_per_session: 2,
-            max_outstanding_requests: 3,
-            ..limits(16 * U, 8)
-        };
-        let budget = BodyBudget::new(&l);
+        let budget = BodyBudget::new(&HttpLimits::default());
         let mut held = Vec::new();
-        for who in [alice(), alice(), bob()] {
-            let mut body = admitted_with_cost(&budget, &who, 0, 100);
-            held.push((body.retain().expect("slot"), body));
+        // Eight principals, as many as fill the byte budget, fill the slots.
+        for n in 0..8 {
+            let who = principal(&format!("p{n}"));
+            for _ in 0..16 {
+                let mut body = admitted_with_cost(&budget, &who, 0, 100);
+                held.push(body.retain().expect("slot"));
+            }
         }
-        // Carol is under her own cap, but the process has no slot left: 503.
-        let carol = Principal::Federated {
-            org: "acme".into(),
-            iss: "https://idp.example".into(),
-            sub: "carol".into(),
-        };
+        assert_eq!(budget.small.available_permits(), 0);
+        // A ninth is under its own cap, but the process has no slot left: 503.
+        let carol = principal("ninth");
         let mut body = admitted_with_cost(&budget, &carol, 0, 100);
         assert_eq!(body.retain().err(), Some(Refused::Global));
         // A slot freed by a finished call is usable at once, by anyone.
@@ -1019,7 +1140,7 @@ mod tests {
         assert!(body.retain().is_ok());
         drop(held);
         drop(body);
-        assert_eq!(budget.small.available_permits(), 3);
+        assert_eq!(budget.small.available_permits(), 128);
     }
 
     #[test]

@@ -29,11 +29,19 @@ pub struct HttpLimits {
     pub max_queued_posts_per_session: usize,
     pub max_concurrent_posts: usize,
     /// Requests one legacy session may have outstanding; also the running small
-    /// `tools/call`s (charge of 64 KiB or less) one principal may have, across all its
-    /// sessions, until their handlers end.
+    /// requests (charge of 64 KiB or less) one principal may have, across all its
+    /// sessions, until their handlers end. Every request takes such a slot except
+    /// those of the short methods (`ping`, `initialize`, the lists...), whatever it
+    /// is: `tools/call`, `resources/read`, `prompts/get` and an embedder's own.
     pub max_outstanding_requests_per_session: usize,
-    /// Requests outstanding in the process; also the running small `tools/call`s of
-    /// all principals together, until their handlers end.
+    /// Requests outstanding in the process. It is also the lower bound of the
+    /// process-wide count of running small requests, which is
+    /// `max(max_outstanding_requests,
+    /// (max_inflight_body_bytes / principal share) x max_outstanding_requests_per_session)`
+    /// (the principal share is `max(max_json_bytes, max_inflight_body_bytes / 8)`):
+    /// as many principals as it takes to fill the byte budget fill the slots, 8
+    /// principals x 16 = 128 at the defaults. A new field would break callers that
+    /// build `HttpLimits` with a struct literal, so the cap is derived.
     pub max_outstanding_requests: usize,
     pub auth_failure_limit: u32,
     pub auth_failure_window: Duration,

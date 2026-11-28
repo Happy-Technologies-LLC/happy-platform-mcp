@@ -42,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 use tower::Service;
 
 use super::auth::{AuthFailureLimiter, AuthRequest, HttpAuthenticator, StaticBearerAuthenticator};
-use super::body_budget::{BodyBudget, RequestCharge, read_body, refused_response};
+use super::body_budget::{BodyBudget, RequestCharge, is_short_method, read_body, refused_response};
 use super::expiry::StreamDeadline;
 use super::json_error;
 use super::limits::{
@@ -917,7 +917,7 @@ async fn post(
     let is_initialize = method == Some("initialize");
     let is_listen = method == Some("subscriptions/listen");
     let is_request = json_rpc_request_key(&value).is_some();
-    let runs_tool = method == Some("tools/call");
+    let may_run_long = !is_short_method(method);
     drop(value);
     if modern {
         parts.headers.remove(SESSION_HEADER);
@@ -1003,7 +1003,7 @@ async fn post(
     // them to the principal's share and the budget for as long as the guard lives
     // (the count slot still goes with the body, to rmcp).
     if is_request {
-        body_permit.runs_tool = runs_tool;
+        body_permit.may_run_long = may_run_long;
         match body_permit.retain() {
             Ok(charge) => {
                 let charge = RequestCharge::new(charge);
