@@ -590,6 +590,9 @@ impl Dispatcher {
         };
 
         // The handler runs on exactly the validated, authorized arguments.
+        // The handler takes its arguments by value and the audit record below needs
+        // them after it returns, so this one copy stays resident while the call runs.
+        // The HTTP body budget charges for it (`COPIES_PER_BODY_BYTE` in hpm-protocol).
         let HandlerCompletion {
             outcome,
             ops: op_facts,

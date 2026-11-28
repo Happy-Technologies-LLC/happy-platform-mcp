@@ -76,9 +76,11 @@ struct Held {
 /// outstanding: the buffer, the engine's parse, the handler's arguments and the
 /// copy the dispatcher keeps for its audit record.
 const COPIES_PER_BODY_BYTE: usize = 4;
-/// Bytes assumed per structural token, per copy: a parsed `Value` costs tens of
-/// bytes for each element or member whatever the text length.
-const BYTES_PER_NODE: usize = 256;
+/// Bytes assumed per structural token, all copies together: a parsed `Value`
+/// costs tens of bytes for each element or member whatever the text length.
+/// Measured on a debug build holding 20 calls of 98,000 nested `[0]` elements:
+/// about 430 bytes of resident memory per token.
+const BYTES_PER_NODE: usize = 448;
 
 /// The estimated memory held by an outstanding request of `len` body bytes and
 /// `nodes` structural tokens.
