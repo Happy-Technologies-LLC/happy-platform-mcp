@@ -153,6 +153,40 @@ struct Outstanding {
     closed: bool,
 }
 
+impl Outstanding {
+    /// The handler's side of the charge: a cancelled request's charge first (its
+    /// handler started before any request that reuses the id), else the one the
+    /// request still holds in `keys`.
+    fn take_charge(&mut self, key: &str) -> Option<BodyPermit> {
+        self.orphans
+            .remove(key)
+            .or_else(|| self.keys.get_mut(key).and_then(Option::take))
+    }
+
+    /// Removes request `key`; returns the charge left to drop and whether the
+    /// entry counted against the process-wide limit. On a cancel (`cancelled`) the
+    /// charge of a request that may run long, which no handler took yet, moves to
+    /// `orphans` (at most `orphan_cap` of them) instead of being returned.
+    fn remove(
+        &mut self,
+        key: &str,
+        cancelled: bool,
+        orphan_cap: usize,
+    ) -> Option<(Option<BodyPermit>, bool)> {
+        let mut entry = self.keys.remove(key)?;
+        if cancelled
+            && !self.closed
+            && self.orphans.len() < orphan_cap
+            && entry.as_ref().is_some_and(BodyPermit::may_run_long)
+            && let Some(charge) = entry.take()
+        {
+            self.orphans.insert(key.to_owned(), charge);
+        }
+        // After `close` the entry no longer counts against the limit.
+        Some((entry, !self.closed))
+    }
+}
+
 struct Session {
     id: String,
     /// Plan §5.3 rule 5: every POST must come from the opening principal.
@@ -272,13 +306,11 @@ impl SseSessions {
 
     /// The handler's side of the charge: takes the byte charge of request `key`.
     fn take_charge(session: &Session, key: &str) -> Option<BodyPermit> {
-        session.outstanding.lock().ok().and_then(|mut o| {
-            // A cancelled request's charge first: its handler started before any
-            // request that reuses the id.
-            o.orphans
-                .remove(key)
-                .or_else(|| o.keys.get_mut(key).and_then(Option::take))
-        })
+        session
+            .outstanding
+            .lock()
+            .ok()
+            .and_then(|mut o| o.take_charge(key))
     }
 
     /// Returns the byte charges of requests no handler took, once the session's
@@ -303,17 +335,11 @@ impl SseSessions {
 
     fn release_key(&self, session: &Session, key: &str, cancelled: bool) {
         let removed = session.outstanding.lock().ok().and_then(|mut o| {
-            let mut entry = o.keys.remove(key)?;
-            if cancelled
-                && !o.closed
-                && o.orphans.len() < self.limits.max_outstanding_requests_per_session
-                && entry.as_ref().is_some_and(BodyPermit::may_run_long)
-                && let Some(charge) = entry.take()
-            {
-                o.orphans.insert(key.to_owned(), charge);
-            }
-            // After `close` the entry no longer counts against the limit.
-            Some((entry, !o.closed))
+            o.remove(
+                key,
+                cancelled,
+                self.limits.max_outstanding_requests_per_session,
+            )
         });
         if let Some((charge, counted)) = removed {
             if counted {
@@ -768,6 +794,72 @@ mod tests {
             ),
             None
         );
+    }
+
+    // A cancel that overtakes the handler leaves its charge in place: the handler
+    // still starts and takes it, and the slot is free only when the handler ends.
+    // (A request that ends with its response needs none.)
+    #[test]
+    fn a_cancel_before_the_handler_takes_its_charge_keeps_it() {
+        use crate::transport::body_budget::BodyBudget;
+        let limits = HttpLimits {
+            max_outstanding_requests_per_session: 1,
+            ..HttpLimits::default()
+        };
+        let budget = BodyBudget::new(&limits);
+        let who = Principal::Federated {
+            org: "acme".into(),
+            iss: "https://idp.example".into(),
+            sub: "alice".into(),
+        };
+        let charge = |runs_long: bool| {
+            let mut p = budget.try_admit(&who, 100).expect("admit");
+            p.may_run_long = runs_long;
+            p.retain().expect("charge")
+        };
+        let mut o = Outstanding::default();
+        o.keys.insert("number:1".into(), Some(charge(true)));
+        // The cancel arrives first: the key is gone, the charge stays.
+        let (left, counted) = o.remove("number:1", true, 1).expect("known key");
+        assert!(left.is_none() && counted);
+        // The principal's one slot is still taken.
+        assert!(
+            budget
+                .try_admit(&who, 100)
+                .expect("admit")
+                .retain()
+                .is_err()
+        );
+        // The handler starts and takes it; the slot frees when the handler ends.
+        let held = o.take_charge("number:1").expect("orphaned charge");
+        assert!(o.take_charge("number:1").is_none());
+        assert!(
+            budget
+                .try_admit(&who, 100)
+                .expect("admit")
+                .retain()
+                .is_err()
+        );
+        drop(held);
+        let again = budget.try_admit(&who, 100).expect("admit").retain();
+        assert!(again.is_ok());
+        drop(again);
+        // A request that ends with its response is not kept, nor is a charge past
+        // the cap, nor one of a session that closed.
+        o.keys.insert("number:2".into(), Some(charge(false)));
+        let (left, _) = o.remove("number:2", true, 1).expect("known key");
+        assert!(left.is_some() && o.orphans.is_empty());
+        drop(left);
+        o.keys.insert("number:3".into(), Some(charge(true)));
+        o.orphans.insert("number:9".into(), charge(false));
+        let (left, _) = o.remove("number:3", true, 1).expect("known key");
+        assert!(left.is_some());
+        drop(left);
+        o.orphans.clear();
+        o.closed = true;
+        o.keys.insert("number:4".into(), Some(charge(true)));
+        let (left, counted) = o.remove("number:4", true, 1).expect("known key");
+        assert!(left.is_some() && !counted);
     }
 
     // createSlotQueue: one active, bounded waiters, close wakes waiters with false

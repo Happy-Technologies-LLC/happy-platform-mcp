@@ -1766,7 +1766,9 @@ async fn a_resource_read_takes_a_small_call_slot() {
 // slot: the handler still starts and runs (the tool here ignores the cancel, as one
 // in the middle of an operation does). Calls posted back to back with their cancels
 // leave at most the principal's four slots running, whichever of them the cancel
-// overtakes.
+// overtakes. Whether the cancel
+// overtakes a handler is timing; the unit test `a_cancel_before_the_handler_takes_
+// its_charge_keeps_it` (sse.rs) pins that case, this one the end to end result.
 #[tokio::test]
 async fn a_cancel_before_the_handler_starts_keeps_the_slot() {
     let s = start(small_cap_limits()).await;
