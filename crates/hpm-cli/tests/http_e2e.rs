@@ -1547,6 +1547,142 @@ async fn closing_a_session_right_after_a_call_keeps_it_charged() {
     assert_eq!(s.entered.load(Ordering::SeqCst), 1);
 }
 
+/// Limits with a principal cap of 4 running small calls and a process cap of 8.
+fn small_cap_limits() -> HttpLimits {
+    HttpLimits {
+        max_outstanding_requests_per_session: 4,
+        max_outstanding_requests: 8,
+        ..charge_limits()
+    }
+}
+
+// RT-mcp2-04 round 5: a small call (charge of 64 KiB or less) takes no share of
+// bytes, but it takes a small-call slot for as long as its handler runs. Opening a
+// session, starting a call and closing the session, over and over, runs out of
+// the principal's slots (429) instead of piling up running handlers; the end of
+// the handlers frees them.
+#[tokio::test]
+async fn a_loop_of_small_legacy_calls_is_bounded_per_principal() {
+    let s = start(small_cap_limits()).await;
+    let mut admitted = 0;
+    let mut refused = 0;
+    for i in 0..12u64 {
+        let (sse, sid) = initialized_session(s.addr).await;
+        let r = post_message(s.addr, &sid, &call(i + 1)).await;
+        match r.status {
+            202 => admitted += 1,
+            429 => {
+                assert_eq!(r.header("retry-after").as_deref(), Some("1"));
+                refused += 1;
+            }
+            other => panic!("unexpected {other}: {}", r.body),
+        }
+        drop(sse);
+    }
+    assert_eq!((admitted, refused), (4, 8));
+    until_entered(&s, 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "more handlers ran");
+    // Requests that end with their response (initialize above, ping, a listing)
+    // take no slot, so a principal at its cap can still open a session and ping.
+    let (mut sse, sid) = initialized_session(s.addr).await;
+    let ping = json!({"jsonrpc":"2.0","id":50,"method":"ping"});
+    assert_eq!(post_message(s.addr, &sid, &ping).await.status, 202);
+    sse.response(&json!(50)).await;
+    // The handlers end, and the slots are free again.
+    s.gate.add_permits(4);
+    assert!(accepted_soon(&s, &sid, &call(99)).await);
+}
+
+// The same, for a client of the `2025-11-25` Streamable transport that posts a call
+// and hangs up: the handler keeps running, so the slot stays taken.
+#[tokio::test]
+async fn small_streamable_calls_that_hang_up_are_bounded_per_principal() {
+    const V: &str = "2025-11-25";
+    let s = start(small_cap_limits()).await;
+    let r = streamable_initialize(s.addr, V).await;
+    let sid = r.header("mcp-session-id").expect("session id");
+    let post = |addr: SocketAddr, sid: String, body: String| async move {
+        let h = [
+            JSON_CT,
+            ACCEPT_BOTH,
+            ("Mcp-Session-Id", sid.as_str()),
+            ("MCP-Protocol-Version", V),
+        ];
+        authed(addr, "POST", "/mcp", &h, body.as_bytes()).await
+    };
+    let note = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let r = post(s.addr, sid.clone(), note.to_string()).await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    let mut statuses = Vec::new();
+    for id in 1..=10u64 {
+        let pending = tokio::spawn(post(s.addr, sid.clone(), call(id).to_string()));
+        // A refusal answers at once; an admitted call stays open in its handler.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if pending.is_finished() {
+            statuses.push(pending.await.expect("post task").status);
+        } else {
+            pending.abort();
+            let _ = pending.await;
+            statuses.push(200);
+        }
+    }
+    assert_eq!(
+        statuses.iter().filter(|c| **c == 200).count(),
+        4,
+        "{statuses:?}"
+    );
+    assert_eq!(
+        statuses.iter().filter(|c| **c == 429).count(),
+        6,
+        "{statuses:?}"
+    );
+    until_entered(&s, 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "more handlers ran");
+}
+
+// Stateless `2026-07-28` calls take the same slots; a request that is not a call
+// (a notification) takes none.
+#[tokio::test]
+async fn small_stateless_calls_are_bounded_per_principal() {
+    let s = start(small_cap_limits()).await;
+    let held: Vec<_> = (1..=4).map(|id| held_call(s.addr, id)).collect();
+    until_entered(&s, 4).await;
+    let over = modern_raw(
+        s.addr,
+        9,
+        "tools/call",
+        json!({"name": SLOW_TOOL, "arguments": {}}),
+    )
+    .await;
+    assert_eq!(
+        (over.status, over.json()),
+        (429, json!({"error": PRINCIPAL_FULL}))
+    );
+    s.gate.add_permits(4);
+    for h in held {
+        h.await.expect("call task");
+    }
+    s.gate.add_permits(1);
+    let mut ok = false;
+    for _ in 0..30 {
+        let r = modern_raw(
+            s.addr,
+            10,
+            "tools/call",
+            json!({"name": SLOW_TOOL, "arguments": {}}),
+        )
+        .await;
+        if r.status == 200 {
+            ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ok, "the slots were never released");
+}
+
 // B1: a handler that panics gives its charge back.
 #[tokio::test]
 async fn a_panicking_handler_releases_its_byte_charge() {

@@ -26,9 +26,14 @@
 //! handler holds it until its call ends, whatever ends it (a response, a cancel, a
 //! panic, a session that closed while the call still ran). A call that does not fit
 //! is refused like a body that does not fit. A request whose charge is at most
-//! [`SMALL_CHARGE`] is always admitted (still counted), so a principal that holds
-//! its whole share with a large call can still ping, list tools and open sessions;
-//! the cap on outstanding requests bounds those.
+//! [`SMALL_CHARGE`] is not subject to the byte share (it is still counted in it),
+//! so a principal that holds its whole share with large calls can still ping and
+//! list tools. A small `tools/call` (the one request that runs for long) takes a
+//! small-call slot instead, held for the same time: the
+//! principal may run at most `max_outstanding_requests_per_session` of them
+//! (`429`), and the process at most `max_outstanding_requests` (`503`), which
+//! bounds their memory to that many times [`SMALL_CHARGE`] (plus the fixed cost of
+//! a running task) however many sessions are opened and abandoned.
 //!
 //! A refusal is immediate: nothing queues while holding memory.
 
@@ -62,6 +67,10 @@ pub(crate) struct BodyBudget {
     /// Reserved bytes one principal may hold: `max(max_json_bytes, total / 8)`, so
     /// at least eight principals are needed to take the whole budget.
     per_principal_bytes: usize,
+    /// Slots for running small requests, all principals together.
+    small: Semaphore,
+    /// Small-request slots one principal may hold.
+    small_per_principal: usize,
     open: Mutex<HashMap<Principal, Held>>,
 }
 
@@ -76,17 +85,22 @@ struct Held {
     /// principal whose calls are all outstanding can still send a small message
     /// (a cancel, a ping): each kind is capped at the principal's share.
     retained: usize,
+    /// Small-request slots held (running requests charged at most
+    /// [`SMALL_CHARGE`]).
+    small: usize,
 }
 
 /// Bytes of memory a request is assumed to hold per byte of its body while it is
 /// outstanding: the buffer, the engine's parse, the handler's arguments and the
 /// copy the dispatcher keeps for its audit record.
 const COPIES_PER_BODY_BYTE: usize = 4;
-/// A request charged this many bytes or fewer is admitted whatever the principal
-/// already holds. It is still counted against the share (so large calls see it),
-/// but not against the global budget; the cap on outstanding requests
-/// (`max_outstanding_requests`, 64 by default) bounds the memory of such requests
-/// to that many times this size.
+/// A request charged this many bytes or fewer is not refused for lack of share:
+/// it is counted in the principal's share (so large calls see it) but takes no
+/// bytes of the global budget. It takes a small-request slot instead, for as long
+/// as it is outstanding: at most `max_outstanding_requests_per_session` (16 by
+/// default) per principal and `max_outstanding_requests` (64) in the process, so
+/// the memory of running small requests is bounded by 64 x this size (4 MiB)
+/// plus the fixed cost of each running call.
 const SMALL_CHARGE: usize = 64 * 1024;
 /// Bytes assumed per structural token, all copies together: a parsed `Value`
 /// costs tens of bytes for each element or member whatever the text length.
@@ -116,11 +130,17 @@ pub(crate) struct BodyPermit {
     /// Bytes taken from the global budget: `bytes`, except for a small retained
     /// charge, which does not touch it.
     permits: usize,
+    /// Small-request slots held: 1 for a small retained charge, else 0.
+    small: usize,
     /// Whether `bytes` is the charge of an outstanding request rather than the
     /// reservation of a body being read.
     retained: bool,
     /// What the request will hold once it is outstanding, from its body.
     cost: usize,
+    /// Whether the request runs a tool handler, which can last for minutes. Only
+    /// such a request takes a small-request slot; `ping`, `initialize` and
+    /// listings end with their response. Set by the caller from the method.
+    pub(crate) runs_tool: bool,
 }
 
 impl Drop for BodyPermit {
@@ -135,16 +155,18 @@ impl Drop for BodyPermit {
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(h) = open.get_mut(&self.principal) {
             h.bodies -= self.bodies;
+            h.small -= self.small;
             if self.retained {
                 h.retained -= self.bytes;
             } else {
                 h.bytes -= self.bytes;
             }
-            if h.bodies == 0 && h.bytes == 0 && h.retained == 0 {
+            if h.bodies == 0 && h.bytes == 0 && h.retained == 0 && h.small == 0 {
                 open.remove(&self.principal);
             }
         }
         self.budget.bytes.add_permits(self.permits);
+        self.budget.small.add_permits(self.small);
     }
 }
 
@@ -156,18 +178,30 @@ impl BodyPermit {
     /// request that is too large for them alone is still admitted when nothing
     /// else of the principal's is outstanding; the share limits the principal's
     /// outstanding requests, as it limits its bodies being read. A charge of
-    /// [`SMALL_CHARGE`] or less is always admitted. When it does not fit, nothing
-    /// changes and `self` still holds its reservation.
+    /// [`SMALL_CHARGE`] or less takes a small-request slot instead of bytes of the
+    /// global budget, and is refused when the principal or the process has none
+    /// free. When it does not fit, nothing changes and `self` still holds its
+    /// reservation.
     pub(crate) fn retain(&mut self) -> Result<BodyPermit, Refused> {
         let budget = &self.budget;
         let charge = self.cost.min(budget.per_principal_bytes).min(budget.total);
         let small = charge <= SMALL_CHARGE;
         let mut open = budget.open.lock().unwrap_or_else(PoisonError::into_inner);
         let held = open.get(&self.principal).copied().unwrap_or_default();
-        if !small && held.retained + charge > budget.per_principal_bytes {
+        if small {
+            if self.runs_tool && held.small >= budget.small_per_principal {
+                return Err(Refused::Principal);
+            }
+        } else if held.retained + charge > budget.per_principal_bytes {
             return Err(Refused::Principal);
         }
         let permits = if small { 0 } else { charge };
+        // A small charge acquires nothing from the byte budget, so this slot is the
+        // only thing that can still fail, and it is taken before anything changes.
+        let slot = small && self.runs_tool;
+        if slot && budget.small.try_acquire().map(|p| p.forget()).is_err() {
+            return Err(Refused::Global);
+        }
         if permits > self.permits {
             budget
                 .bytes
@@ -180,6 +214,7 @@ impl BodyPermit {
         let h = open.entry(self.principal.clone()).or_default();
         h.bytes -= self.bytes;
         h.retained += charge;
+        h.small += usize::from(slot);
         self.bytes = 0;
         self.permits = 0;
         Ok(BodyPermit {
@@ -188,8 +223,10 @@ impl BodyPermit {
             bodies: 0,
             bytes: charge,
             permits,
+            small: usize::from(slot),
             retained: true,
             cost: 0,
+            runs_tool: true,
         })
     }
 }
@@ -220,6 +257,8 @@ impl BodyBudget {
             total,
             per_principal: limits.max_inflight_bodies_per_principal,
             per_principal_bytes: limits.max_json_bytes.max(total / 8),
+            small: Semaphore::new(limits.max_outstanding_requests.min(Semaphore::MAX_PERMITS)),
+            small_per_principal: limits.max_outstanding_requests_per_session,
             open: Mutex::new(HashMap::new()),
         })
     }
@@ -252,8 +291,10 @@ impl BodyBudget {
             bodies: 1,
             bytes: charge,
             permits: charge,
+            small: 0,
             retained: false,
             cost: 0,
+            runs_tool: true,
         })
     }
 
@@ -897,10 +938,12 @@ mod tests {
     }
 
     #[test]
-    fn a_small_request_is_always_admitted_and_still_counted() {
+    fn a_small_request_ignores_the_share_but_takes_a_slot() {
         // A share of 2 U, all of it held by one large request.
         let l = HttpLimits {
             max_json_bytes: 2 * U,
+            max_outstanding_requests_per_session: 2,
+            max_outstanding_requests: 3,
             ..limits(4 * U, 8)
         };
         let budget = BodyBudget::new(&l);
@@ -908,22 +951,75 @@ mod tests {
         let big_charge = big.retain().expect("clamped to the share");
         assert_eq!(budget.available(), 2 * U);
         // A request of at most SMALL_CHARGE passes: it is counted for the
-        // principal but takes nothing from the global budget.
+        // principal but takes nothing from the global byte budget.
         let mut ping = admitted_with_cost(&budget, &alice(), 10, 300);
+        ping.runs_tool = false;
         let ping_charge = ping.retain().expect("small request admitted");
         assert_eq!(budget.held_bytes(&alice()), 2 * U + 300);
         assert_eq!(budget.available(), 2 * U);
-        // ...even when the global budget is empty.
+        // A request that is not a tool call takes no slot at all.
+        assert_eq!(budget.small.available_permits(), 3);
+        // ...even when the global byte budget is empty.
         let rest = budget.try_admit(&bob(), 2 * U).expect("bob takes the rest");
         assert_eq!(budget.available(), 0);
         let mut again = admitted_with_cost(&budget, &alice(), 0, SMALL_CHARGE);
-        assert!(again.retain().is_ok());
-        // One byte more is a large request.
+        let again_charge = again.retain().expect("first slot");
+        let mut call = admitted_with_cost(&budget, &alice(), 0, 5);
+        let call_charge = call.retain().expect("second slot");
+        // Alice is at her cap of two small slots: the third call is refused 429 and
+        // changes nothing (the reservation is still held, once)...
+        let mut third = admitted_with_cost(&budget, &alice(), 0, 5);
+        assert_eq!(third.retain().err(), Some(Refused::Principal));
+        // ...but a ping is still served.
+        let mut ping2 = admitted_with_cost(&budget, &alice(), 0, 5);
+        ping2.runs_tool = false;
+        let ping2_charge = ping2.retain().expect("a ping needs no slot");
+        assert_eq!(budget.available(), 0);
+        // One byte more than SMALL_CHARGE is a large request.
         let mut over = admitted_with_cost(&budget, &alice(), 0, SMALL_CHARGE + 1);
         assert_eq!(over.retain().err(), Some(Refused::Principal));
-        drop((big_charge, ping_charge, ping, big, rest));
+        drop((
+            big_charge,
+            ping_charge,
+            again_charge,
+            ping,
+            again,
+            big,
+            rest,
+        ));
+        drop((third, over, ping2, ping2_charge, call, call_charge));
         assert_eq!(budget.available(), 4 * U);
         assert_eq!(budget.held_bytes(&alice()), 0);
+        assert_eq!(budget.small.available_permits(), 3);
+    }
+
+    #[test]
+    fn small_requests_of_many_principals_stop_at_the_global_cap() {
+        let l = HttpLimits {
+            max_outstanding_requests_per_session: 2,
+            max_outstanding_requests: 3,
+            ..limits(16 * U, 8)
+        };
+        let budget = BodyBudget::new(&l);
+        let mut held = Vec::new();
+        for who in [alice(), alice(), bob()] {
+            let mut body = admitted_with_cost(&budget, &who, 0, 100);
+            held.push((body.retain().expect("slot"), body));
+        }
+        // Carol is under her own cap, but the process has no slot left: 503.
+        let carol = Principal::Federated {
+            org: "acme".into(),
+            iss: "https://idp.example".into(),
+            sub: "carol".into(),
+        };
+        let mut body = admitted_with_cost(&budget, &carol, 0, 100);
+        assert_eq!(body.retain().err(), Some(Refused::Global));
+        // A slot freed by a finished call is usable at once, by anyone.
+        drop(held.remove(0));
+        assert!(body.retain().is_ok());
+        drop(held);
+        drop(body);
+        assert_eq!(budget.small.available_permits(), 3);
     }
 
     #[test]

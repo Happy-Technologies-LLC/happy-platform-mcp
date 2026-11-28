@@ -557,6 +557,7 @@ impl SseSessions {
             line,
             cancelled,
             request_key,
+            runs_tool,
         } = match prepare(message) {
             Ok(p) => p,
             Err(refusal) => return *refusal,
@@ -601,6 +602,7 @@ impl SseSessions {
             // The request keeps its arguments in memory until its response or
             // cancel: charge them to the principal's share and the budget. The
             // count slot of `permit` is returned when this call ends.
+            permit.runs_tool = runs_tool;
             let charge = match permit.retain() {
                 Ok(c) => c,
                 Err(why) => return refused_response(why),
@@ -634,6 +636,8 @@ struct Prepared {
     cancelled: Option<String>,
     /// The key of the request the message is, if it is one.
     request_key: Option<String>,
+    /// Whether the message is a `tools/call`, the one request that runs for long.
+    runs_tool: bool,
 }
 
 /// Validates `message` and extracts what the dispatch needs, consuming it. A
@@ -660,6 +664,7 @@ fn prepare(message: Value) -> Result<Prepared, Box<Response>> {
         line,
         cancelled: cancelled_request_key(&message),
         request_key: json_rpc_request_key(&message),
+        runs_tool: message.get("method").and_then(Value::as_str) == Some("tools/call"),
     })
 }
 
