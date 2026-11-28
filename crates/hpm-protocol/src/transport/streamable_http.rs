@@ -1419,6 +1419,29 @@ mod tests {
         lock_peer(&app, 10).await;
     }
 
+    // Another scheme and an empty `Bearer` carry no token guess (RFC 6750 §3.1): they are
+    // not counted, and a locked peer still gets the 401 challenge for them. A malformed
+    // bearer value (here a wrong token) does count.
+    #[tokio::test]
+    async fn non_bearer_credentials_are_not_failures() {
+        let token = ApiToken::parse(Some(TOKEN)).expect("token");
+        let app = app(front(Arc::new(StaticBearerAuthenticator::new(token)), 10));
+        let no_guess = ["Basic dXNlcjpwYXNz", "Bearer ", "Bearer", "Negotiate abc"];
+        for _ in 0..5 {
+            for value in no_guess {
+                let r = send(&app, Method::GET, "/probe", Some(value)).await;
+                assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{value:?}");
+                assert_eq!(www(&r), Some("Bearer"), "{value:?}");
+            }
+        }
+        // None of them used the budget: all ten bad tokens still answer 401.
+        lock_peer(&app, 10).await;
+        for value in no_guess {
+            let r = send(&app, Method::GET, "/probe", Some(value)).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "locked, {value:?}");
+        }
+    }
+
     // A locked peer's token-less request still gets the ordinary 401 challenge, not 429,
     // so a new client behind the shared address can start discovery.
     #[tokio::test]

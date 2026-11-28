@@ -36,9 +36,11 @@ pub struct AuthChallenge {
     /// 401 or 403 (503 for fail-closed).
     pub status: StatusCode,
     pub www_authenticate: HeaderValue,
-    /// Whether the refusal counts toward the per-peer failure limiter: a 401 for a
-    /// credential that was presented and rejected does; a 401 for a missing
-    /// credential, 403 and 503 do not.
+    /// Whether the refusal counts toward the per-peer failure limiter. Set it only
+    /// for a credential that could be a guess (one presented and not recognised):
+    /// not for a missing or non-bearer credential, nor for an expired, revoked or
+    /// disabled-principal one, nor for 403 and 503. A counted refusal is answered
+    /// 429 instead of the challenge once the peer's budget is spent.
     pub counts_as_failure: bool,
 }
 
@@ -75,6 +77,21 @@ impl AuthChallenge {
 /// Authenticates every HTTP request before any body read or session allocation.
 /// The returned identity is inserted into the request extensions; Streamable
 /// sessions bind to its principal.
+///
+/// Guidance for implementors, because the per-peer failure limiter now sits behind
+/// the authenticator (it only decides whether a refusal is answered 401 or 429):
+///
+/// - The authenticator runs for every request, including those from a peer whose
+///   failure budget is spent. One that calls an identity provider per token must
+///   cache rejected tokens and bound its outbound calls, or a locked peer can drive
+///   unbounded IdP traffic.
+/// - Count (`AuthChallenge::unauthorized`) only credentials that could be guesses.
+///   Use a non-counting refusal (`AuthChallenge::credentials_missing`, or a 403/503)
+///   for an expired, revoked or disabled-principal credential, and for a missing or
+///   non-bearer one. Otherwise, once a shared address is locked, a client whose token
+///   has expired is answered 429 instead of the 401 that makes it refresh its token.
+/// - An authenticator that answers a missing header with `unauthorized` keeps the
+///   pre-7.2.4 accounting for it: those requests count and are limited.
 pub trait HttpAuthenticator: Send + Sync {
     fn authenticate<'a>(
         &'a self,
@@ -108,13 +125,32 @@ impl HttpAuthenticator for StaticBearerAuthenticator {
     ) -> BoxFut<'a, Result<VerifiedHttpIdentity, AuthChallenge>> {
         let result = if self.token.matches(req.headers) {
             Ok(operator_identity(&self.token))
-        } else if !req.headers.contains_key(header::AUTHORIZATION) {
-            // No credential was presented, so nothing was guessed: not a failure.
+        } else if !bearer_credential_presented(req.headers) {
+            // No bearer credential was presented, so nothing was guessed: not a failure.
             Err(AuthChallenge::credentials_missing(None))
         } else {
             Err(AuthChallenge::unauthorized(None))
         };
         Box::pin(std::future::ready(result))
+    }
+}
+
+/// Whether the request presents something that could be a bearer-token guess:
+/// exactly one UTF-8 `Authorization` value of the form `Bearer <non-empty>`.
+/// No header, another scheme (RFC 6750 §3.1: no credentials for this protection
+/// space) and an empty `Bearer` carry no guess; repeated or non-UTF-8 values are
+/// malformed attempts and do count.
+fn bearer_credential_presented(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return headers.contains_key(header::AUTHORIZATION);
+    };
+    let Ok(value) = value.to_str() else {
+        return true;
+    };
+    match value.split_once(' ') {
+        Some((scheme, token)) => scheme.eq_ignore_ascii_case("bearer") && !token.is_empty(),
+        None => false,
     }
 }
 
