@@ -20,9 +20,15 @@
 //! the MCP engine and its count slot was returned. It is charged to the same
 //! per-principal share and global budget for that time (see
 //! [`BodyPermit::retain`]): an estimate of the memory it holds, taken from the
-//! body's size and structural token count, and released when the response is sent,
-//! the request is cancelled or the session closes. A call that does not fit is
-//! refused like a body that does not fit.
+//! body's size and structural token count. The charge lives as long as the memory
+//! does: the transport holds it until the tool handler takes it (a [`RequestCharge`]
+//! for Streamable HTTP, the session's outstanding map for legacy SSE), and the
+//! handler holds it until its call ends, whatever ends it (a response, a cancel, a
+//! panic, a session that closed while the call still ran). A call that does not fit
+//! is refused like a body that does not fit. A request whose charge is at most
+//! [`SMALL_CHARGE`] is always admitted (still counted), so a principal that holds
+//! its whole share with a large call can still ping, list tools and open sessions;
+//! the cap on outstanding requests bounds those.
 //!
 //! A refusal is immediate: nothing queues while holding memory.
 
@@ -76,6 +82,12 @@ struct Held {
 /// outstanding: the buffer, the engine's parse, the handler's arguments and the
 /// copy the dispatcher keeps for its audit record.
 const COPIES_PER_BODY_BYTE: usize = 4;
+/// A request charged this many bytes or fewer is admitted whatever the principal
+/// already holds. It is still counted against the share (so large calls see it),
+/// but not against the global budget; the cap on outstanding requests
+/// (`max_outstanding_requests`, 64 by default) bounds the memory of such requests
+/// to that many times this size.
+const SMALL_CHARGE: usize = 64 * 1024;
 /// Bytes assumed per structural token, all copies together: a parsed `Value`
 /// costs tens of bytes for each element or member whatever the text length.
 /// Measured on a debug build holding 20 calls of 98,000 nested `[0]` elements:
@@ -99,8 +111,11 @@ pub(crate) struct BodyPermit {
     principal: Principal,
     /// Count slots held: 1 for a body being read, 0 for a retained charge.
     bodies: usize,
-    /// Bytes held against the principal's share and the global budget.
+    /// Bytes counted against the principal's share.
     bytes: usize,
+    /// Bytes taken from the global budget: `bytes`, except for a small retained
+    /// charge, which does not touch it.
+    permits: usize,
     /// Whether `bytes` is the charge of an outstanding request rather than the
     /// reservation of a body being read.
     retained: bool,
@@ -129,7 +144,7 @@ impl Drop for BodyPermit {
                 open.remove(&self.principal);
             }
         }
-        self.budget.bytes.add_permits(self.bytes);
+        self.budget.bytes.add_permits(self.permits);
     }
 }
 
@@ -140,37 +155,60 @@ impl BodyPermit {
     /// charge is capped at the principal's share and the whole budget, so a
     /// request that is too large for them alone is still admitted when nothing
     /// else of the principal's is outstanding; the share limits the principal's
-    /// outstanding requests, as it limits its bodies being read. When it does not fit, nothing changes and `self` still
-    /// holds its reservation.
+    /// outstanding requests, as it limits its bodies being read. A charge of
+    /// [`SMALL_CHARGE`] or less is always admitted. When it does not fit, nothing
+    /// changes and `self` still holds its reservation.
     pub(crate) fn retain(&mut self) -> Result<BodyPermit, Refused> {
         let budget = &self.budget;
         let charge = self.cost.min(budget.per_principal_bytes).min(budget.total);
+        let small = charge <= SMALL_CHARGE;
         let mut open = budget.open.lock().unwrap_or_else(PoisonError::into_inner);
         let held = open.get(&self.principal).copied().unwrap_or_default();
-        if held.retained + charge > budget.per_principal_bytes {
+        if !small && held.retained + charge > budget.per_principal_bytes {
             return Err(Refused::Principal);
         }
-        if charge > self.bytes {
+        let permits = if small { 0 } else { charge };
+        if permits > self.permits {
             budget
                 .bytes
-                .try_acquire_many(u32::try_from(charge - self.bytes).unwrap_or(u32::MAX))
+                .try_acquire_many(u32::try_from(permits - self.permits).unwrap_or(u32::MAX))
                 .map_err(|_| Refused::Global)?
                 .forget();
         } else {
-            budget.bytes.add_permits(self.bytes - charge);
+            budget.bytes.add_permits(self.permits - permits);
         }
         let h = open.entry(self.principal.clone()).or_default();
         h.bytes -= self.bytes;
         h.retained += charge;
         self.bytes = 0;
+        self.permits = 0;
         Ok(BodyPermit {
             budget: budget.clone(),
             principal: self.principal.clone(),
             bodies: 0,
             bytes: charge,
+            permits,
             retained: true,
             cost: 0,
         })
+    }
+}
+
+/// The byte charge of a Streamable HTTP request, carried to its tool handler in
+/// the request's extensions. The handler takes the permit and holds it until its
+/// call ends; whatever it leaves is released when the transport's response ends
+/// and the engine drops the request.
+#[derive(Clone)]
+pub(crate) struct RequestCharge(Arc<Mutex<Option<BodyPermit>>>);
+
+impl RequestCharge {
+    pub(crate) fn new(permit: BodyPermit) -> Self {
+        Self(Arc::new(Mutex::new(Some(permit))))
+    }
+
+    /// Takes the permit, once; `None` when it was taken already.
+    pub(crate) fn take(&self) -> Option<BodyPermit> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }
 
@@ -213,6 +251,7 @@ impl BodyBudget {
             principal: principal.clone(),
             bodies: 1,
             bytes: charge,
+            permits: charge,
             retained: false,
             cost: 0,
         })
@@ -750,20 +789,24 @@ mod tests {
         p
     }
 
+    /// A unit above `SMALL_CHARGE`, so a charge of one or more units is subject to
+    /// the share and the budget.
+    const U: usize = 2 * SMALL_CHARGE;
+
     #[test]
     fn retain_swaps_the_reservation_for_the_request_charge() {
-        let l = limits(10_000, 8);
+        let l = limits(100 * U, 8);
         let budget = BodyBudget::new(&l);
-        let mut body = admitted_with_cost(&budget, &alice(), 100, 400);
+        let mut body = admitted_with_cost(&budget, &alice(), U, 4 * U);
         assert_eq!(
             (budget.available(), budget.held_bytes(&alice())),
-            (9_900, 100)
+            (99 * U, U)
         );
         let charge = body.retain().expect("retain");
         // The reservation went back; the charge replaced it.
         assert_eq!(
             (budget.available(), budget.held_bytes(&alice())),
-            (9_600, 400)
+            (96 * U, 4 * U)
         );
         assert_eq!(budget.in_flight(&alice()), 1);
         // The body's count slot is returned when the body is, the bytes stay charged.
@@ -771,61 +814,61 @@ mod tests {
         assert_eq!(budget.in_flight(&alice()), 0);
         assert_eq!(
             (budget.available(), budget.held_bytes(&alice())),
-            (9_600, 400)
+            (96 * U, 4 * U)
         );
         // A cost below the reservation returns the difference.
-        let mut small = admitted_with_cost(&budget, &bob(), 300, 100);
+        let mut small = admitted_with_cost(&budget, &bob(), 3 * U, U);
         let small_charge = small.retain().expect("retain");
-        assert_eq!(budget.held_bytes(&bob()), 100);
+        assert_eq!(budget.held_bytes(&bob()), U);
         drop((small, small_charge));
         drop(charge);
         assert_eq!(
             (budget.available(), budget.held_bytes(&alice())),
-            (10_000, 0)
+            (100 * U, 0)
         );
         assert_eq!(budget.held_bytes(&bob()), 0);
     }
 
     #[test]
     fn outstanding_charges_are_capped_per_principal_and_come_back() {
-        // Budget 8000, json cap 1000: a principal's share is max(1000, 8000 / 8) = 1000.
+        // A principal's share is max(max_json_bytes, total / 8) = 10 U.
         let l = HttpLimits {
-            max_json_bytes: 1000,
-            ..limits(8_000, 8)
+            max_json_bytes: 10 * U,
+            ..limits(80 * U, 8)
         };
         let budget = BodyBudget::new(&l);
-        let mut first = admitted_with_cost(&budget, &alice(), 100, 600);
+        let mut first = admitted_with_cost(&budget, &alice(), U, 6 * U);
         let first_charge = first.retain().expect("first fits");
-        let mut second = admitted_with_cost(&budget, &alice(), 100, 600);
-        // 600 + 600 > 1000: refused as alice's own doing, and nothing changed.
+        let mut second = admitted_with_cost(&budget, &alice(), U, 6 * U);
+        // 6 + 6 > 10: refused as alice's own doing, and nothing changed.
         assert_eq!(second.retain().err(), Some(Refused::Principal));
-        assert_eq!(budget.held_bytes(&alice()), 700);
+        assert_eq!(budget.held_bytes(&alice()), 7 * U);
         // Another principal has its own share.
-        let mut other = admitted_with_cost(&budget, &bob(), 100, 600);
+        let mut other = admitted_with_cost(&budget, &bob(), U, 6 * U);
         let other_charge = other.retain().expect("bob fits");
         // The first charge ends: the second now fits.
         drop(first_charge);
         let second_charge = second.retain().expect("fits after the first ended");
-        assert_eq!(budget.held_bytes(&alice()), 600);
+        assert_eq!(budget.held_bytes(&alice()), 6 * U);
         drop((second_charge, other_charge));
         drop((first, second, other));
-        assert_eq!(budget.available(), 8_000);
+        assert_eq!(budget.available(), 80 * U);
     }
 
     #[test]
     fn outstanding_charges_are_taken_from_the_global_budget() {
         let l = HttpLimits {
-            max_json_bytes: 1000,
-            ..limits(1_000, 8)
+            max_json_bytes: 10 * U,
+            ..limits(10 * U, 8)
         };
         let budget = BodyBudget::new(&l);
-        let mut a = admitted_with_cost(&budget, &alice(), 100, 900);
+        let mut a = admitted_with_cost(&budget, &alice(), U, 9 * U);
         let a_charge = a.retain().expect("alice fits");
-        assert_eq!(budget.available(), 100);
-        let mut b = admitted_with_cost(&budget, &bob(), 50, 600);
+        assert_eq!(budget.available(), U);
+        let mut b = admitted_with_cost(&budget, &bob(), U / 2, 6 * U);
         // Bob is within his share, but the budget has no room: 503 for the listener.
         assert_eq!(b.retain().err(), Some(Refused::Global));
-        assert_eq!(budget.available(), 50);
+        assert_eq!(budget.available(), U / 2);
         drop(a_charge);
         assert!(b.retain().is_ok());
     }
@@ -833,16 +876,16 @@ mod tests {
     #[test]
     fn a_charge_above_the_share_is_clamped_so_one_request_is_still_admitted() {
         let l = HttpLimits {
-            max_json_bytes: 100,
-            ..limits(800, 8)
+            max_json_bytes: 2 * U,
+            ..limits(16 * U, 8)
         };
         let budget = BodyBudget::new(&l);
-        let mut big = admitted_with_cost(&budget, &alice(), 10, 5_000);
+        let mut big = admitted_with_cost(&budget, &alice(), 10, 50 * U);
         let charge = big.retain().expect("clamped to the share");
-        assert_eq!(budget.held_bytes(&alice()), 100);
-        // ...and it takes the whole share: a second outstanding request waits for
-        // it, while a small message is still read.
-        let mut next = admitted_with_cost(&budget, &alice(), 10, 5_000);
+        assert_eq!(budget.held_bytes(&alice()), 2 * U);
+        // ...and it takes the whole share: a second large request waits for it,
+        // while a small message is still read.
+        let mut next = admitted_with_cost(&budget, &alice(), 10, 50 * U);
         assert_eq!(next.retain().err(), Some(Refused::Principal));
         let small = budget
             .try_admit(&alice(), 10)
@@ -851,6 +894,54 @@ mod tests {
         drop(charge);
         assert!(next.retain().is_ok());
         drop(big);
+    }
+
+    #[test]
+    fn a_small_request_is_always_admitted_and_still_counted() {
+        // A share of 2 U, all of it held by one large request.
+        let l = HttpLimits {
+            max_json_bytes: 2 * U,
+            ..limits(4 * U, 8)
+        };
+        let budget = BodyBudget::new(&l);
+        let mut big = admitted_with_cost(&budget, &alice(), 10, 50 * U);
+        let big_charge = big.retain().expect("clamped to the share");
+        assert_eq!(budget.available(), 2 * U);
+        // A request of at most SMALL_CHARGE passes: it is counted for the
+        // principal but takes nothing from the global budget.
+        let mut ping = admitted_with_cost(&budget, &alice(), 10, 300);
+        let ping_charge = ping.retain().expect("small request admitted");
+        assert_eq!(budget.held_bytes(&alice()), 2 * U + 300);
+        assert_eq!(budget.available(), 2 * U);
+        // ...even when the global budget is empty.
+        let mut rest = budget.try_admit(&bob(), 2 * U).expect("bob takes the rest");
+        assert_eq!(budget.available(), 0);
+        let mut again = admitted_with_cost(&budget, &alice(), 0, SMALL_CHARGE);
+        assert!(again.retain().is_ok());
+        // One byte more is a large request.
+        let mut over = admitted_with_cost(&budget, &alice(), 0, SMALL_CHARGE + 1);
+        assert_eq!(over.retain().err(), Some(Refused::Principal));
+        drop((big_charge, ping_charge, ping, big, rest));
+        assert_eq!(budget.available(), 4 * U);
+        assert_eq!(budget.held_bytes(&alice()), 0);
+    }
+
+    #[test]
+    fn a_request_charge_is_taken_once() {
+        let l = limits(10 * U, 8);
+        let budget = BodyBudget::new(&l);
+        let mut body = admitted_with_cost(&budget, &alice(), U, U);
+        let slot = RequestCharge::new(body.retain().expect("retain"));
+        let copy = slot.clone();
+        let taken = copy.take().expect("first take");
+        assert!(slot.take().is_none());
+        // Dropping the slots leaves the taken permit holding the charge.
+        drop((slot, copy));
+        assert_eq!(budget.held_bytes(&alice()), U);
+        drop(taken);
+        drop(body);
+        assert_eq!(budget.held_bytes(&alice()), 0);
+        assert_eq!(budget.available(), 10 * U);
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@
 //! RFC §5.3 dispatch and -32022 mapping.
 
 pub mod auth;
-mod body_budget;
+pub(crate) mod body_budget;
 mod expiry;
 pub mod limits;
 pub mod sse;

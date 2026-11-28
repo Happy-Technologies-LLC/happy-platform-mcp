@@ -33,6 +33,7 @@ use super::body_budget::{BodyPermit, refused_response};
 use super::expiry::StreamDeadline;
 use super::json_error;
 use super::limits::{HttpLimits, StreamPermit};
+use crate::handler::ChargeLookup;
 use crate::handler::McpHandler;
 
 /// 6.2.0 `keepaliveIntervalMs` default.
@@ -96,7 +97,7 @@ fn is_json_rpc_id(id: &Value) -> bool {
 }
 
 /// `${typeof id}:${id}`.
-fn request_id_key(id: &Value) -> String {
+pub(crate) fn request_id_key(id: &Value) -> String {
     match id {
         Value::String(s) => format!("string:{s}"),
         n => format!("number:{n}"),
@@ -132,11 +133,16 @@ pub(crate) fn cancelled_request_key(m: &Value) -> Option<String> {
 
 #[derive(Default)]
 struct Outstanding {
-    /// Each outstanding request with its byte charge (see `BodyPermit::retain`),
-    /// which is returned when the entry is removed or the session closes.
-    keys: HashMap<String, BodyPermit>,
+    /// Each outstanding request, with its byte charge (see `BodyPermit::retain`)
+    /// until its tool handler takes it. The handler holds the charge for as long
+    /// as the call runs, so a call that is still running after the session closed
+    /// stays charged. What nobody took is returned by `finish`, once the engine
+    /// can start no more calls (not at `close`: a request the engine has read but
+    /// not yet started would otherwise lose its charge just before it runs).
+    keys: HashMap<String, Option<BodyPermit>>,
     /// Set by `close` under the same lock: no key is reserved after the session's
-    /// accounting was released.
+    /// accounting was released, and the entries left in `keys` no longer count
+    /// against the process-wide outstanding limit.
     closed: bool,
 }
 
@@ -240,30 +246,53 @@ impl SseSessions {
         // Exactly when the session ends (LIM-S-06).
         drop(session.permit.lock().ok().and_then(|mut p| p.take()));
         session.posts.close();
-        // Taken out under the lock and dropped after it, so the charges go back
-        // to the budget without holding the session's lock.
-        let released = session.outstanding.lock().map_or_else(
-            |_| HashMap::new(),
-            |mut o| {
-                o.closed = true;
-                std::mem::take(&mut o.keys)
-            },
-        );
-        self.global.release(released.len());
-        drop(released);
+        // The outstanding requests stop counting against the process-wide limit.
+        // Their byte charges stay: a handler that is running owns its charge, and
+        // `finish` returns the rest once the engine has stopped.
+        let n = session.outstanding.lock().map_or(0, |mut o| {
+            // Once: `close` runs again from the session task and the stream drop.
+            if std::mem::replace(&mut o.closed, true) {
+                0
+            } else {
+                o.keys.len()
+            }
+        });
+        self.global.release(n);
         if let Ok(mut c) = session.cancelled.lock() {
             c.clear();
         }
     }
 
-    fn release_outstanding(&self, session: &Session, key: &str) {
-        let charge = session
+    /// The handler's side of the charge: takes the byte charge of request `key`.
+    fn take_charge(session: &Session, key: &str) -> Option<BodyPermit> {
+        session
             .outstanding
             .lock()
             .ok()
-            .and_then(|mut o| o.keys.remove(key));
-        if charge.is_some() {
-            self.global.release(1);
+            .and_then(|mut o| o.keys.get_mut(key).and_then(Option::take))
+    }
+
+    /// Returns the byte charges of requests no handler took, once the session's
+    /// engine has stopped and can start no more calls.
+    fn finish(session: &Session) {
+        let left = session
+            .outstanding
+            .lock()
+            .map_or_else(|_| HashMap::new(), |mut o| std::mem::take(&mut o.keys));
+        drop(left);
+    }
+
+    fn release_outstanding(&self, session: &Session, key: &str) {
+        let removed = session.outstanding.lock().ok().and_then(|mut o| {
+            let entry = o.keys.remove(key)?;
+            // After `close` the entry no longer counts against the limit.
+            Some((entry, !o.closed))
+        });
+        if let Some((charge, counted)) = removed {
+            if counted {
+                self.global.release(1);
+            }
+            drop(charge);
         }
     }
 
@@ -340,7 +369,19 @@ impl SseSessions {
         }
 
         // Session lifecycle: setup (initialize) deadline, then idle and lifetime.
-        let handler = self.handler.for_session(identity, session.closed.clone());
+        let charges: ChargeLookup = {
+            // Weak: the handler lives as long as rmcp's service, which this
+            // session owns through its writer.
+            let session = Arc::downgrade(&session);
+            Arc::new(move |key: &str| {
+                session
+                    .upgrade()
+                    .and_then(|s| SseSessions::take_charge(&s, key))
+            })
+        };
+        let handler = self
+            .handler
+            .for_session(identity, session.closed.clone(), charges);
         let sessions = self.clone();
         let s = session.clone();
         tokio::spawn(async move {
@@ -372,6 +413,7 @@ impl SseSessions {
                 let _ = running.cancel().await;
             }
             sessions.close(&s);
+            Self::finish(&s);
         });
 
         // Server → client: one `message` event per JSON-RPC line.
@@ -569,7 +611,7 @@ impl SseSessions {
                     "Too many outstanding requests",
                 );
             }
-            o.keys.insert(key.clone(), charge);
+            o.keys.insert(key.clone(), Some(charge));
             if let Ok(mut c) = session.cancelled.lock() {
                 c.remove(key);
             }

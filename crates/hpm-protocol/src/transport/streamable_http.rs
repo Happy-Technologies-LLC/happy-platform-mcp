@@ -42,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 use tower::Service;
 
 use super::auth::{AuthFailureLimiter, AuthRequest, HttpAuthenticator, StaticBearerAuthenticator};
-use super::body_budget::{BodyBudget, BodyPermit, read_body, refused_response};
+use super::body_budget::{BodyBudget, RequestCharge, read_body, refused_response};
 use super::expiry::StreamDeadline;
 use super::json_error;
 use super::limits::{
@@ -677,8 +677,9 @@ async fn forward(st: &AppState, parts: axum::http::request::Parts, body: Body) -
 struct RequestGuard {
     _permit: OwnedSemaphorePermit,
     reserved: Option<Arc<GlobalLimits>>,
-    /// The byte charge of an outstanding request, returned with the reservation.
-    _retained: Option<BodyPermit>,
+    /// The byte charge of an outstanding request. The tool handler takes it and
+    /// keeps it for as long as the call runs; what it leaves is returned here.
+    _retained: Option<RequestCharge>,
     /// PS-7 permit of a `subscriptions/listen` response, if any.
     _stream: Option<StreamPermit>,
 }
@@ -1002,7 +1003,11 @@ async fn post(
     // (the count slot still goes with the body, to rmcp).
     if is_request {
         match body_permit.retain() {
-            Ok(charge) => guard._retained = Some(charge),
+            Ok(charge) => {
+                let charge = RequestCharge::new(charge);
+                parts.extensions.insert(charge.clone());
+                guard._retained = Some(charge);
+            }
             Err(why) => return refused_response(why),
         }
     }

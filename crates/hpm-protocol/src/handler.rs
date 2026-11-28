@@ -34,6 +34,8 @@ use tokio_util::sync::CancellationToken;
 use crate::continuation::{
     self, CONTINUATION_TTL, MemoryContinuationStore, args_digest, redeem_error,
 };
+use crate::transport::body_budget::{BodyPermit, RequestCharge};
+use crate::transport::sse::request_id_key;
 
 pub const SERVER_NAME: &str = "happy-platform-mcp";
 /// Per-call deadline until the configuration lane supplies one.
@@ -58,7 +60,14 @@ pub struct McpHandler {
     session_identity: Option<VerifiedHttpIdentity>,
     /// Teardown token of that SSE session (see `until_cancelled`).
     session_closed: Option<CancellationToken>,
+    /// Where a legacy SSE session keeps the byte charges of its outstanding
+    /// requests, for a tool call to take (see [`McpHandler::take_charge`]).
+    charges: Option<ChargeLookup>,
 }
+
+/// Takes the byte charge of the request with this JSON-RPC id key from a legacy
+/// SSE session.
+pub(crate) type ChargeLookup = Arc<dyn Fn(&str) -> Option<BodyPermit> + Send + Sync>;
 
 /// Builds an [`McpHandler`]. Optional services are set here, before the handler
 /// exists, so a setting can never be dropped on an already shared handler.
@@ -109,6 +118,7 @@ impl McpHandlerBuilder {
             }),
             session_identity: None,
             session_closed: None,
+            charges: None,
         }
     }
 }
@@ -135,12 +145,31 @@ impl McpHandler {
         &self,
         identity: VerifiedHttpIdentity,
         closed: CancellationToken,
+        charges: ChargeLookup,
     ) -> Self {
         Self {
             inner: self.inner.clone(),
             session_identity: Some(identity),
             session_closed: Some(closed),
+            charges: Some(charges),
         }
+    }
+
+    /// The byte charge the transport made for this request (see
+    /// `transport::body_budget`), if there is one. A call holds it until it ends,
+    /// whatever ends it, so the request's memory stays charged for exactly as
+    /// long as the call can use it, including after its session closed.
+    fn take_charge(&self, context: &RequestContext<RoleServer>) -> Option<BodyPermit> {
+        if let Some(lookup) = &self.charges {
+            let key = serde_json::to_value(&context.id).ok()?;
+            return lookup(&request_id_key(&key));
+        }
+        context
+            .extensions
+            .get::<Parts>()?
+            .extensions
+            .get::<RequestCharge>()?
+            .take()
     }
 
     fn cache_scope(&self) -> CacheScope {
@@ -587,6 +616,8 @@ impl ServerHandler for McpHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let inner = &self.inner;
+        // Held by this future until it ends or is dropped, or unwinds.
+        let _charge = self.take_charge(&context);
         let args = Value::Object(request.arguments.unwrap_or_default());
         let cancel = CancellationToken::new();
         let ctx = self.admit(&context, args.get("instance"), cancel.clone())?;
