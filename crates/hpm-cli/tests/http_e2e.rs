@@ -1654,6 +1654,19 @@ async fn a_loop_of_legacy_resource_reads_is_bounded_per_principal() {
 // and hangs up: the handler keeps running, so the slot stays taken.
 #[tokio::test]
 async fn small_streamable_calls_that_hang_up_are_bounded_per_principal() {
+    hang_up_loop(call).await;
+}
+
+// And for `resources/read`, whose handler holds the charge like a tool's.
+#[tokio::test]
+async fn streamable_resource_reads_that_hang_up_are_bounded_per_principal() {
+    hang_up_loop(|id| {
+        json!({"jsonrpc":"2.0","id":id,"method":"resources/read","params":{"uri":GATE_RESOURCE}})
+    })
+    .await;
+}
+
+async fn hang_up_loop(call: fn(u64) -> Value) {
     const V: &str = "2025-11-25";
     let s = start(small_cap_limits()).await;
     let r = streamable_initialize(s.addr, V).await;
