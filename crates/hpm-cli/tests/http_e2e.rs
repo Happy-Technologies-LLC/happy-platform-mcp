@@ -1672,15 +1672,31 @@ async fn small_streamable_calls_that_hang_up_are_bounded_per_principal() {
     assert_eq!(r.status, 202, "{}", r.body);
     let mut statuses = Vec::new();
     for id in 1..=10u64 {
+        let before = s.entered.load(Ordering::SeqCst);
         let pending = tokio::spawn(post(s.addr, sid.clone(), call(id).to_string()));
-        // A refusal answers at once; an admitted call stays open in its handler.
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        if pending.is_finished() {
-            statuses.push(pending.await.expect("post task").status);
-        } else {
+        // A refusal answers at once; an admitted call reaches its handler and stays
+        // open there. Wait for one or the other, however slow the machine is.
+        let mut held = false;
+        for _ in 0..300 {
+            if pending.is_finished() {
+                break;
+            }
+            if s.entered.load(Ordering::SeqCst) > before {
+                held = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if held {
             pending.abort();
             let _ = pending.await;
             statuses.push(200);
+        } else {
+            assert!(
+                pending.is_finished(),
+                "call {id} neither refused nor started"
+            );
+            statuses.push(pending.await.expect("post task").status);
         }
     }
     assert_eq!(
