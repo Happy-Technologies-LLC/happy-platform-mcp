@@ -1624,7 +1624,7 @@ async fn a_loop_of_small_legacy_calls_is_bounded_per_principal() {
     assert!(accepted_soon(&s, &sid, &call(99)).await);
 }
 
-// A cancelled `resources/read` stops at once, and its slot is free again: the
+// A cancelled `resources/read` that runs to its end gives its slot back there: the
 // handler took the charge, so its end returns it (nothing is left behind until the
 // session closes).
 #[tokio::test]
@@ -1638,6 +1638,9 @@ async fn a_cancelled_resource_read_gives_its_slot_back() {
         let cancel =
             json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
         assert_eq!(post_message(s.addr, &sid, &cancel).await.status, 202);
+        // The read keeps running after the cancel, as a tool does: its end, not
+        // the cancel, returns the slot.
+        s.gate.add_permits(1);
     }
 }
 
