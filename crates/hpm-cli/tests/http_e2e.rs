@@ -1624,6 +1624,32 @@ async fn a_loop_of_small_legacy_calls_is_bounded_per_principal() {
     assert!(accepted_soon(&s, &sid, &call(99)).await);
 }
 
+// The same loop with `resources/read`: the handler of a resource read holds the
+// charge for as long as it runs, so a session closed right after its read does not
+// free the slot.
+#[tokio::test]
+async fn a_loop_of_legacy_resource_reads_is_bounded_per_principal() {
+    let s = start(small_cap_limits()).await;
+    let mut admitted = 0;
+    for i in 0..12u64 {
+        let (sse, sid) = initialized_session(s.addr).await;
+        let read = json!({"jsonrpc":"2.0","id":i + 1,"method":"resources/read","params":{"uri":GATE_RESOURCE}});
+        match post_message(s.addr, &sid, &read).await.status {
+            202 => admitted += 1,
+            429 => {}
+            other => panic!("unexpected {other}"),
+        }
+        drop(sse);
+    }
+    assert_eq!(admitted, 4);
+    until_entered(&s, 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "more handlers ran");
+    s.gate.add_permits(4);
+    let (_sse, sid) = initialized_session(s.addr).await;
+    assert!(accepted_soon(&s, &sid, &call(99)).await);
+}
+
 // The same, for a client of the `2025-11-25` Streamable transport that posts a call
 // and hangs up: the handler keeps running, so the slot stays taken.
 #[tokio::test]
