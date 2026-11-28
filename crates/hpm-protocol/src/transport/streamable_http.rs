@@ -1442,6 +1442,50 @@ mod tests {
         }
     }
 
+    // Values that are bearer guesses count: a lowercase scheme (schemes are
+    // case-insensitive) and a repeated `Authorization` header (malformed).
+    #[tokio::test]
+    async fn lowercase_and_repeated_authorization_count_as_failures() {
+        {
+            let token = ApiToken::parse(Some(TOKEN)).expect("token");
+            let app = app(front(Arc::new(StaticBearerAuthenticator::new(token)), 2));
+            for i in 1..=2 {
+                let r = send(&app, Method::GET, "/probe", Some(&format!("bearer bad{i}"))).await;
+                assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "lowercase #{i}");
+            }
+            let r = send(&app, Method::GET, "/probe", Some("bearer bad3")).await;
+            assert_eq!(
+                r.status(),
+                StatusCode::TOO_MANY_REQUESTS,
+                "lowercase counts"
+            );
+        }
+
+        let token = ApiToken::parse(Some(TOKEN)).expect("token");
+        let app = app(front(Arc::new(StaticBearerAuthenticator::new(token)), 2));
+        for i in 1..=3 {
+            let mut req = Request::builder()
+                .method(Method::GET)
+                .uri("/probe")
+                .header(header::HOST, LOCAL)
+                .header(header::AUTHORIZATION, "Bearer bad-a")
+                .header(header::AUTHORIZATION, "Bearer bad-b")
+                .body(Body::empty())
+                .expect("request");
+            req.extensions_mut().insert(ConnectInfo(PeerAddrs {
+                local: LOCAL.parse().expect("addr"),
+                remote: "127.0.0.1:50000".parse().expect("addr"),
+            }));
+            let r = app.clone().oneshot(req).await.expect("infallible");
+            let want = if i < 3 {
+                StatusCode::UNAUTHORIZED
+            } else {
+                StatusCode::TOO_MANY_REQUESTS
+            };
+            assert_eq!(r.status(), want, "repeated header #{i}");
+        }
+    }
+
     // A locked peer's token-less request still gets the ordinary 401 challenge, not 429,
     // so a new client behind the shared address can start discovery.
     #[tokio::test]

@@ -39,8 +39,10 @@ pub struct AuthChallenge {
     /// Whether the refusal counts toward the per-peer failure limiter. Set it only
     /// for a credential that could be a guess (one presented and not recognised):
     /// not for a missing or non-bearer credential, nor for an expired, revoked or
-    /// disabled-principal one, nor for 403 and 503. A counted refusal is answered
-    /// 429 instead of the challenge once the peer's budget is spent.
+    /// disabled-principal one (build such a challenge with `counts_as_failure: false`
+    /// and keep `error="invalid_token"`, RFC 6750 §3.1), nor for 403 and 503. A
+    /// counted refusal is answered 429 instead of the challenge once the peer's
+    /// budget is spent.
     pub counts_as_failure: bool,
 }
 
@@ -52,10 +54,11 @@ impl AuthChallenge {
         Self::challenge(resource_metadata, true)
     }
 
-    /// The same 401 challenge for a request that presented no credential at all
-    /// (no `Authorization` header). Does **not** count as a failure: nothing was
-    /// guessed, and a client discovering the authorization server starts exactly
-    /// this way, so behind a shared address such probes must not lock each other out.
+    /// The same 401 challenge for a request that presented no bearer credential (no
+    /// `Authorization` header, another scheme such as `Basic`, or an empty `Bearer`).
+    /// Does **not** count as a failure: nothing was guessed, and a client discovering
+    /// the authorization server starts exactly this way, so behind a shared address
+    /// such probes must not lock each other out.
     pub fn credentials_missing(resource_metadata: Option<&str>) -> Self {
         Self::challenge(resource_metadata, false)
     }
@@ -87,9 +90,11 @@ impl AuthChallenge {
 ///   unbounded IdP traffic.
 /// - Count (`AuthChallenge::unauthorized`) only credentials that could be guesses.
 ///   Use a non-counting refusal (`AuthChallenge::credentials_missing`, or a 403/503)
-///   for an expired, revoked or disabled-principal credential, and for a missing or
-///   non-bearer one. Otherwise, once a shared address is locked, a client whose token
-///   has expired is answered 429 instead of the 401 that makes it refresh its token.
+///   for a missing or non-bearer credential. For an expired, revoked or
+///   disabled-principal credential build an `AuthChallenge` with
+///   `counts_as_failure: false` that keeps `error="invalid_token"` (RFC 6750 §3.1).
+///   Otherwise, once a shared address is locked, a client whose token has expired is
+///   answered 429 instead of the 401 that makes it refresh its token.
 /// - An authenticator that answers a missing header with `unauthorized` keeps the
 ///   pre-7.2.4 accounting for it: those requests count and are limited.
 pub trait HttpAuthenticator: Send + Sync {
