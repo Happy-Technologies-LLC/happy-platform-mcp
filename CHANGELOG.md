@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 7.2.5-rc.1 - 2026-11-30 (GitHub prerelease only: proves macOS signing in CI; npm, image and MCP registry are not published)
 
 ### Added
 
