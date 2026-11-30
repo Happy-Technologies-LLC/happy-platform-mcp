@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Release: the macOS binaries (`aarch64-apple-darwin`, `x86_64-apple-darwin`) are signed with the Developer ID Application certificate (hardened runtime, secure timestamp) and notarised by Apple in the Release workflow, so the macOS signing gate in `promote.yml` can pass. The signing logic is `scripts/release/sign-macos.sh`, wired into the generated `release.yml` by `scripts/release/gen-dist-ci.sh`. Bare binaries cannot be stapled; Gatekeeper checks the ticket online.
+
 ## 7.2.4 - 2026-11-28 (npm `next` first; `latest` moves when promoted)
 
 ### Changed

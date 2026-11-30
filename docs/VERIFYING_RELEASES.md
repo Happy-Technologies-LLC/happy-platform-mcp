@@ -86,7 +86,17 @@ npm audit signatures
 
 ## What is not signed yet
 
-The preview (`next`) binaries are not code-signed: there is no Apple Developer ID signature or notarisation and no Windows Authenticode signature yet. Both are added before 7.0 is promoted to `latest`. Until then macOS and Windows may warn about the binary (see [MIGRATING_TO_7.md](MIGRATING_TO_7.md)); the checks above are how you establish where it came from.
+The macOS binaries of releases built after 7.2.4 are signed with the Developer ID Application certificate of Happy Technologies LLC (team `HAYGU8WYU3`), with the hardened runtime and a secure timestamp, and are notarised by Apple. The release workflow fails if any binary in a macOS archive is not. Extract the archive and check a binary:
+
+```sh
+codesign --verify --strict --verbose=2 happy-platform-mcp
+codesign -dvv happy-platform-mcp 2>&1 | grep -E '^(Authority|TeamIdentifier)='
+spctl -a -vvv -t install happy-platform-mcp
+```
+
+`spctl` should report `accepted` with `source=Notarized Developer ID`. (`-t install` is the type that assesses a bare command-line binary; `-t exec` only assesses app bundles.) A ticket cannot be stapled to a bare binary, so Gatekeeper looks the notarisation up online.
+
+Windows Authenticode signatures are not published yet, and the preview binaries up to 7.2.4 (macOS included) are not code-signed. Where a binary is unsigned, macOS and Windows may warn about it (see [MIGRATING_TO_7.md](MIGRATING_TO_7.md)); the checks above are how you establish where it came from.
 
 ## Related
 

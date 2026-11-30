@@ -121,6 +121,63 @@ my $img_secrets = q{    secrets:
 p('npm secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/publish-npm\.yml\n    with:\n      plan: .*\n)    secrets: inherit\n}{$1$npm_secrets} });
 p('image secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/publish-image\.yml\n    with:\n      plan: .*\n)    secrets: inherit\n}{$1$img_secrets} });
 
+# 13. macOS Developer ID signing + notarisation (logic in scripts/release/sign-macos.sh, shared with
+#     local runs). `dist build` compiles and archives in one step, so each macOS runner first builds the
+#     same binaries with dist's exact cargo invocation (no RUSTFLAGS for apple targets; a different
+#     value makes dist recompile and drop the signatures), signs and notarises them in place, and
+#     `dist build` then reuses the signed files. The archive is verified afterwards with the same checks
+#     as promote.yml's macOS gate, and the temporary keychain is deleted in an `always()` step.
+#     The Apple secrets live in the `release` environment, so macOS builds run in it; the other
+#     targets run in `release-signing` (v* tags, no reviewers; Windows Authenticode OIDC subject).
+#     A job-level environment cannot differ per matrix entry except through a matrix expression.
+my $build_env = q{    environment: ${{ startsWith(matrix.runner, 'macos') && 'release' || 'release-signing' }}
+};
+p('build environment', 1, sub { $y =~ s{^(  build-local-artifacts:\n    name: [^\n]*\n)}{$1$build_env}m });
+my $mac_sign = q{      - name: Prebuild macOS binaries for signing
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.targets[0] }}
+        run: scripts/release/sign-macos.sh prebuild "$TARGET"
+      - name: Import the Developer ID certificate into a temporary keychain
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: scripts/release/sign-macos.sh keychain-create
+      - name: Sign and notarise macOS binaries
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        timeout-minutes: 90
+        env:
+          TARGET: ${{ matrix.targets[0] }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: scripts/release/sign-macos.sh sign "$TARGET"
+      - name: Build artifacts
+};
+p('macos sign steps', 1, sub { $y =~ s{      - name: Build artifacts\n}{$mac_sign} });
+my $mac_verify = q{      - name: Verify Developer ID signatures in the macOS archive
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.targets[0] }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/release/sign-macos.sh verify-archive "target/distrib/happy-platform-mcp-${TARGET}.tar.xz"
+      - id: cargo-dist
+        name: Post-build
+};
+p('macos verify step', 1, sub { $y =~ s{      - id: cargo-dist\n        name: Post-build\n}{$mac_verify} });
+my $mac_cleanup = q{      - name: Delete the temporary signing keychain
+        if: ${{ always() && runner.os == 'macOS' }}
+        shell: bash
+        run: scripts/release/sign-macos.sh keychain-delete
+};
+p('macos keychain cleanup', 1, sub { $y =~ s{(          name: artifacts-build-local-\$\{\{ join\(matrix\.targets, '_'\) \}\}\n          path: \|\n            \$\{\{ steps\.cargo-dist\.outputs\.paths \}\}\n            \$\{\{ env\.BUILD_MANIFEST_NAME \}\}\n)}{$1$mac_cleanup} });
+
 open my $out, '>', $f or die $!; print $out $y; close $out;
 PERL
 
