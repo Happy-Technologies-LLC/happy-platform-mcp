@@ -32,11 +32,10 @@
 # ticket therefore stays with Apple and Gatekeeper fetches it online (a quarantined download is checked
 # on first run; `spctl` below performs the same lookup).
 #
-# Gatekeeper check: `spctl -a -vvv -t install` is the assessment type for bare command-line binaries
-# (`-t exec` is meant for app bundles; there is no app to launch). A binary Apple holds a ticket for is
-# reported as `source=Notarized Developer ID`, one without as `source=Unnotarized Developer ID` and
-# rejected. `-t exec` is tried as a fallback so a macOS release that changes which type accepts a bare
-# binary does not block a correctly notarised release. Neither can be stapled (see above).
+# Gatekeeper check: `spctl -a -vvv -t install` is the assessment type for bare command-line binaries;
+# `-t exec` is meant for app bundles (there is no app to launch) and is not used. A binary Apple holds
+# a ticket for is reported as `source=Notarized Developer ID`; one without as
+# `source=Unnotarized Developer ID` and rejected. Neither can be stapled (see above).
 set -euo pipefail
 
 BINS=(happy-platform-mcp servicenow-mcp-server happy-platform-mcp-http)
@@ -67,6 +66,8 @@ cmd_keychain_create() {
   echo "::add-mask::$kcpw"
   printf '%s' "$APPLE_CERT_P12_BASE64" | openssl base64 -d -A > "$p12"
   chmod 600 "$p12"
+  # Export the path before anything exists, so keychain-delete (always()) cleans up after a partial failure.
+  [ -z "${GITHUB_ENV:-}" ] || echo "KEYCHAIN_PATH=$kc" >> "$GITHUB_ENV"
   security create-keychain -p "$kcpw" "$kc"
   # Stay unlocked for the whole job (6 h); the keychain is deleted by keychain-delete.
   security set-keychain-settings -lut 21600 "$kc"
@@ -82,16 +83,18 @@ cmd_keychain_create() {
   security list-keychains -d user -s "$kc" $existing
   security find-identity -v -p codesigning "$kc" | grep -F "$IDENTITY" > /dev/null \
     || die "identity '$IDENTITY' not found in the imported certificate"
-  [ -z "${GITHUB_ENV:-}" ] || echo "KEYCHAIN_PATH=$kc" >> "$GITHUB_ENV"
   echo "keychain ready: $kc"
 }
 
 cmd_keychain_delete() {
-  # Runs under `if: always()`: never fail the job for cleanup that has nothing to clean.
-  if [ -n "${KEYCHAIN_PATH:-}" ] && [ -e "$KEYCHAIN_PATH" ]; then
-    security delete-keychain "$KEYCHAIN_PATH" || echo "warning: could not delete $KEYCHAIN_PATH" >&2
+  # Runs under `if: always()`: never fail the job for cleanup that has nothing to clean. KEYCHAIN_PATH
+  # is exported before the keychain exists; the fixed path covers a job env that lost it.
+  local kc="${KEYCHAIN_PATH:-${RUNNER_TEMP:+$RUNNER_TEMP/hpm-signing.keychain-db}}"
+  if [ -n "$kc" ] && [ -e "$kc" ]; then
+    security delete-keychain "$kc" || echo "warning: could not delete $kc" >&2
   fi
-  [ -z "${RUNNER_TEMP:-}" ] || rm -f "$RUNNER_TEMP/hpm-devid.p12"
+  # The p12 and the notarytool API key (decoded by `sign`) must not outlive the job.
+  [ -z "${RUNNER_TEMP:-}" ] || rm -rf "$RUNNER_TEMP/hpm-devid.p12" "$RUNNER_TEMP/hpm-notary-key"
   echo "keychain removed"
 }
 
@@ -100,8 +103,7 @@ cmd_keychain_delete() {
 assess_gatekeeper() {
   local bin="$1" i out
   for i in 1 2 3 4 5 6; do
-    if { out="$(spctl -a -vvv -t install "$bin" 2>&1)" || out="$(spctl -a -vvv -t exec "$bin" 2>&1)"; } \
-      && grep -q '^source=Notarized Developer ID' <<<"$out"; then
+    if out="$(spctl -a -vvv -t install "$bin" 2>&1)" && grep -q '^source=Notarized Developer ID' <<<"$out"; then
       echo "$out"
       return 0
     fi
@@ -152,7 +154,7 @@ cmd_codesign() {
 }
 
 cmd_sign() {
-  local target="${1:?usage: sign <target>}" dir b zipdir zip keyfile="" keydir="" out id status info deadline
+  local target="${1:?usage: sign <target>}" dir b base zipdir zip keyfile="" keydir="" out id status info deadline
   local -a nargs
   dir="$(bindir "$target")"
   for b in "${BINS[@]}"; do
@@ -162,14 +164,16 @@ cmd_sign() {
   : "${APPLE_API_KEY_ID:?APPLE_API_KEY_ID not set}"
   : "${APPLE_API_ISSUER_ID:?APPLE_API_ISSUER_ID not set}"
 
-  zipdir="$(mktemp -d)"
+  base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+  base="${base%/}"
+  zipdir="$(mktemp -d "$base/hpm-notary.XXXXXX")"
   # shellcheck disable=SC2064 # expand now: the paths are fixed for this run
-  trap "rm -rf '$zipdir'" EXIT
+  trap "rm -rf '$zipdir' '$base/hpm-notary-key'" EXIT
   if [ -n "${APPLE_API_KEY_PATH:-}" ]; then
     keyfile="$APPLE_API_KEY_PATH"
   else
     : "${APPLE_API_KEY_P8_BASE64:?set APPLE_API_KEY_PATH or APPLE_API_KEY_P8_BASE64}"
-    keydir="$zipdir/key"; mkdir -m 700 "$keydir"
+    keydir="$base/hpm-notary-key"; rm -rf "$keydir"; mkdir -m 700 "$keydir"
     keyfile="$keydir/AuthKey.p8"
     printf '%s' "$APPLE_API_KEY_P8_BASE64" | openssl base64 -d -A > "$keyfile"
     chmod 600 "$keyfile"

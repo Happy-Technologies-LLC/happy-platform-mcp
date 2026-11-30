@@ -5,6 +5,7 @@
 ### Added
 
 - Release: the macOS binaries (`aarch64-apple-darwin`, `x86_64-apple-darwin`) are signed with the Developer ID Application certificate (hardened runtime, secure timestamp) and notarised by Apple in the Release workflow, so the macOS signing gate in `promote.yml` can pass. The signing logic is `scripts/release/sign-macos.sh`, wired into the generated `release.yml` by `scripts/release/gen-dist-ci.sh`. Bare binaries cannot be stapled; Gatekeeper checks the ticket online.
+- Release: the macOS build legs of `release.yml` now run in the `release` environment (it holds the Apple signing secrets), so they wait for the environment reviewer's approval before they start. That is an additional approval round on a release run: first the macOS builds, then `custom-release-supply-chain` (and its signing), then `custom-publish-npm` and `custom-publish-image` together. Other targets stay in `release-signing` and need no approval. Notarisation can take a long time (the step polls up to 60 minutes), so approve and let it run.
 
 ## 7.2.4 - 2026-11-28 (npm `next` first; `latest` moves when promoted)
 
