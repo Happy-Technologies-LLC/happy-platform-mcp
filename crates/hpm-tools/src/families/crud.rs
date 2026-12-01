@@ -1,8 +1,11 @@
-//! Lane A: CRUD, schema, natural-language search, batch (11 tools), ported from
+//! Lane A: CRUD, schema, natural-language search, batch and query-driven bulk
+//! (13 tools; the 11 older ones ported from
 //! 6.2.0 `mcp-server-consolidated.js` (defs 236-362, 669-700, 769-903; handlers
 //! 1630-1794, 1976-2052, 2520-2592) and the matching `servicenow-client.js`
-//! methods. Every ServiceNow request runs on the call's pinned client.
+//! methods; SN-Bulk-Update / SN-Bulk-Delete are 7.3 additions with no 6.2.0
+//! counterpart). Every ServiceNow request runs on the call's pinned client.
 
+mod bulk;
 mod defs;
 mod handlers;
 mod json;
@@ -38,6 +41,8 @@ enum Tool {
     NaturalLanguageSearch,
     BatchCreate,
     BatchUpdate,
+    BulkUpdate,
+    BulkDelete,
 }
 
 struct Handler {
@@ -55,7 +60,12 @@ impl Handler {
             Err(e) => {
                 let outcome = if matches!(
                     self.tool,
-                    Tool::CreateRecord | Tool::UpdateRecord | Tool::BatchCreate | Tool::BatchUpdate
+                    Tool::CreateRecord
+                        | Tool::UpdateRecord
+                        | Tool::BatchCreate
+                        | Tool::BatchUpdate
+                        | Tool::BulkUpdate
+                        | Tool::BulkDelete
                 ) {
                     MutationOutcome::NotSent
                 } else {
@@ -88,6 +98,12 @@ impl Handler {
             }
             Tool::BatchUpdate => {
                 handlers::batch_update(api, &args, &mut Progress::new(&emit), &cancelled).await
+            }
+            Tool::BulkUpdate => {
+                bulk::bulk_update(api, &args, &mut Progress::new(&emit), &cancelled).await
+            }
+            Tool::BulkDelete => {
+                bulk::bulk_delete(api, &args, &mut Progress::new(&emit), &cancelled).await
             }
         }
     }
@@ -171,7 +187,7 @@ pub fn register(registry: &mut ToolRegistry, deps: &FamilyDeps) -> Result<(), Re
         Tool,
         Normalizer,
         Class,
-    ); 11] = [
+    ); 13] = [
         (
             "SN-Query-Table",
             QUERY_TABLE_DESC,
@@ -259,6 +275,22 @@ pub fn register(registry: &mut ToolRegistry, deps: &FamilyDeps) -> Result<(), Re
             Tool::BatchUpdate,
             normalize::batch_update,
             UPDATE,
+        ),
+        (
+            "SN-Bulk-Update",
+            BULK_UPDATE_DESC,
+            BULK_UPDATE_SCHEMA,
+            Tool::BulkUpdate,
+            normalize::bulk_update,
+            CREATE,
+        ),
+        (
+            "SN-Bulk-Delete",
+            BULK_DELETE_DESC,
+            BULK_DELETE_SCHEMA,
+            Tool::BulkDelete,
+            normalize::bulk_delete,
+            CREATE,
         ),
     ];
     for (name, description, schema, tool, normalizer, class) in tools {

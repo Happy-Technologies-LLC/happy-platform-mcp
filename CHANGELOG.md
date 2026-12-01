@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `SN-Bulk-Update` and `SN-Bulk-Delete`: change or delete every record an encoded query matches, so a model does not have to write a background script for "update/delete all records where ...". They are two-step. A dry run (the default, `dry_run: true`) counts the matches, shows up to 5 of them and prints the call that applies the change; it writes nothing. A real run (`dry_run: false`) must pass `expected_count`: the server counts again and refuses, writing nothing, if the count differs, and it also refuses if the records it reads do not number exactly `expected_count`. At most 1000 records per call; a query that matches more is refused. All matching `sys_id`s are read before the first write, and records are then changed one at a time with progress notifications. There is no rollback: with `stop_on_error` or after a cancel, the result lists the records already changed, and you should run a dry run again rather than re-run the call. `SN-Bulk-Delete` is marked destructive. `tools/list` now has 62 tools; the 60 from 6.2.0 are unchanged apart from the description changes below. Tool text only; ships on npm `next`.
+
+### Changed
+
+- The descriptions of `SN-Batch-Create`, `SN-Batch-Update` and `SN-Execute-Background-Script` now say what the batch and bulk tools take (at most 100 explicit records; `SN-Batch-Update` for different data per `sys_id`; `SN-Bulk-Update` for one change over a query) and point models to them instead of a background script for creating, updating or deleting records. The background script tool stays the choice for logic the other tools cannot express.
+
 ### Fixed
 
 - Release: the `announce` job of `release.yml` now runs for a prerelease tag. It still requires `host` and `custom-release-supply-chain` to succeed, and each of `custom-publish-npm` / `custom-publish-image` to succeed or to have been skipped by the prerelease rule (`announcement_is_prerelease && !publish_prereleases`, the same condition those jobs use); any other skip, a failure or a cancellation still blocks it. Before, the by-design skip of the publish jobs also skipped `announce`, so a prerelease (for example `v7.2.5-rc.1`) stayed a draft GitHub release. The fix is in `scripts/release/gen-dist-ci.sh`; `release.yml` is regenerated.

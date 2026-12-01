@@ -1811,11 +1811,28 @@
   "tools70": {
     "fixture": {
       "path": "fixtures/tools-list-7.0.json",
-      "sha256": "6b682473cf3b5317461247bf8d89dc61e0811b42cef69bb02058c571117335ea",
+      "sha256": "416e398fa172d507665dbf42bff746188a53c359f4c5197b3791d1881765da12",
       "origin": "generated from the Rust registry: HPM_WRITE_TOOLS_LIST=1 cargo test -p hpm-tools --test tools_list (Q1 re-capture, plan W3 §6 item 1)"
     },
     "relation": "Registration order (tools.items); names, descriptions and inputSchemas equal to tools.fixture except deviations; plus D-05 annotation_hints (crates/hpm-types/data/tool-classification.json) as `annotations`. Enforced by crates/hpm-tools/tests/tools_list.rs.",
+    "addedAfter6_2_0": [
+      "SN-Bulk-Update",
+      "SN-Bulk-Delete"
+    ],
+    "addedAfter6_2_0Note": "7.3 additions: listed in registration order right after SN-Batch-Update, classified in crates/hpm-types/data/tool-classification.json, and absent from tools.items and tools.fixture (there is no 6.2.0 golden). They are the only tools in tools-list-7.0.json that tools.fixture lacks.",
     "deviations": [
+      {
+        "tool": "SN-Batch-Create",
+        "pointer": "/description",
+        "decision": "7.3 owner decision",
+        "was": "Create multiple related records in one operation with variable references and transactional support. Reports progress during execution."
+      },
+      {
+        "tool": "SN-Batch-Update",
+        "pointer": "/description",
+        "decision": "7.3 owner decision",
+        "was": "Update multiple records efficiently in a single operation. Reports progress during execution."
+      },
       {
         "tool": "SN-Batch-Create",
         "pointer": "/inputSchema/properties/transaction/description",
@@ -1826,7 +1843,7 @@
         "tool": "SN-Execute-Background-Script",
         "pointer": "/description",
         "decision": "owner decision P4-2",
-        "was": "6.2.0 sentence: \"Only when the processor provably did not run the script (...) does it fall back to a sys_trigger job, and the response says so.\""
+        "was": "6.2.0 sentence: \"Only when the processor provably did not run the script (...) does it fall back to a sys_trigger job, and the response says so.\"; 7.3 also adds a sentence sending record create/update/delete to SN-Batch-Create, SN-Batch-Update, SN-Bulk-Update and SN-Bulk-Delete"
       },
       {
         "tool": "SN-Execute-Background-Script",

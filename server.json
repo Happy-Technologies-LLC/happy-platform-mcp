@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.nickzitzer/happy-platform-mcp",
-  "description": "ServiceNow MCP server: 60 tools for any table, multi-instance, natural language search",
+  "description": "ServiceNow MCP server: 62 tools for any table, multi-instance, natural language search",
   "repository": {
     "url": "https://github.com/Happy-Technologies-LLC/happy-platform-mcp",
     "source": "github"

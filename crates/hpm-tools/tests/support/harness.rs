@@ -1009,7 +1009,7 @@ pub async fn run_surface(world: &World, golden: &Value) -> Result<SurfaceRun, St
         .working_dir(sandbox.work.clone())
         .docs_only(docs_only)
         .dispatcher(*KEY)?;
-    let named: Vec<String> = golden["exchanges"]
+    let mut named: Vec<String> = golden["exchanges"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1024,6 +1024,12 @@ pub async fn run_surface(world: &World, golden: &Value) -> Result<SurfaceRun, St
         )
         .filter_map(|t| t["name"].as_str().map(str::to_owned))
         .collect();
+    // Tools added after 6.2.0 have no recorded exchange; `tools/list` includes them.
+    named.extend(
+        hpm_tools::tool_order::ADDED_AFTER_6_2_0
+            .iter()
+            .map(|t| (*t).to_owned()),
+    );
     let mut registered: Vec<String> = named
         .into_iter()
         .filter(|t| dispatcher.get_tool(t).is_some())

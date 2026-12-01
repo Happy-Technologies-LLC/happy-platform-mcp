@@ -203,8 +203,11 @@ mod tests {
     /// through `cargo xtask` (D-07 §2.4).
     const TOOLS_LIST: &str = include_str!("../../../fixtures/tools-list-6.2.0.json");
 
+    /// Tools added after 6.2.0: classified, but absent from the 6.2.0 fixture.
+    const ADDED_AFTER_6_2_0: [&str; 2] = ["SN-Bulk-Delete", "SN-Bulk-Update"];
+
     #[test]
-    fn bundled_classification_covers_every_6_2_0_tool_exactly() {
+    fn bundled_classification_covers_every_6_2_0_tool_and_the_additions_exactly() {
         let set = ToolClassificationSet::bundled().expect("bundled classification loads");
         assert_eq!(set.revision(), 2);
         let list: serde_json::Value = serde_json::from_str(TOOLS_LIST).expect("tools list parses");
@@ -214,9 +217,13 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().expect("tool name"))
             .collect();
-        let classified: HashSet<&str> = set.iter().map(|t| t.name.as_str()).collect();
+        let mut classified: HashSet<&str> = set.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(public.len(), 60);
-        assert_eq!(set.len(), 60);
+        assert_eq!(set.len(), 60 + ADDED_AFTER_6_2_0.len());
+        for added in ADDED_AFTER_6_2_0 {
+            assert!(classified.remove(added), "{added} is classified");
+            assert!(!public.contains(added), "{added} is not a 6.2.0 tool");
+        }
         let missing: Vec<_> = public.difference(&classified).collect();
         let extra: Vec<_> = classified.difference(&public).collect();
         assert!(
@@ -251,6 +258,8 @@ mod tests {
             [
                 "SN-Batch-Create",
                 "SN-Batch-Update",
+                "SN-Bulk-Delete",
+                "SN-Bulk-Update",
                 "SN-Create-Record",
                 "SN-Move-Records-To-Update-Set",
                 "SN-Update-Record"

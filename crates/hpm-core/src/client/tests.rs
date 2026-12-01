@@ -1841,6 +1841,45 @@ async fn table_and_sys_id_segments_cannot_retarget() {
     assert_eq!(h.transport.requests().len(), 8);
 }
 
+#[tokio::test]
+async fn pinned_count_uses_the_aggregate_api_and_delete_hits_the_record() {
+    let h = harness(
+        basic(Some("pw")),
+        FakeTransport::new(|req: &HttpRequest| {
+            Ok(if req.method == Method::Delete {
+                HttpResponse::json(204, &Value::Null)
+            } else {
+                HttpResponse::json(200, &json!({"result": {"stats": {"count": "42"}}}))
+            })
+        }),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let pinned = h.client.pinned(h.client.generation()).expect("pinned");
+    let n = pinned
+        .count_records("incident", Some("active=true^priority=1"))
+        .await
+        .expect("count");
+    assert_eq!(n, 42);
+    pinned
+        .delete_record("incident", "abc")
+        .await
+        .expect("delete");
+    let requests = h.transport.requests();
+    assert_eq!(
+        requests[0].url,
+        format!(
+            "{URL}/api/now/stats/incident?sysparm_count=true&sysparm_query=active%3Dtrue%5Epriority%3D1"
+        )
+    );
+    assert_eq!(requests[1].method, Method::Delete);
+    assert_eq!(requests[1].url, format!("{URL}/api/now/table/incident/abc"));
+    assert!(
+        pinned.count_records("..", None).await.is_err(),
+        "a dot-segment table is refused"
+    );
+}
+
 #[test]
 fn debug_output_never_shows_secrets() {
     const SECRET: &str = "planted-secret-7f3a";

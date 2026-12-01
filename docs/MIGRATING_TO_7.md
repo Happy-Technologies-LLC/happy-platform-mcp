@@ -1,6 +1,6 @@
 # Migrating to happy-platform-mcp 7.0
 
-7.0 is a Rust rewrite of the server. It keeps all 60 tools, their names, their arguments (one optional argument is added, section 6) and their normal output, and it keeps your instance registry and saved credentials. This page says how to get 7.0, what you must do once, and what looks different.
+7.0 is a Rust rewrite of the server. It keeps all 60 tools of 6.2.0 (7.3 adds two more, section 4), their names, their arguments (one optional argument is added, section 6) and their normal output, and it keeps your instance registry and saved credentials. This page says how to get 7.0, what you must do once, and what looks different.
 
 7.2.4 is released on the npm `next` channel first. The `latest` tag, and the Docker `:latest` tag, stay on 6.x until 7.0 is promoted in a later, separate step. Nothing changes for you until you choose 7.0.
 
@@ -120,7 +120,9 @@ Answer No and nothing changes. This is on purpose: it stops anyone who edits the
 
 ### 4. Tool annotations
 
-`tools/list` now carries MCP annotations (such as `readOnlyHint`) on all 60 tools. 29 tools are marked read-only. Names are the same as 6.2.0. One input schema gains an optional argument: `allow_trigger_fallback` on SN-Execute-Background-Script (section 6). Two descriptions change: SN-Batch-Create (section 5) and SN-Execute-Background-Script (section 6).
+`tools/list` now carries MCP annotations (such as `readOnlyHint`) on all 62 tools. 29 tools are marked read-only. The 60 names from 6.2.0 are unchanged. One input schema gains an optional argument: `allow_trigger_fallback` on SN-Execute-Background-Script (section 6). Three descriptions change for 7.0/7.3: SN-Batch-Create (section 5), SN-Batch-Update and SN-Execute-Background-Script (section 6).
+
+**7.3 adds two tools.** `SN-Bulk-Update` and `SN-Bulk-Delete` change or delete every record that an encoded query matches, so a model no longer has to write a background script for "update/delete all records where ...". They are two-step: a dry run (the default) returns the match count and a sample; a real run (`dry_run: false`) must pass `expected_count`, and the server refuses, writing nothing, if the recount differs. At most 1000 records per call. To steer models away from background scripts for data changes, the descriptions of SN-Batch-Create, SN-Batch-Update and SN-Execute-Background-Script now say what the batch and bulk tools take and when to use them. Nothing else about those three tools changes. See [API_REFERENCE.md](API_REFERENCE.md).
 
 The hints are advice for the client, for example to skip a confirmation for a read. The server never uses them to decide what is allowed. Older clients ignore them.
 
@@ -187,7 +189,7 @@ In 6.2.0, a transition whose `from` or `to` was a number (an activity position) 
 
 - **Number-like text is accepted where a number is expected** (for example `"2"` or `"1e3"`), and the boolean-like values that 6.2.0 accepted where an object is expected are still accepted. Text with spaces, line breaks or a `+` sign, such as `" 2"`, `"2\n"` or `"+2"`, is refused.
 - **Connection errors name the cause.** The tool text keeps the transport code and the underlying reason (for example a connect timeout) instead of only "error sending request".
-- **`servicenow://instance`** reports the number of tools this server actually lists: 60, or fewer in docs-only mode. The published 6.2.0 package always reported 6.
+- **`servicenow://instance`** reports the number of tools this server actually lists: 62, or fewer in docs-only mode. The published 6.2.0 package always reported 6.
 - **`--version`:** `happy-platform-mcp --version` (or `-V`), `servicenow-mcp-server --version` and `happy-platform-mcp-http --version` print the version and exit 0. 6.2.0 answered "Unknown command" with exit code 2.
 - **No usable keychain:** when the system keychain cannot be opened (for example a headless session or an isolated `HOME`), SN-Register-Instance and credential lookups report `KEYCHAIN_UNAVAILABLE` rather than "credential not found". Nothing is written; set the credentials through the environment or run where the keychain is available.
 - **Scope mismatch now fails.** `SN-Execute-Background-Script` with a `scope` argument checks the scope that the script really ran in. If it ran in another scope, the result is `ok: false`, `status: "scope_mismatch"` and `scopeMismatch: {"requested": ..., "ran": ...}`. 6.2.0 reported success.

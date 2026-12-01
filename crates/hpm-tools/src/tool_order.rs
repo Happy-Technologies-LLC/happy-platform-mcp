@@ -1,10 +1,14 @@
-//! 6.2.0 `tools/list` order (C5): source registration order,
+//! `tools/list` order (C5): the 6.2.0 source registration order,
 //! `fixtures/compat-manifest.json` `tools.items` (`listSource`
-//! `src/mcp-server-consolidated.js:205-1537`). The tools-list fixture is
-//! name-sorted and is compared by name, never for order.
+//! `src/mcp-server-consolidated.js:205-1537`), with the tools added after 6.2.0
+//! ([`ADDED_AFTER_6_2_0`]) placed next to their siblings. The tools-list fixture
+//! is name-sorted and is compared by name, never for order.
 
-/// Full server, source order.
-pub const TOOLS_LIST_ORDER: [&str; 60] = [
+/// Tools with no 6.2.0 counterpart (so no 6.2.0 golden), in list order.
+pub const ADDED_AFTER_6_2_0: [&str; 2] = ["SN-Bulk-Update", "SN-Bulk-Delete"];
+
+/// Full server, list order.
+pub const TOOLS_LIST_ORDER: [&str; 62] = [
     "SN-Set-Instance",
     "SN-Get-Current-Instance",
     "SN-Query-Table",
@@ -36,6 +40,8 @@ pub const TOOLS_LIST_ORDER: [&str; 60] = [
     "SN-Discover-Table-Schema",
     "SN-Batch-Create",
     "SN-Batch-Update",
+    "SN-Bulk-Update",
+    "SN-Bulk-Delete",
     "SN-Explain-Field",
     "SN-Validate-Configuration",
     "SN-Inspect-Update-Set",
@@ -107,7 +113,20 @@ mod tests {
         let m = manifest();
         let items = m["tools"]["items"].as_array().expect("items");
         let names: Vec<&str> = items.iter().filter_map(|i| i["name"].as_str()).collect();
-        assert_eq!(names, TOOLS_LIST_ORDER);
+        let six_two: Vec<&str> = TOOLS_LIST_ORDER
+            .into_iter()
+            .filter(|n| !ADDED_AFTER_6_2_0.contains(n))
+            .collect();
+        assert_eq!(names, six_two);
+        let after_batch_update = TOOLS_LIST_ORDER
+            .iter()
+            .position(|n| *n == "SN-Batch-Update")
+            .expect("SN-Batch-Update")
+            + 1;
+        assert_eq!(
+            TOOLS_LIST_ORDER[after_batch_update..after_batch_update + 2],
+            ADDED_AFTER_6_2_0
+        );
         let docs: Vec<&str> = items
             .iter()
             .filter(|i| i["docsOnly"] == serde_json::Value::Bool(true))
