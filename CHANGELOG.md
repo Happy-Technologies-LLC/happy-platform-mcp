@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Release: the Windows binaries (`x86_64-pc-windows-msvc`) are Authenticode-signed with Azure Artifact Signing (account `happytech-signing`, profile `happytech-public`) in the Windows build leg of `release.yml`, before `dist build` zips them. The same leg then fails unless every `.exe` in the zip has a `Valid` signature. The leg runs in the `release-signing` environment and logs in with OIDC (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`). If those secrets are not set, signing and verification are skipped with a warning and the Windows binaries stay unsigned, so the workflow stays green until the Azure identity validation completes.
+
 ## 7.3.0 - 2026-12-01 (npm `next` only; `latest` stays 6.2.0)
 
 ### Added

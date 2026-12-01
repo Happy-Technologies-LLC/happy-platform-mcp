@@ -183,6 +183,95 @@ my $mac_cleanup = q{      - name: Delete the temporary signing keychain
 };
 p('macos keychain cleanup', 1, sub { $y =~ s{(          name: artifacts-build-local-\$\{\{ join\(matrix\.targets, '_'\) \}\}\n          path: \|\n            \$\{\{ steps\.cargo-dist\.outputs\.paths \}\}\n            \$\{\{ env\.BUILD_MANIFEST_NAME \}\}\n)}{$1$mac_cleanup} });
 
+# 14. Windows Authenticode (Azure Artifact Signing), same shape as the macOS signing above. `dist build`
+#     compiles and zips in one step, so the Windows runner first builds the same binaries with dist's
+#     exact cargo invocation (dist sets RUSTFLAGS=-Ctarget-feature=+crt-static for msvc; any other value
+#     makes dist recompile and drop the signatures), signs them in place, and `dist build` then reuses
+#     them and zips the signed files. The verify step (in the build job, after `dist build` and before
+#     the upload) fails unless every exe in the zip is validly signed.
+#     The Azure OIDC login runs in the `release-signing` environment (see #13; no reviewers, v* tags
+#     only), which is also the Entra federated-credential subject. `id-token: write` is job-level and
+#     therefore also granted to the macOS legs, which never request a token. Account `happytech-signing`,
+#     profile `happytech-public`.
+#     Skip behaviour: until the Azure identity validation completes, the AZURE_* secrets do not exist.
+#     A detect step reads them through env (secrets cannot appear in `if:`) and every other Windows
+#     signing step is gated on its output, so a run without them builds unsigned Windows binaries with a
+#     warning instead of failing; with the secrets present, any signing or verification failure fails.
+p('build permissions (azure oidc)', 1, sub { $y =~ s{^(    environment: \$\{\{ startsWith\(matrix\.runner, 'macos'\) && 'release' \|\| 'release-signing' \}\}\n)}{$1    permissions:\n      "contents": "read"\n      "id-token": "write"\n}m });
+my $win_gate = q{if: ${{ runner.os == 'Windows' && steps.winsign.outputs.enabled == 'true' }}};
+my $win_sign = q{      - name: Detect Azure Artifact Signing configuration
+        id: winsign
+        if: ${{ runner.os == 'Windows' }}
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          if [ -n "$AZURE_CLIENT_ID" ] && [ -n "$AZURE_TENANT_ID" ] && [ -n "$AZURE_SUBSCRIPTION_ID" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::AZURE_CLIENT_ID/AZURE_TENANT_ID/AZURE_SUBSCRIPTION_ID are not set: the Windows binaries are NOT Authenticode-signed"
+          fi
+      - name: Prebuild Windows binaries for signing
+        } . $win_gate . q{
+        shell: bash
+        env:
+          RUSTFLAGS: "-Ctarget-feature=+crt-static"
+        run: cargo auditable build --locked --profile dist --workspace --target x86_64-pc-windows-msvc
+      - name: Azure login (OIDC)
+        } . $win_gate . q{
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Authenticode-sign Windows binaries
+        } . $win_gate . q{
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: happytech-signing
+          certificate-profile-name: happytech-public
+          files: |
+            ${{ github.workspace }}\target\x86_64-pc-windows-msvc\dist\happy-platform-mcp.exe
+            ${{ github.workspace }}\target\x86_64-pc-windows-msvc\dist\servicenow-mcp-server.exe
+            ${{ github.workspace }}\target\x86_64-pc-windows-msvc\dist\happy-platform-mcp-http.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Build artifacts
+};
+p('windows sign steps', 1, sub { $y =~ s{      - name: Build artifacts\n}{$win_sign} });
+my $win_verify = q{      - name: Verify Authenticode signatures in the Windows zip
+        } . $win_gate . q{
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive target/distrib/happy-platform-mcp-x86_64-pc-windows-msvc.zip -DestinationPath signcheck
+          $exes = Get-ChildItem signcheck -Recurse -Filter *.exe
+          if ($exes.Count -lt 3) { throw "expected 3 executables, found $($exes.Count)" }
+          foreach ($exe in $exes) {
+            $sig = Get-AuthenticodeSignature $exe.FullName
+            Write-Host "$($exe.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') { throw "$($exe.Name) Authenticode status is $($sig.Status)" }
+          }
+      - id: cargo-dist
+        name: Post-build
+};
+p('windows verify step', 1, sub { $y =~ s{      - id: cargo-dist\n        name: Post-build\n}{$win_verify} });
+
 open my $out, '>', $f or die $!; print $out $y; close $out;
 PERL
 
