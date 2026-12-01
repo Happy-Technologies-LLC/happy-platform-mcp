@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 7.3.0 - 2026-12-01 (npm `next` only; `latest` stays 6.2.0)
 
 ### Added
 
