@@ -7,9 +7,10 @@
 # CI (.github/workflows/release-lint.yml) runs `--check`, so hand edits to release.yml fail.
 #
 # Prerelease tags (e.g. v7.1.0-rc.1) are a dry run BY DESIGN: dist skips homebrew/npm/image for
-# prereleases, so `announce` (which requires every channel to succeed) is skipped and the GitHub
-# Release stays a DRAFT, with archives, SBOMs and signatures attached for inspection.
-# Delete it afterwards: gh release delete <tag> --cleanup-tag (owner/lead only).
+# prereleases, but `announce` still runs once host and supply-chain succeeded (a publish job's skip
+# is accepted only for that by-design prerelease case), so the GitHub prerelease is undrafted with
+# archives, SBOMs and signatures attached for inspection. Homebrew runs after announce (skipped for
+# prereleases). Delete the prerelease afterwards if unwanted: gh release delete <tag> --cleanup-tag.
 #
 # Usage: scripts/release/gen-dist-ci.sh [--check]
 #   --check  regenerate into a temp file and diff against the committed workflow (exit 1 on drift)
@@ -60,9 +61,13 @@ p('supply chain needs host', 1, sub { $y =~ s{^(  custom-release-supply-chain:\n
 p('homebrew environment', 1, sub { $y =~ s{^(  publish-homebrew-formula:\n)}{$1    environment: release\n}m });
 # 7. The release is created as a draft + prerelease.
 p('draft+prerelease create', 1, sub { $y =~ s{gh release create "\$\{\{ needs\.plan\.outputs\.tag \}\}" --target "\$RELEASE_COMMIT" \$PRERELEASE_FLAG }{gh release create "\${{ needs.plan.outputs.tag }}" --draft --prerelease --target "\$RELEASE_COMMIT" } });
-# 8. announce undrafts only after supply chain and EVERY publish job succeeded (no "skipped is ok");
-#    the release stays a prerelease until promote.yml (owner-approved promotion to latest).
-p('announce strict if', 1, sub { $y =~ s{(\n  announce:\n(?:    .*\n|      .*\n)*?)    if: [^\n]*\n}{$1    if: \${{ always() && needs.host.result == 'success' && needs.custom-release-supply-chain.result == 'success' && needs.custom-publish-npm.result == 'success' && needs.custom-publish-image.result == 'success' }}\n}s });
+# 8. announce undrafts only after supply chain and EVERY publish job succeeded. A publish job may be
+#    skipped ONLY for the by-design prerelease skip (the exact condition those jobs use in their `if:`:
+#    announcement_is_prerelease && !publish_prereleases); any other skip, failure or cancellation blocks
+#    announce (fail closed). The release stays a prerelease until promote.yml (owner-approved promotion).
+my $pub_ok = "(needs.%s.result == 'success' || (needs.%s.result == 'skipped' && fromJson(needs.plan.outputs.val).announcement_is_prerelease && !fromJson(needs.plan.outputs.val).publish_prereleases))";
+my $announce_if = "\${{ always() && needs.host.result == 'success' && needs.custom-release-supply-chain.result == 'success' && " . join(' && ', map { sprintf($pub_ok, $_, $_) } qw(custom-publish-npm custom-publish-image)) . " }}";
+p('announce strict if', 1, sub { $y =~ s{(\n  announce:\n(?:    .*\n|      .*\n)*?)    if: [^\n]*\n}{$1    if: $announce_if\n}s });
 p('announce undraft step', 1, sub { $y =~ s{(\n  announce:\n.*?    steps:\n)      - uses: actions/checkout@[0-9a-f]{40}\n        with:\n          persist-credentials: false\n          submodules: recursive\n}{$1      - name: Publish the draft release (stays a prerelease)\n        env:\n          GH_REPO: \${{ github.repository }}\n          TAG: \${{ needs.plan.outputs.tag }}\n        run: gh release edit "\$TAG" --draft=false --prerelease\n}s });
 
 # 9. Pinned tool installs (review #2). plan: the dist 0.34.0 linux tarball checked against a pinned
@@ -121,30 +126,109 @@ my $img_secrets = q{    secrets:
 p('npm secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/publish-npm\.yml\n    with:\n      plan: .*\n)    secrets: inherit\n}{$1$npm_secrets} });
 p('image secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/publish-image\.yml\n    with:\n      plan: .*\n)    secrets: inherit\n}{$1$img_secrets} });
 
-# 13. Windows Authenticode (Azure Artifact Signing). `dist build` compiles and zips in one step, so
-#     the Windows runner first builds the same binaries with dist's exact cargo invocation (dist sets
-#     RUSTFLAGS=-Ctarget-feature=+crt-static for msvc; any other value makes dist recompile and drop the
-#     signatures, verified on a probe run), signs them in place, and `dist build` then reuses them and
-#     zips the signed files. The final step fails the build unless every exe in the zip is validly signed.
-#     OIDC login uses the `release-signing` environment (no reviewers, v* tags only), which is also
-#     the Entra federated-credential subject; it sits on the whole matrix because a job-level
-#     environment cannot vary per matrix entry. Account `happytech-signing`, profile `happytech-public`.
-p('build environment + oidc', 1, sub { $y =~ s{^(  build-local-artifacts:\n    name: [^\n]*\n)}{$1    environment: release-signing\n    permissions:\n      "contents": "read"\n      "id-token": "write"\n}m });
-my $win_sign = q{      - name: Prebuild Windows binaries for signing
+# 13. macOS Developer ID signing + notarisation (logic in scripts/release/sign-macos.sh, shared with
+#     local runs). `dist build` compiles and archives in one step, so each macOS runner first builds the
+#     same binaries with dist's exact cargo invocation (no RUSTFLAGS for apple targets; a different
+#     value makes dist recompile and drop the signatures), signs and notarises them in place, and
+#     `dist build` then reuses the signed files. The archive is verified afterwards with the same checks
+#     as promote.yml's macOS gate, and the temporary keychain is deleted in an `always()` step.
+#     The Apple secrets live in the `release` environment, so macOS builds run in it; the other
+#     targets run in `release-signing` (v* tags, no reviewers; Windows Authenticode OIDC subject).
+#     A job-level environment cannot differ per matrix entry except through a matrix expression.
+my $build_env = q{    environment: ${{ startsWith(matrix.runner, 'macos') && 'release' || 'release-signing' }}
+};
+p('build environment', 1, sub { $y =~ s{^(  build-local-artifacts:\n    name: [^\n]*\n)}{$1$build_env}m });
+my $mac_sign = q{      - name: Prebuild macOS binaries for signing
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.targets[0] }}
+        run: scripts/release/sign-macos.sh prebuild "$TARGET"
+      - name: Import the Developer ID certificate into a temporary keychain
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: scripts/release/sign-macos.sh keychain-create
+      - name: Sign and notarise macOS binaries
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        timeout-minutes: 90
+        env:
+          TARGET: ${{ matrix.targets[0] }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: scripts/release/sign-macos.sh sign "$TARGET"
+      - name: Build artifacts
+};
+p('macos sign steps', 1, sub { $y =~ s{      - name: Build artifacts\n}{$mac_sign} });
+my $mac_verify = q{      - name: Verify Developer ID signatures in the macOS archive
+        if: ${{ runner.os == 'macOS' }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.targets[0] }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: scripts/release/sign-macos.sh verify-archive "target/distrib/happy-platform-mcp-${TARGET}.tar.xz"
+      - id: cargo-dist
+        name: Post-build
+};
+p('macos verify step', 1, sub { $y =~ s{      - id: cargo-dist\n        name: Post-build\n}{$mac_verify} });
+my $mac_cleanup = q{      - name: Delete the temporary signing keychain
+        if: ${{ always() && runner.os == 'macOS' }}
+        shell: bash
+        run: scripts/release/sign-macos.sh keychain-delete
+};
+p('macos keychain cleanup', 1, sub { $y =~ s{(          name: artifacts-build-local-\$\{\{ join\(matrix\.targets, '_'\) \}\}\n          path: \|\n            \$\{\{ steps\.cargo-dist\.outputs\.paths \}\}\n            \$\{\{ env\.BUILD_MANIFEST_NAME \}\}\n)}{$1$mac_cleanup} });
+
+# 14. Windows Authenticode (Azure Artifact Signing), same shape as the macOS signing above. `dist build`
+#     compiles and zips in one step, so the Windows runner first builds the same binaries with dist's
+#     exact cargo invocation (dist sets RUSTFLAGS=-Ctarget-feature=+crt-static for msvc; any other value
+#     makes dist recompile and drop the signatures), signs them in place, and `dist build` then reuses
+#     them and zips the signed files. The verify step (in the build job, after `dist build` and before
+#     the upload) fails unless every exe in the zip is validly signed.
+#     The Azure OIDC login runs in the `release-signing` environment (see #13; no reviewers, v* tags
+#     only), which is also the Entra federated-credential subject. `id-token: write` is job-level and
+#     therefore also granted to the macOS legs, which never request a token. Account `happytech-signing`,
+#     profile `happytech-public`.
+#     Skip behaviour: until the Azure identity validation completes, the AZURE_* secrets do not exist.
+#     A detect step reads them through env (secrets cannot appear in `if:`) and every other Windows
+#     signing step is gated on its output, so a run without them builds unsigned Windows binaries with a
+#     warning instead of failing; with the secrets present, any signing or verification failure fails.
+p('build permissions (azure oidc)', 1, sub { $y =~ s{^(    environment: \$\{\{ startsWith\(matrix\.runner, 'macos'\) && 'release' \|\| 'release-signing' \}\}\n)}{$1    permissions:\n      "contents": "read"\n      "id-token": "write"\n}m });
+my $win_gate = q{if: ${{ runner.os == 'Windows' && steps.winsign.outputs.enabled == 'true' }}};
+my $win_sign = q{      - name: Detect Azure Artifact Signing configuration
+        id: winsign
         if: ${{ runner.os == 'Windows' }}
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          if [ -n "$AZURE_CLIENT_ID" ] && [ -n "$AZURE_TENANT_ID" ] && [ -n "$AZURE_SUBSCRIPTION_ID" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::AZURE_CLIENT_ID/AZURE_TENANT_ID/AZURE_SUBSCRIPTION_ID are not set: the Windows binaries are NOT Authenticode-signed"
+          fi
+      - name: Prebuild Windows binaries for signing
+        } . $win_gate . q{
         shell: bash
         env:
           RUSTFLAGS: "-Ctarget-feature=+crt-static"
         run: cargo auditable build --locked --profile dist --workspace --target x86_64-pc-windows-msvc
       - name: Azure login (OIDC)
-        if: ${{ runner.os == 'Windows' }}
+        } . $win_gate . q{
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Authenticode-sign Windows binaries
-        if: ${{ runner.os == 'Windows' }}
+        } . $win_gate . q{
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: https://eus.codesigning.azure.net/
@@ -170,9 +254,8 @@ my $win_sign = q{      - name: Prebuild Windows binaries for signing
       - name: Build artifacts
 };
 p('windows sign steps', 1, sub { $y =~ s{      - name: Build artifacts\n}{$win_sign} });
-my $win_verify = q{          echo "dist ran successfully"
-      - name: Verify Authenticode signatures in the Windows zip
-        if: ${{ runner.os == 'Windows' }}
+my $win_verify = q{      - name: Verify Authenticode signatures in the Windows zip
+        } . $win_gate . q{
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -184,8 +267,10 @@ my $win_verify = q{          echo "dist ran successfully"
             Write-Host "$($exe.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
             if ($sig.Status -ne 'Valid') { throw "$($exe.Name) Authenticode status is $($sig.Status)" }
           }
+      - id: cargo-dist
+        name: Post-build
 };
-p('windows verify step', 1, sub { $y =~ s{          echo "dist ran successfully"\n}{$win_verify} });
+p('windows verify step', 1, sub { $y =~ s{      - id: cargo-dist\n        name: Post-build\n}{$win_verify} });
 
 open my $out, '>', $f or die $!; print $out $y; close $out;
 PERL

@@ -2,7 +2,7 @@
 
 Every 7.x release is built once, and the same bytes go to every channel: the GitHub Release archives, the Homebrew formula, the npm platform packages and the Docker image. This page shows how to check that what you downloaded is what the project's release workflow built.
 
-Replace `v7.0.3` and the archive name with the release and platform you downloaded. All commands below need the [GitHub CLI](https://cli.github.com/) (`gh`) 2.49 or newer and [cosign](https://docs.sigstore.dev/cosign/installation/) 2 or newer.
+Replace `v7.3.0` and the archive name with the release and platform you downloaded. All commands below need the [GitHub CLI](https://cli.github.com/) (`gh`) 2.49 or newer and [cosign](https://docs.sigstore.dev/cosign/installation/) 2 or newer.
 
 ## What a release contains
 
@@ -33,7 +33,7 @@ A checksum alone only proves the download is intact. Use steps 2 and 3 to prove 
 gh attestation verify happy-platform-mcp-x86_64-unknown-linux-gnu.tar.xz \
   --repo Happy-Technologies-LLC/happy-platform-mcp \
   --signer-workflow Happy-Technologies-LLC/happy-platform-mcp/.github/workflows/release-supply-chain.yml \
-  --source-ref refs/tags/v7.0.3 --deny-self-hosted-runners
+  --source-ref refs/tags/v7.3.0 --deny-self-hosted-runners
 ```
 
 Pin the signer, as above. A bare `gh attestation verify --repo ...` accepts an attestation made by any workflow in the repository, which is not enough. `--source-ref` pins the tag the attestation was made for, and `--deny-self-hosted-runners` refuses a build that ran on a self-hosted runner.
@@ -45,7 +45,7 @@ Pin the signer, as above. A bare `gh attestation verify --repo ...` accepts an a
 ```bash
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity 'https://github.com/Happy-Technologies-LLC/happy-platform-mcp/.github/workflows/release-supply-chain.yml@refs/tags/v7.0.3'
+  --certificate-identity 'https://github.com/Happy-Technologies-LLC/happy-platform-mcp/.github/workflows/release-supply-chain.yml@refs/tags/v7.3.0'
 sha256sum -c --ignore-missing SHA256SUMS
 ```
 
@@ -57,7 +57,7 @@ The certificate identity names the exact workflow file and tag that signed `SHA2
 gh attestation verify happy-platform-mcp-x86_64-unknown-linux-gnu.tar.xz \
   --repo Happy-Technologies-LLC/happy-platform-mcp \
   --signer-workflow Happy-Technologies-LLC/happy-platform-mcp/.github/workflows/release-supply-chain.yml \
-  --source-ref refs/tags/v7.0.3 --deny-self-hosted-runners \
+  --source-ref refs/tags/v7.3.0 --deny-self-hosted-runners \
   --predicate-type https://cyclonedx.org/bom
 ```
 
@@ -69,11 +69,11 @@ Pull and run the image by digest; the digest is in the GitHub Release notes. A t
 docker pull nczitzer/happy-platform-mcp@sha256:<digest>
 cosign verify nczitzer/happy-platform-mcp@sha256:<digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity 'https://github.com/Happy-Technologies-LLC/happy-platform-mcp/.github/workflows/publish-image.yml@refs/tags/v7.0.3'
+  --certificate-identity 'https://github.com/Happy-Technologies-LLC/happy-platform-mcp/.github/workflows/publish-image.yml@refs/tags/v7.3.0'
 gh attestation verify oci://nczitzer/happy-platform-mcp@sha256:<digest> \
   --repo Happy-Technologies-LLC/happy-platform-mcp \
   --signer-workflow Happy-Technologies-LLC/happy-platform-mcp/.github/workflows/publish-image.yml \
-  --source-ref refs/tags/v7.0.3 --deny-self-hosted-runners
+  --source-ref refs/tags/v7.3.0 --deny-self-hosted-runners
 ```
 
 ## 6. npm
@@ -86,7 +86,19 @@ npm audit signatures
 
 ## What is not signed yet
 
-The preview (`next`) binaries are not code-signed: there is no Apple Developer ID signature or notarisation and no Windows Authenticode signature yet. Both are added before 7.0 is promoted to `latest`. Until then macOS and Windows may warn about the binary (see [MIGRATING_TO_7.md](MIGRATING_TO_7.md)); the checks above are how you establish where it came from.
+The macOS binaries of releases built after 7.2.4 are signed with the Developer ID Application certificate of Happy Technologies LLC (team `HAYGU8WYU3`), with the hardened runtime and a secure timestamp, and are notarised by Apple. The release workflow fails if any binary in a macOS archive is not. Extract the archive and check a binary:
+
+```sh
+codesign --verify --strict --verbose=2 happy-platform-mcp
+codesign -dvv happy-platform-mcp 2>&1 | grep -E '^(Authority|TeamIdentifier)='
+spctl -a -vvv -t install happy-platform-mcp
+```
+
+`spctl` should report `accepted` with `source=Notarized Developer ID`. (`-t install` is the type that assesses a bare command-line binary; `-t exec` only assesses app bundles.) A ticket cannot be stapled to a bare binary, so Gatekeeper looks the notarisation up online.
+
+For maintainers: the macOS build legs of the Release workflow run in the `release` GitHub environment, which holds the Apple signing secrets and requires reviewer approval. A release run therefore has one more approval round than before: the macOS builds, then the supply-chain job, then the npm and image publish jobs. The sign step waits for Apple's notary service for up to 60 minutes.
+
+Windows Authenticode signatures are not published yet, and the preview binaries up to 7.2.4 (macOS included) are not code-signed. Where a binary is unsigned, macOS and Windows may warn about it (see [MIGRATING_TO_7.md](MIGRATING_TO_7.md)); the checks above are how you establish where it came from.
 
 ## Related
 

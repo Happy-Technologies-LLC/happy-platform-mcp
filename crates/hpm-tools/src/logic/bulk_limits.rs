@@ -15,6 +15,12 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
 pub const MAX_BATCH_OPERATIONS: usize = 100;
+/// Records one SN-Bulk-Update / SN-Bulk-Delete call may touch.
+pub const MAX_BULK_RECORDS: usize = 1000;
+/// sys_ids per page while a bulk call collects the matching records.
+pub const BULK_PAGE_SIZE: usize = 500;
+/// Records a bulk dry run shows.
+pub const BULK_SAMPLE_SIZE: usize = 5;
 pub const MAX_WORKFLOW_ACTIVITIES: usize = 100;
 pub const MAX_WORKFLOW_TRANSITIONS: usize = 200;
 pub const MAX_UPDATE_SET_RECORD_IDS: usize = 200;
@@ -239,6 +245,69 @@ pub fn validate_batch_updates(updates: Option<&Value>) -> Result<()> {
         assert_record_data(update.get("data"), &format!("updates[{i}].data"))?;
     }
     Ok(())
+}
+
+/// What SN-Bulk-Update / SN-Bulk-Delete need before the first request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BulkInput {
+    pub dry_run: bool,
+    pub expected_count: Option<usize>,
+}
+
+fn bulk_flag(args: &Value, key: &str, default: bool) -> Result<bool> {
+    match args.get(key) {
+        None => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => fail(format!("{key} must be a boolean")),
+    }
+}
+
+/// Validate an entire SN-Bulk-Update (`with_data`) or SN-Bulk-Delete input:
+/// table, a non-blank encoded query, for updates a non-empty `data` object
+/// without `sys_id`, and `expected_count` (required unless `dry_run` is true).
+pub fn validate_bulk_input(args: &Value, with_data: bool) -> Result<BulkInput> {
+    assert_table_name(args.get("table"), "table")?;
+    match args.get("query") {
+        Some(Value::String(q)) if !q.trim().is_empty() => {}
+        _ => return fail("query must be a non-empty ServiceNow encoded query".to_owned()),
+    }
+    if with_data {
+        assert_record_data(args.get("data"), "data")?;
+        let data = plain_object(args.get("data"));
+        if data.is_none_or(Map::is_empty) {
+            return fail("data must contain at least one field to set".to_owned());
+        }
+        if data.is_some_and(|d| d.contains_key("sys_id")) {
+            return fail(
+                "data must not contain sys_id: a bulk update never rewrites record ids".to_owned(),
+            );
+        }
+    }
+    let dry_run = bulk_flag(args, "dry_run", true)?;
+    bulk_flag(args, "stop_on_error", false)?;
+    bulk_flag(args, "progress", true)?;
+    let expected_count = match args.get("expected_count") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => match n.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(n) if n <= MAX_BULK_RECORDS => Some(n),
+            _ => {
+                return fail(format!(
+                    "expected_count must be an integer from 0 to {MAX_BULK_RECORDS}"
+                ));
+            }
+        },
+        Some(_) => return fail("expected_count must be an integer".to_owned()),
+    };
+    if !dry_run && expected_count.is_none() {
+        return fail(
+            "expected_count is required when dry_run is false: run with dry_run true first, then pass the match count it reports"
+                .to_owned(),
+        );
+    }
+    Ok(BulkInput {
+        dry_run,
+        expected_count,
+    })
 }
 
 /// A transition endpoint or start_activity is an activity index, a declared

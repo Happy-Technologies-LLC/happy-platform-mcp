@@ -1,18 +1,163 @@
-//! Single-user bearer token and the per-peer authentication-failure limiter
+//! HTTP authentication: the pluggable [`HttpAuthenticator`] seam, its single-user
+//! static bearer implementation, and the per-peer authentication-failure limiter
 //! (6.2.0 `validateApiToken`, `bearerMatches`, `createAuthFailureLimiter`).
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use hpm_types::BoxFut;
 use hpm_types::context::{ClientIdentity, Principal, VerifiedHttpIdentity};
 
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::limits::ConfigError;
+
+/// What an [`HttpAuthenticator`] sees of a request. The front guard has already
+/// passed the Host and Origin checks; no body has been read. The failure limiter
+/// has not run: a request that authenticates is never refused by it.
+#[derive(Clone, Copy, Debug)]
+pub struct AuthRequest<'a> {
+    pub headers: &'a HeaderMap,
+    pub method: &'a Method,
+    pub path: &'a str,
+    /// Socket peer address (forwarding headers are never consulted).
+    pub peer: IpAddr,
+}
+
+/// A refusal. The front guard answers `status` with a JSON error body and this
+/// `WWW-Authenticate` value.
+#[derive(Clone, Debug)]
+pub struct AuthChallenge {
+    /// 401 or 403 (503 for fail-closed).
+    pub status: StatusCode,
+    pub www_authenticate: HeaderValue,
+    /// Whether the refusal counts toward the per-peer failure limiter. Set it only
+    /// for a credential that could be a guess (one presented and not recognised):
+    /// not for a missing or non-bearer credential, nor for an expired, revoked or
+    /// disabled-principal one (build such a challenge with `counts_as_failure: false`
+    /// and keep `error="invalid_token"`, RFC 6750 §3.1), nor for 403 and 503. A
+    /// counted refusal is answered 429 instead of the challenge once the peer's
+    /// budget is spent.
+    pub counts_as_failure: bool,
+}
+
+impl AuthChallenge {
+    /// 401 with a bare `Bearer` challenge, or `Bearer resource_metadata="<url>"`
+    /// when a protected-resource metadata URL is configured. Counts as a failure:
+    /// use it when a credential was presented and rejected.
+    pub fn unauthorized(resource_metadata: Option<&str>) -> Self {
+        Self::challenge(resource_metadata, true)
+    }
+
+    /// The same 401 challenge for a request that presented no bearer credential (no
+    /// `Authorization` header, another scheme such as `Basic`, or an empty `Bearer`).
+    /// Does **not** count as a failure: nothing was guessed, and a client discovering
+    /// the authorization server starts exactly this way, so behind a shared address
+    /// such probes must not lock each other out.
+    pub fn credentials_missing(resource_metadata: Option<&str>) -> Self {
+        Self::challenge(resource_metadata, false)
+    }
+
+    fn challenge(resource_metadata: Option<&str>, counts_as_failure: bool) -> Self {
+        let www_authenticate = resource_metadata
+            .and_then(|url| {
+                HeaderValue::from_str(&format!("Bearer resource_metadata=\"{url}\"")).ok()
+            })
+            .unwrap_or_else(|| HeaderValue::from_static("Bearer"));
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            www_authenticate,
+            counts_as_failure,
+        }
+    }
+}
+
+/// Authenticates every HTTP request before any body read or session allocation.
+/// The returned identity is inserted into the request extensions; Streamable
+/// sessions bind to its principal.
+///
+/// Guidance for implementors, because the per-peer failure limiter now sits behind
+/// the authenticator (it only decides whether a refusal is answered 401 or 429):
+///
+/// - The authenticator runs for every request, including those from a peer whose
+///   failure budget is spent. One that calls an identity provider per token must
+///   cache rejected tokens and bound its outbound calls, or a locked peer can drive
+///   unbounded IdP traffic.
+/// - Count (`AuthChallenge::unauthorized`) only credentials that could be guesses.
+///   Use a non-counting refusal (`AuthChallenge::credentials_missing`, or a 403/503)
+///   for a missing or non-bearer credential. For an expired, revoked or
+///   disabled-principal credential build an `AuthChallenge` with
+///   `counts_as_failure: false` that keeps `error="invalid_token"` (RFC 6750 §3.1).
+///   Otherwise, once a shared address is locked, a client whose token has expired is
+///   answered 429 instead of the 401 that makes it refresh its token.
+/// - An authenticator that answers a missing header with `unauthorized` keeps the
+///   pre-7.2.4 accounting for it: those requests count and are limited.
+pub trait HttpAuthenticator: Send + Sync {
+    fn authenticate<'a>(
+        &'a self,
+        req: AuthRequest<'a>,
+    ) -> BoxFut<'a, Result<VerifiedHttpIdentity, AuthChallenge>>;
+
+    /// RFC 9728 body for GET /.well-known/oauth-protected-resource; None in single-user.
+    fn protected_resource_metadata(&self) -> Option<serde_json::Value> {
+        None
+    }
+}
+
+/// The single-user authenticator: exactly one `Authorization: Bearer <token>`
+/// matching [`ApiToken`], yielding [`operator_identity`]. The default of
+/// [`super::HttpApp::new`].
+#[derive(Clone, Debug)]
+pub struct StaticBearerAuthenticator {
+    token: ApiToken,
+}
+
+impl StaticBearerAuthenticator {
+    pub fn new(token: ApiToken) -> Self {
+        Self { token }
+    }
+}
+
+impl HttpAuthenticator for StaticBearerAuthenticator {
+    fn authenticate<'a>(
+        &'a self,
+        req: AuthRequest<'a>,
+    ) -> BoxFut<'a, Result<VerifiedHttpIdentity, AuthChallenge>> {
+        let result = if self.token.matches(req.headers) {
+            Ok(operator_identity(&self.token))
+        } else if !bearer_credential_presented(req.headers) {
+            // No bearer credential was presented, so nothing was guessed: not a failure.
+            Err(AuthChallenge::credentials_missing(None))
+        } else {
+            Err(AuthChallenge::unauthorized(None))
+        };
+        Box::pin(std::future::ready(result))
+    }
+}
+
+/// Whether the request presents something that could be a bearer-token guess:
+/// exactly one UTF-8 `Authorization` value of the form `Bearer <non-empty>`.
+/// No header, another scheme (RFC 6750 §3.1: no credentials for this protection
+/// space) and an empty `Bearer` carry no guess; repeated or non-UTF-8 values are
+/// malformed attempts and do count.
+fn bearer_credential_presented(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return headers.contains_key(header::AUTHORIZATION);
+    };
+    let Ok(value) = value.to_str() else {
+        return true;
+    };
+    match value.split_once(' ') {
+        Some((scheme, token)) => scheme.eq_ignore_ascii_case("bearer") && !token.is_empty(),
+        None => false,
+    }
+}
 
 /// Owner decision O3 (2026-11-13): the token comes only from the process
 /// environment; `.env` files are not read (6.2.0 loaded them).

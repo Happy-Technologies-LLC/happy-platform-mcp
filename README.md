@@ -8,7 +8,7 @@
   <strong>Model Context Protocol Server for the ServiceNow&reg; Platform</strong></p>
 
 <p align="center">
-  A metadata-driven MCP server with 60 tools that work on any table, built-in schema for 94 core tables, multi-instance support, natural language search, and local script development.
+  A metadata-driven MCP server with 62 tools that work on any table, built-in schema for 94 core tables, multi-instance support, natural language search, and local script development.
 </p>
 
 <p align="center">
@@ -67,7 +67,7 @@ If you find this project useful, consider supporting its development. Contributi
 - **OAuth 2.0 & Basic Auth** — Per-instance Client Credentials, Resource Owner Password Credentials, and per-user Authorization Code with PKCE
 - **Intelligent Schema Discovery** — Automatically discovers table structures and relationships at runtime
 - **Any Table** — Generic tools work on any table, with built-in schema metadata for 94 core tables across ITSM, CMDB, Service Catalog, Platform Development, and Flow Designer
-- **60 MCP Tools** — Generic CRUD operations that work on any table, plus specialized convenience tools
+- **62 MCP Tools** — Generic CRUD operations that work on any table, plus specialized convenience tools
 - **Batch Operations** — 43+ parallel operations tested successfully
 - **Local Script Development** — Sync scripts with Git, watch mode for continuous development
 - **Natural Language Search** — Query using plain English instead of encoded queries
@@ -108,7 +108,7 @@ node src/cli.js instance list
 
 ### Install 7.0 (preview)
 
-7.0 is a Rust rewrite with the same 60 tools. It is released on the npm `next` channel first; `latest` and the Docker `:latest` tag stay on 6.x until 7.0 is promoted, so everything above keeps working unchanged. 7.0 needs a one-time step for credentials saved by 6.x and changes a few behaviours: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
+7.0 is a Rust rewrite with the same 60 tools as 6.2.0 (62 with the two bulk tools added in 7.3). It is released on the npm `next` channel first; `latest` and the Docker `:latest` tag stay on 6.x until 7.0 is promoted, so everything above keeps working unchanged. 7.0 needs a one-time step for credentials saved by 6.x and changes a few behaviours: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
 
 ```bash
 # npm (Node is only needed to run the small launcher; 7.0 itself is a native binary)
@@ -124,7 +124,7 @@ docker pull nczitzer/happy-platform-mcp:next
 docker pull nczitzer/happy-platform-mcp@sha256:<digest>
 ```
 
-Release archives (`happy-platform-mcp-<target>.tar.xz`, `.zip` on Windows) for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64, glibc only) and Windows (x86_64) are attached to the GitHub Release `v7.0.3`. Each release has checksums, a signed checksum file, build provenance and an SBOM; see [Verifying releases](docs/VERIFYING_RELEASES.md).
+Release archives (`happy-platform-mcp-<target>.tar.xz`, `.zip` on Windows) for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64, glibc only) and Windows (x86_64) are attached to the GitHub Release `v7.3.0`. Each release has checksums, a signed checksum file, build provenance and an SBOM; see [Verifying releases](docs/VERIFYING_RELEASES.md).
 
 To stay on 6.x, pin it: `npx -y happy-platform-mcp@6`. Linux needs glibc and the `libdbus-1` library (no Alpine or musl). On macOS the unsigned preview binary may make the keychain ask for permission once per upgrade.
 
@@ -257,9 +257,9 @@ The HTTP/SSE transport is built for **one trusted operator**, a single principal
 
 - **A token is required on every listener.** HTTP startup fails unless `HAPPY_MCP_API_TOKEN` is 32 random bytes encoded as 64 hex characters (`openssl rand -hex 32`) or 43 base64url characters. Loopback and embedded `createHttpApp` use are no exception. The server checks the encoding but can't measure randomness, so always generate the value. Keep it in a secret store or an untracked `.env`, never commit or log it, and rotate it by restarting with a new value. Stdio doesn't use it.
 - **Every route authenticates.** `/health`, `/instances`, `GET /mcp` and `POST /mcp` all require exactly one `Authorization: Bearer <token>` header. The token is compared in constant time. Requests are rejected before body parsing or session setup.
-- **Failed attempts are throttled.** After 10 failed attempts from one peer address within a minute, that peer receives `429` with `Retry-After` until the window ends. The throttle is checked before the token, so a blocked peer is refused even with the right token. The budget lives in process memory: it resets on restart, isn't shared between processes, and only tracks a bounded number of peers. Behind a reverse proxy, or Docker port publishing where host clients can share one gateway address, every client shares one budget, so any unauthenticated client that can reach the endpoint can lock the operator out with ten bad requests a minute. Restrict who can reach the proxy and rate-limit there.
+- **Failed attempts are throttled.** A request that presents a token that does not validate is a failed attempt. After 10 failed attempts from one peer address within a minute, further failed attempts from that peer receive `429` with `Retry-After` until the window ends. The throttle never refuses a request whose token validates, and a request with no bearer credential (no `Authorization` header, another scheme, or an empty `Bearer`) is not a failed attempt and still gets the normal `401` challenge, so one client's bad tokens cannot lock another client out. Host and Origin are checked first, so a foreign `Host` or `Origin` is `403` whether or not the peer is throttled. The budget lives in process memory: it resets on restart, isn't shared between processes, and only tracks a bounded number of peers. Because a valid token is never refused, the throttle does not cap how fast tokens can be tried; a token generated with `openssl rand -hex 32` does, which is why it must be generated rather than chosen. Behind a reverse proxy, or Docker port publishing where host clients can share one gateway address, every client shares one budget, so the throttle bounds their failed attempts together. To limit clients individually, rate-limit per client at the proxy.
 - **Host and Origin are checked (DNS-rebinding protection).** `Host` must name the listener (`127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` on loopback, otherwise the bound address and port) or exactly match a `HAPPY_MCP_ALLOWED_HOSTS` entry. Requests without `Origin`, as native MCP clients send them, are allowed. A present `Origin` must exactly match a `HAPPY_MCP_ALLOWED_ORIGINS` entry, and `null`, wildcard, malformed and duplicate values are rejected. `X-Forwarded-*` and `Forwarded` headers are never trusted.
-- **Resource limits.** 16 pending and 32 active SSE sessions (`429` beyond that); `HEAD /mcp` gets `405`. Sessions have a 30-second setup timeout, a 30-minute idle timeout and a 12-hour maximum lifetime. JSON bodies are capped at 8 MiB. Each session processes one POST at a time with up to 8 queued, and at most 8 POSTs are processed at once across sessions. Unanswered JSON-RPC requests are capped at 16 per session and 64 per process. A cancelled request keeps its slot until its handler actually finishes, and its late result is discarded, because tool handlers don't stop early when cancelled. Unknown or closed session IDs are refused.
+- **Resource limits.** 16 pending and 32 active SSE sessions (`429` beyond that); `HEAD /mcp` gets `405`. Sessions have a 30-second setup timeout, a 30-minute idle timeout and a 12-hour maximum lifetime. JSON bodies are capped at 8 MiB. Bodies in flight are bounded before they are read: 8 per principal (`429` beyond that), 256 MiB in total (`503` with `Retry-After`) and 30 seconds to receive a body (`408`); one principal can hold at most `max(maxJsonBytes, maxInflightBodyBytes / 8)` of it (`429`); a body with more than 100 000 structural tokens (`maxJsonNodes`) is refused `413` before it is parsed; embedders tune these with `maxInflightBodiesPerPrincipal`, `maxInflightBodyBytes`, `bodyReadTimeoutMs` and `maxJsonNodes`. Each session processes one POST at a time with up to 8 queued, and at most 8 POSTs are processed at once across sessions. Unanswered JSON-RPC requests are capped at 16 per session and 64 per process. A call that is still running also holds an estimate of its memory (about four times its body, plus 448 bytes per structural token) against the principal's share of `maxInflightBodyBytes` until its handler ends; closing the session or disconnecting does not stop a running call, so it stays charged. Past the share the next large POST gets `429`; a request charged 64 KiB or less (a ping, a listing, an `initialize`, a notification such as a cancel) is accepted whatever the share. Every request except the short ones (`ping`, `initialize`, `server/discover`, the `*/list` methods, `subscriptions/listen`) takes a slot for as long as its handler runs (`tools/call`, `resources/read`, `prompts/get`, an embedder's own): `maxOutstandingRequestsPerSession` (16) per principal and, in all, `max(maxOutstandingRequests, maxInflightBodyBytes / principal share x 16)` (128 at the defaults: 8 principals fill it, as many as fill the byte budget), then `429`/`503` with `Retry-After`. A cancelled request keeps its slot until its handler actually finishes (even a cancel that arrives before the handler started), and its late result is discarded, because tool handlers don't stop early when cancelled. Unknown or closed session IDs are refused.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -346,7 +346,7 @@ await Promise.all([
 | **ATF Testing** | 5 | Run ATF tests and suites via the CI/CD REST API, poll progress, read results and logs |
 | **Script Sync** | 3 | Sync scripts with local files, watch mode |
 | **Workflows** | 4 | Create workflows, activities, transitions |
-| **Batch** | 2 | Batch create/update across tables |
+| **Batch** | 4 | Batch create/update across tables; bulk update/delete of every record matching a query (dry run first, at most 1000 records) |
 | **Schema** | 3 | Table schemas, field info, relationships |
 | **Service Catalog** | 4 | Browse, inspect, and submit catalog forms |
 | **ServiceNow Docs** | 5 | Discover, sync, search, and retrieve official ServiceNowDocs markdown |
@@ -374,6 +374,9 @@ SN-Set-Update-Set
 
 SN-Batch-Update
 { "updates": [{ "table": "incident", "sys_id": "id1", "data": { "state": 2 } }] }
+
+SN-Bulk-Update
+{ "table": "incident", "query": "active=true^priority=5", "data": { "state": 7 } }
 
 SN-Catalog-Search-Items
 { "keyword": "VPN access" }
@@ -704,7 +707,7 @@ DEBUG=true npm run dev
 
 ## Telemetry (opt-in, off by default)
 
-The server sends nothing unless you turn it on. If you want to help us see which of the 60 tools people actually use, set:
+The server sends nothing unless you turn it on. If you want to help us see which of the 62 tools people actually use, set:
 
 ```bash
 HAPPY_MCP_TELEMETRY=on

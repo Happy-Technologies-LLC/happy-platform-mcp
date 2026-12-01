@@ -115,7 +115,7 @@ SN-Publish-Workflow({ version_sys_id: "...", start_activity_sys_id: "..." })
 
 ---
 
-## 📦 Batch Operations (2)
+## 📦 Batch Operations (4)
 
 ```javascript
 // Batch create with references
@@ -135,6 +135,13 @@ SN-Batch-Update({
   ],
   stop_on_error: false
 })
+
+// Update every record a query matches (dry run first, then expected_count)
+SN-Bulk-Update({ table: "incident", query: "active=true^priority=5", data: { state: 7 } })
+SN-Bulk-Update({ table: "incident", query: "active=true^priority=5", data: { state: 7 }, dry_run: false, expected_count: 42 })
+
+// Delete every record a query matches (same two steps)
+SN-Bulk-Delete({ table: "u_staging_import", query: "u_batch=2026-11" })
 ```
 
 ---
@@ -264,7 +271,7 @@ SN-Catalog-Submit({
 | **Core CRUD** | 6 | Generic table operations |
 | **Update Sets** | 6 | Automated set management |
 | **Workflows** | 4 | Complete workflow creation |
-| **Batch Ops** | 2 | Multi-record operations |
+| **Batch Ops** | 4 | Multi-record operations, incl. query-driven bulk update/delete |
 | **ITSM Convenience** | 10 | Incident/Change/Problem |
 | **Service Catalog** | 4 | **NEW!** Browse/inspect/submit catalog forms |
 | **Specialized** | 16 | Users, schema, validation, scripts |

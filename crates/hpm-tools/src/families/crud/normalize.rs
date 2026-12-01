@@ -358,6 +358,53 @@ pub fn batch_update(args: &Value, input: &NormalizeInput<'_>) -> Result<Operatio
     )
 }
 
+/// One operation for the whole call: the table, the query's predicate/ordering
+/// fields and `javascript:` operands (so the guard sees the query that selects
+/// the records), the fields a bulk update writes, and the fields a dry run reads
+/// back for its sample.
+fn bulk(
+    tool: &'static str,
+    action: Action,
+    args: &Value,
+    input: &NormalizeInput<'_>,
+) -> Result<OperationSet, ToolError> {
+    let table = table_arg(args, "table")?;
+    let info = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(analyze_query)
+        .unwrap_or_default();
+    let mut op = base(tool, action, input)
+        .on_table(table, input.classification)
+        .returned_fields(
+            ["sys_id", "number", "name", "short_description"]
+                .map(str::to_owned)
+                .to_vec(),
+        )
+        .predicate_fields(info.predicate_fields)
+        .ordering_fields({
+            let mut ordering = info.ordering_fields;
+            if !ordering.iter().any(|f| f == "sys_id") {
+                ordering.push("sys_id".to_owned());
+            }
+            ordering
+        })
+        .query_script_operands(info.script_operands);
+    if action == Action::Update {
+        let (fields, scripts) = written(args.get("data"));
+        op = op.written_fields(fields).written_script_fields(scripts);
+    }
+    one(op)
+}
+
+pub fn bulk_update(args: &Value, input: &NormalizeInput<'_>) -> Result<OperationSet, ToolError> {
+    bulk("SN-Bulk-Update", Action::Update, args, input)
+}
+
+pub fn bulk_delete(args: &Value, input: &NormalizeInput<'_>) -> Result<OperationSet, ToolError> {
+    bulk("SN-Bulk-Delete", Action::Delete, args, input)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -591,5 +638,31 @@ mod tests {
         assert!(set.0[1].written_script_fields.is_empty());
         assert!(set.0[2].written_script_fields.is_empty());
         assert_eq!(set.0[3].written_script_fields, ["y"]);
+    }
+
+    #[test]
+    fn bulk_tools_are_one_operation_carrying_the_query_and_written_fields() {
+        let set = run(
+            bulk_update,
+            json!({"table": "incident", "query": "active=true^priority=javascript:gs.log(1)", "data": {"state": "7"}}),
+        );
+        let op = &set.0[0];
+        assert_eq!((set.0.len(), op.action), (1, Action::Update));
+        assert_eq!(op.written_fields, ["state"]);
+        assert_eq!(op.query_script_operands, ["gs.log(1)"]);
+        assert!(op.predicate_fields.contains(&"active".to_owned()));
+        let set = run(
+            bulk_delete,
+            json!({"table": "sys_script_include", "query": "active=false"}),
+        );
+        assert_eq!(set.0[0].action, Action::Execute);
+        let snap = snapshot();
+        assert!(
+            bulk_delete(
+                &json!({"table": "bad table", "query": "a=b"}),
+                &NormalizeInput::new(None, &snap)
+            )
+            .is_err()
+        );
     }
 }

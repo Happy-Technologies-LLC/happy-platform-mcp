@@ -771,7 +771,7 @@
     },
     {
       "name": "SN-Execute-Background-Script",
-      "description": "Executes server-side JavaScript the way Scripts - Background does. Use for complex GlideRecord operations the CRUD tools cannot express. By default (wait: true) the script is POSTed once to the instance's /sys.scripts.do processor as the authenticated user, and the response is parsed into success/failure, output lines, errors, the scope it ran in, and links to its Script Execution History and rollback context. Requires the admin role. A rollback context is recorded by default (record_for_rollback), so the run's record changes can be rolled back from that context. The processor runs in the authenticated user's own session, so that user's current update set is expected to capture tracked configuration writes, and `scope` picks the application scope. The script request is never retried: a timeout, 5xx, or dropped connection is reported as an unknown outcome (check Script Execution History; do not re-run blindly). When the processor provably did not run the script (HTTP 401/403/404, a login page, or a connection error before sending), the call reports that the script was NOT run. The sys_trigger fallback is opt-in (allow_trigger_fallback or HAPPY_MCP_ALLOW_TRIGGER_FALLBACK=1); when used, the response says so. The sys_trigger path (that fallback, or wait: false) runs in the scheduler's own session, not the caller's: tracked configuration writes may be captured into the Default update set (verify sys_update_xml and move rows with SN-Move-Records-To-Update-Set), GlideUpdateSet calls in it cannot change the update set other tools or the UI use (use SN-Set-Update-Set), and no rollback context is recorded. As a fallback it polls syslog for a correlation marker and reports \"completed\", \"failed\", or \"timeout\" (not a success); wait: false returns only trigger scheduling metadata immediately (see issue #40).",
+      "description": "Executes server-side JavaScript the way Scripts - Background does. Use for complex GlideRecord operations the CRUD tools cannot express. For record create/update/delete use SN-Batch-Create, SN-Batch-Update, SN-Bulk-Update or SN-Bulk-Delete instead. By default (wait: true) the script is POSTed once to the instance's /sys.scripts.do processor as the authenticated user, and the response is parsed into success/failure, output lines, errors, the scope it ran in, and links to its Script Execution History and rollback context. Requires the admin role. A rollback context is recorded by default (record_for_rollback), so the run's record changes can be rolled back from that context. The processor runs in the authenticated user's own session, so that user's current update set is expected to capture tracked configuration writes, and `scope` picks the application scope. The script request is never retried: a timeout, 5xx, or dropped connection is reported as an unknown outcome (check Script Execution History; do not re-run blindly). When the processor provably did not run the script (HTTP 401/403/404, a login page, or a connection error before sending), the call reports that the script was NOT run. The sys_trigger fallback is opt-in (allow_trigger_fallback or HAPPY_MCP_ALLOW_TRIGGER_FALLBACK=1); when used, the response says so. The sys_trigger path (that fallback, or wait: false) runs in the scheduler's own session, not the caller's: tracked configuration writes may be captured into the Default update set (verify sys_update_xml and move rows with SN-Move-Records-To-Update-Set), GlideUpdateSet calls in it cannot change the update set other tools or the UI use (use SN-Set-Update-Set), and no rollback context is recorded. As a fallback it polls syslog for a correlation marker and reports \"completed\", \"failed\", or \"timeout\" (not a success); wait: false returns only trigger scheduling metadata immediately (see issue #40).",
       "inputSchema": {
         "properties": {
           "allow_trigger_fallback": {
@@ -1177,7 +1177,7 @@
     },
     {
       "name": "SN-Batch-Create",
-      "description": "Create multiple related records in one operation with variable references and transactional support. Reports progress during execution.",
+      "description": "Create multiple records in one call from a JSON array of at most 100 explicit operations (table + data), with variable references (${save_as_name}) between them. Prefer this over SN-Execute-Background-Script for creating records. Stops at the first failed operation by default (not all-or-nothing). Reports progress during execution.",
       "inputSchema": {
         "properties": {
           "instance": {
@@ -1237,7 +1237,7 @@
     },
     {
       "name": "SN-Batch-Update",
-      "description": "Update multiple records efficiently in a single operation. Reports progress during execution.",
+      "description": "Update multiple records in one call from a JSON array of at most 100 explicit updates (table + sys_id + data), each with its own data. Prefer this over SN-Execute-Background-Script for updating records. To apply one data object to every record matching a query, use SN-Bulk-Update instead (no sys_ids needed). Reports progress during execution.",
       "inputSchema": {
         "properties": {
           "instance": {
@@ -1286,6 +1286,119 @@
         },
         "required": [
           "updates"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "SN-Bulk-Update",
+      "description": "Update EVERY record matching an encoded query with the same field values, without a background script. Use this for \"change all records where ...\"; use SN-Batch-Update instead when each record needs different data, and prefer this tool over SN-Execute-Background-Script for query-driven updates. Two steps: call with dry_run true (the default) to get the match count and a sample, then call again with dry_run false and expected_count set to that count. The server recounts and refuses, writing nothing, if the count differs. At most 1000 records per call: narrow the query if more match. Records are updated one at a time with progress notifications; there is no rollback, and stop_on_error and cancellation leave earlier records changed.",
+      "inputSchema": {
+        "properties": {
+          "data": {
+            "description": "Fields to set on every matching record (non-empty; at most 65536 bytes as JSON; must not contain sys_id)",
+            "type": "object"
+          },
+          "dry_run": {
+            "default": true,
+            "description": "Dry run (default: true): count the matching records and show a sample without writing. Set false to apply, together with expected_count.",
+            "type": "boolean"
+          },
+          "expected_count": {
+            "description": "Required when dry_run is false: the match count the dry run reported (0-1000). The server recounts and refuses, writing nothing, if the count differs.",
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance": {
+            "description": "Configured ServiceNow instance name. Optional; uses the current instance when omitted.",
+            "type": "string"
+          },
+          "progress": {
+            "default": true,
+            "description": "Report progress notifications (default: true)",
+            "type": "boolean"
+          },
+          "query": {
+            "description": "ServiceNow encoded query selecting the records (required, not blank). Unknown field names in an encoded query are ignored by ServiceNow, so a typo can match the whole table: check the dry run's count.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "stop_on_error": {
+            "default": false,
+            "description": "Stop at the first failed record (default: false). Records already changed stay changed.",
+            "type": "boolean"
+          },
+          "table": {
+            "description": "Table name",
+            "pattern": "^[A-Za-z0-9_]{1,80}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "query",
+          "data"
+        ],
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "SN-Bulk-Delete",
+      "description": "Delete EVERY record matching an encoded query, without a background script. Use this for \"delete all records where ...\"; prefer it over SN-Execute-Background-Script. Deletion is permanent. Two steps: call with dry_run true (the default) to get the match count and a sample, then call again with dry_run false and expected_count set to that count. The server recounts and refuses, writing nothing, if the count differs. At most 1000 records per call: narrow the query if more match. Records are deleted one at a time with progress notifications; there is no rollback, and stop_on_error and cancellation leave earlier records deleted.",
+      "inputSchema": {
+        "properties": {
+          "dry_run": {
+            "default": true,
+            "description": "Dry run (default: true): count the matching records and show a sample without writing. Set false to apply, together with expected_count.",
+            "type": "boolean"
+          },
+          "expected_count": {
+            "description": "Required when dry_run is false: the match count the dry run reported (0-1000). The server recounts and refuses, writing nothing, if the count differs.",
+            "maximum": 1000,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instance": {
+            "description": "Configured ServiceNow instance name. Optional; uses the current instance when omitted.",
+            "type": "string"
+          },
+          "progress": {
+            "default": true,
+            "description": "Report progress notifications (default: true)",
+            "type": "boolean"
+          },
+          "query": {
+            "description": "ServiceNow encoded query selecting the records (required, not blank). Unknown field names in an encoded query are ignored by ServiceNow, so a typo can match the whole table: check the dry run's count.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "stop_on_error": {
+            "default": false,
+            "description": "Stop at the first failed record (default: false). Records already changed stay changed.",
+            "type": "boolean"
+          },
+          "table": {
+            "description": "Table name",
+            "pattern": "^[A-Za-z0-9_]{1,80}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "query"
         ],
         "type": "object"
       },

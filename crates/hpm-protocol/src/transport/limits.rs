@@ -6,6 +6,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use axum::http::{HeaderMap, header};
+use hpm_types::context::{Principal, TransportKind};
+use hpm_types::limits::LimitExceeded;
 use serde_json::Value;
 
 use super::auth::ApiToken;
@@ -26,7 +28,20 @@ pub struct HttpLimits {
     pub max_json_bytes: usize,
     pub max_queued_posts_per_session: usize,
     pub max_concurrent_posts: usize,
+    /// Requests one legacy session may have outstanding; also the running small
+    /// requests (charge of 64 KiB or less) one principal may have, across all its
+    /// sessions, until their handlers end. Every request takes such a slot except
+    /// those of the short methods (`ping`, `initialize`, the lists...), whatever it
+    /// is: `tools/call`, `resources/read`, `prompts/get` and an embedder's own.
     pub max_outstanding_requests_per_session: usize,
+    /// Requests outstanding in the process. It is also the lower bound of the
+    /// process-wide count of running small requests, which is
+    /// `max(max_outstanding_requests,
+    /// (max_inflight_body_bytes / principal share) x max_outstanding_requests_per_session)`
+    /// (the principal share is `max(max_json_bytes, max_inflight_body_bytes / 8)`):
+    /// as many principals as it takes to fill the byte budget fill the slots, 8
+    /// principals x 16 = 128 at the defaults. A new field would break callers that
+    /// build `HttpLimits` with a struct literal, so the cap is derived.
     pub max_outstanding_requests: usize,
     pub auth_failure_limit: u32,
     pub auth_failure_window: Duration,
@@ -46,6 +61,26 @@ pub struct HttpLimits {
     pub max_unauthenticated_per_peer: usize,
     /// A connection with no authenticated request within this is closed (F1).
     pub preauth_timeout: Duration,
+    /// Bytes of POST bodies being received or handed on, all principals together.
+    /// A body reserves its declared `Content-Length` (`max_json_bytes` when none
+    /// is declared) before its first byte is read; a POST that does not fit is
+    /// refused `503` with `Retry-After`. Peak resident memory for bodies is up to
+    /// about twice this while bodies are being joined into one buffer. Must be at
+    /// least `max_json_bytes` and at most `u32::MAX` (4 GiB - 1)
+    /// ([`HttpLimits::with_overrides`] checks it).
+    pub max_inflight_body_bytes: usize,
+    /// POST bodies one principal may have in flight; the next is refused `429`
+    /// with `Retry-After`, before its body is read.
+    pub max_inflight_bodies_per_principal: usize,
+    /// The whole body must arrive within this, counted from the start of the
+    /// read. Shorter than `request_timeout`; the lower of the two applies. A body
+    /// that stalls or trickles in is answered `408` and its memory released.
+    pub body_read_timeout: Duration,
+    /// Most structural JSON tokens (`[`, `{`, `,`, `:` outside strings) a POST body
+    /// may hold; a body over it is refused `413` after it is read, before it is
+    /// parsed. The parsed tree of a body can be 36-90 times its size, and this
+    /// bounds it independently of `max_json_bytes`.
+    pub max_json_nodes: usize,
 }
 
 impl Default for HttpLimits {
@@ -69,6 +104,10 @@ impl Default for HttpLimits {
             max_connections: 128,
             max_unauthenticated_per_peer: 16,
             preauth_timeout: Duration::from_millis(10_000),
+            max_inflight_body_bytes: 256 * 1024 * 1024,
+            max_inflight_bodies_per_principal: 8,
+            body_read_timeout: Duration::from_millis(30_000),
+            max_json_nodes: 100_000,
         }
     }
 }
@@ -98,6 +137,10 @@ impl HttpLimits {
                 "maxConnections",
                 "maxUnauthenticatedConnectionsPerPeer",
                 "preAuthTimeoutMs",
+                "maxInflightBodyBytes",
+                "maxInflightBodiesPerPrincipal",
+                "bodyReadTimeoutMs",
+                "maxJsonNodes",
             ];
             if !known.contains(&key.as_str()) {
                 return Err(ConfigError(format!("Unknown HTTP limit \"{key}\"")));
@@ -130,11 +173,126 @@ impl HttpLimits {
                 "requestTimeoutMs" => l.request_timeout = ms,
                 "maxUnauthenticatedConnectionsPerPeer" => l.max_unauthenticated_per_peer = count,
                 "preAuthTimeoutMs" => l.preauth_timeout = ms,
+                "maxInflightBodyBytes" => l.max_inflight_body_bytes = count,
+                "maxInflightBodiesPerPrincipal" => l.max_inflight_bodies_per_principal = count,
+                "bodyReadTimeoutMs" => l.body_read_timeout = ms,
+                "maxJsonNodes" => l.max_json_nodes = count,
                 _ => l.max_connections = count,
             }
         }
+        // Checked after every key is applied, so the order of the keys is free.
+        l.validate()?;
         Ok(l)
     }
+
+    /// Checks the body limits against each other and against what the listener
+    /// can account for. [`HttpLimits::with_overrides`] runs it, and so does
+    /// `HttpApp::with_authenticator`, so limits filled in field by field are held to
+    /// the same rules.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let positive = |name: &str, ok: bool| {
+            if ok {
+                Ok(())
+            } else {
+                Err(ConfigError(format!(
+                    "HTTP limit \"{name}\" must be a positive integer"
+                )))
+            }
+        };
+        positive("maxJsonBytes", self.max_json_bytes > 0)?;
+        positive("maxInflightBodyBytes", self.max_inflight_body_bytes > 0)?;
+        positive(
+            "maxInflightBodiesPerPrincipal",
+            self.max_inflight_bodies_per_principal > 0,
+        )?;
+        positive("bodyReadTimeoutMs", !self.body_read_timeout.is_zero())?;
+        positive("maxJsonNodes", self.max_json_nodes > 0)?;
+        // The body budget is counted in `u32` units, so neither a body nor the budget
+        // can be above that.
+        if u32::try_from(self.max_json_bytes).is_err() {
+            return Err(ConfigError(format!(
+                "HTTP limit \"maxJsonBytes\" ({}) must be at most {}",
+                self.max_json_bytes,
+                u32::MAX
+            )));
+        }
+        if u32::try_from(self.max_inflight_body_bytes).is_err() {
+            return Err(ConfigError(format!(
+                "HTTP limit \"maxInflightBodyBytes\" ({}) must be at most {}",
+                self.max_inflight_body_bytes,
+                u32::MAX
+            )));
+        }
+        if self.max_inflight_body_bytes < self.max_json_bytes {
+            return Err(ConfigError(format!(
+                "HTTP limit \"maxInflightBodyBytes\" ({}) must be at least \"maxJsonBytes\" ({})",
+                self.max_inflight_body_bytes, self.max_json_bytes
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Which kind of long-lived HTTP resource is about to be created.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StreamKind {
+    /// A legacy HTTP+SSE session (`GET /mcp` with `Accept: text/event-stream`).
+    LegacySseSession,
+    /// A Streamable HTTP session (the `initialize` that creates it).
+    StreamableSession,
+    /// A stream that outlives a single call: a session's standalone `GET` stream
+    /// (or its resume) and a `2026-07-28` `subscriptions/listen` response.
+    ListenStream,
+}
+
+/// One session or stream about to be created. Build with [`StreamOpen::new`].
+#[non_exhaustive]
+pub struct StreamOpen<'a> {
+    pub principal: &'a Principal,
+    pub kind: StreamKind,
+    pub transport: TransportKind,
+}
+
+impl<'a> StreamOpen<'a> {
+    pub fn new(principal: &'a Principal, kind: StreamKind, transport: TransportKind) -> Self {
+        Self {
+            principal,
+            kind,
+            transport,
+        }
+    }
+}
+
+/// RAII: dropping it releases the session or stream slot. The listener keeps it
+/// with the session or stream and drops it exactly when that ends.
+pub struct StreamPermit(#[allow(dead_code)] Box<dyn std::any::Any + Send + Sync>);
+
+impl StreamPermit {
+    /// Wraps a guard whose `Drop` releases the admission's slot.
+    pub fn new<T: Send + Sync + 'static>(guard: T) -> Self {
+        Self(Box::new(guard))
+    }
+
+    /// A permit that holds nothing.
+    pub fn unlimited() -> Self {
+        Self(Box::new(()))
+    }
+}
+
+impl std::fmt::Debug for StreamPermit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StreamPermit")
+    }
+}
+
+/// Per-principal budget for sessions and long-lived streams (public seam PS-7).
+/// Set with `HttpApp::with_session_admission`. A refusal answers
+/// `429 Too Many Requests` with `Retry-After` and creates nothing.
+pub trait SessionAdmission: Send + Sync {
+    /// Called after authentication, when a session or a long-lived stream is about
+    /// to be created. Synchronous and non-blocking: refuse, never wait.
+    fn open(&self, req: StreamOpen<'_>) -> Result<StreamPermit, LimitExceeded>;
 }
 
 const MAX_AUTHORITY_LENGTH: usize = 262;
@@ -408,6 +566,92 @@ mod tests {
         assert_eq!(l.max_concurrent_posts, 8);
         assert_eq!(l.auth_failure_limit, 10);
         assert_eq!(l.auth_failure_window, Duration::from_millis(60_000));
+        assert_eq!(l.max_inflight_body_bytes, 256 * 1024 * 1024);
+        assert_eq!(l.max_inflight_bodies_per_principal, 8);
+        assert_eq!(l.body_read_timeout, Duration::from_millis(30_000));
+        assert_eq!(l.max_json_nodes, 100_000);
+        // The defaults must satisfy their own validation.
+        assert!(HttpLimits::with_overrides(&serde_json::Map::new()).is_ok());
+    }
+
+    #[test]
+    fn body_limits_overrides() {
+        let l = HttpLimits::with_overrides(
+            json!({
+                "maxInflightBodyBytes": 64 * 1024 * 1024,
+                "maxInflightBodiesPerPrincipal": 4,
+                "bodyReadTimeoutMs": 5000,
+                "maxJsonNodes": 500,
+            })
+            .as_object()
+            .expect("obj"),
+        )
+        .expect("ok");
+        assert_eq!(l.max_inflight_body_bytes, 64 * 1024 * 1024);
+        assert_eq!(l.max_inflight_bodies_per_principal, 4);
+        assert_eq!(l.body_read_timeout, Duration::from_millis(5000));
+        assert_eq!(l.max_json_nodes, 500);
+        for o in [
+            json!({"maxJsonNodes": 0}),
+            json!({"maxJsonNodes": -5}),
+            json!({"maxInflightBodyBytes": 0}),
+            json!({"maxInflightBodiesPerPrincipal": 0}),
+            json!({"bodyReadTimeoutMs": -1}),
+            json!({"bodyReadTimeoutMs": "30"}),
+            // A budget below one maximum body could never admit it.
+            json!({"maxInflightBodyBytes": 1024}),
+            // Raising the body cap past the default budget needs the budget too.
+            json!({"maxJsonBytes": 512 * 1024 * 1024}),
+        ] {
+            let e = HttpLimits::with_overrides(o.as_object().expect("obj")).expect_err("bad");
+            assert!(e.0.contains("HTTP limit"), "{o}: {}", e.0);
+        }
+        let l = HttpLimits::with_overrides(
+            json!({"maxJsonBytes": 512 * 1024 * 1024, "maxInflightBodyBytes": 1024 * 1024 * 1024})
+                .as_object()
+                .expect("obj"),
+        )
+        .expect("both raised");
+        assert_eq!(l.max_json_bytes, 512 * 1024 * 1024);
+        // The budget is counted in u32 units: a body cap above u32::MAX is refused
+        // even when the budget is raised to match.
+        let e = HttpLimits::with_overrides(
+            json!({"maxJsonBytes": 5_000_000_000_u64, "maxInflightBodyBytes": 9_000_000_000_u64})
+                .as_object()
+                .expect("obj"),
+        )
+        .expect_err("above u32::MAX");
+        assert!(e.0.contains("maxJsonBytes"), "{}", e.0);
+    }
+
+    #[test]
+    fn validate_holds_directly_built_limits_to_the_same_rules() {
+        assert!(HttpLimits::default().validate().is_ok());
+        let bad = [
+            HttpLimits {
+                max_inflight_bodies_per_principal: 0,
+                ..HttpLimits::default()
+            },
+            HttpLimits {
+                max_inflight_body_bytes: 1024,
+                ..HttpLimits::default()
+            },
+            HttpLimits {
+                body_read_timeout: Duration::ZERO,
+                ..HttpLimits::default()
+            },
+            HttpLimits {
+                max_json_nodes: 0,
+                ..HttpLimits::default()
+            },
+            HttpLimits {
+                max_inflight_body_bytes: u32::MAX as usize + 1,
+                ..HttpLimits::default()
+            },
+        ];
+        for l in bad {
+            assert!(l.validate().is_err());
+        }
     }
 
     // 'parses approved reverse-proxy authorities and browser origins'

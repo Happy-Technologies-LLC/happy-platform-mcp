@@ -1,8 +1,8 @@
 # Migrating to happy-platform-mcp 7.0
 
-7.0 is a Rust rewrite of the server. It keeps all 60 tools, their names, their arguments (one optional argument is added, section 6) and their normal output, and it keeps your instance registry and saved credentials. This page says how to get 7.0, what you must do once, and what looks different.
+7.0 is a Rust rewrite of the server. It keeps all 60 tools of 6.2.0 (7.3 adds two more, section 4), their names, their arguments (one optional argument is added, section 6) and their normal output, and it keeps your instance registry and saved credentials. This page says how to get 7.0, what you must do once, and what looks different.
 
-7.0.3 is released on the npm `next` channel first. The `latest` tag, and the Docker `:latest` tag, stay on 6.x until 7.0 is promoted in a later, separate step. Nothing changes for you until you choose 7.0.
+7.3.0 is released on the npm `next` channel first. The `latest` tag, and the Docker `:latest` tag, stay on 6.x until 7.0 is promoted in a later, separate step. Nothing changes for you until you choose 7.0.
 
 It is written for people who run happy-platform-mcp on their own machine or server and keep its credentials in the OS keychain. For install commands see the README ("Install 7.0 (preview)"); to check a download see [VERIFYING_RELEASES.md](VERIFYING_RELEASES.md).
 
@@ -15,9 +15,9 @@ It is written for people who run happy-platform-mcp on their own machine or serv
 | `npx -y happy-platform-mcp` (no tag) | 6.2.0 until 7.0 is promoted, then 7.x | `npx -y happy-platform-mcp@next` | pin `@6` |
 | `npx -y happy-platform-mcp@6` | the JavaScript 6.x server; a 7.x release never matches `@6` | n/a | nothing to do |
 | `npm install -g happy-platform-mcp` | 6.2.0 until promotion | `npm install -g happy-platform-mcp@next` | `npm install -g happy-platform-mcp@6` |
-| `docker run nczitzer/happy-platform-mcp:latest` | 6.x until promotion | `:next`, `:7.0.3`, or pin the digest | keep `:latest`, or pin a 6.x tag |
+| `docker run nczitzer/happy-platform-mcp:latest` | 6.x until promotion | `:next`, `:7.3.0`, or pin the digest | keep `:latest`, or pin a 6.x tag |
 | Homebrew | new in 7.0 | `brew install happy-technologies-llc/tap/happy-platform-mcp` | n/a |
-| Release archive | new in 7.0 | download from the GitHub Release `v7.0.3` | n/a |
+| Release archive | new in 7.0 | download from the GitHub Release `v7.3.0` | n/a |
 
 ### B. npm
 
@@ -28,7 +28,7 @@ The npm package is a small Node launcher that starts the Rust binary for your pl
 ### C. Docker
 
 - `docker run` keeps using an image it already cached; it does not pull a newer one on its own. Run `docker pull nczitzer/happy-platform-mcp:<tag>` when you want a newer image.
-- Before promotion the 7.0 image has only the tags `7.0.3` and `next`, plus a digest. It does not get `latest`, `7` or `7.0` until promotion, so an existing launcher that runs `:latest` keeps running 6.x.
+- Before promotion the 7.0 image has only the tags `7.3.0` and `next`, plus a digest. It does not get `latest`, `7` or `7.0` until promotion, so an existing launcher that runs `:latest` keeps running 6.x.
 - To test 7.0 use `:next`, or pin the digest: `nczitzer/happy-platform-mcp@sha256:<digest>`. The digest is in the GitHub Release notes. Pinning the digest is the safer choice, because `next` moves with each 7.x preview.
 - The image is built on a glibc base (`gcr.io/distroless/cc-debian12:nonroot`) and has no shell. A container has no OS keychain session, so pass credentials as environment variables (`SERVICENOW_INSTANCE_URL`, `SERVICENOW_USERNAME`, `SERVICENOW_PASSWORD`), as with the 6.x image. Section 12 lists the keys a `.env` file still loads.
 - The HTTP server still requires `HAPPY_MCP_API_TOKEN`, as since 6.0.
@@ -54,7 +54,7 @@ Credentials are kept in Windows Credential Manager. The preview binary is not si
 ### G. Homebrew and release archives
 
 - `brew install happy-technologies-llc/tap/happy-platform-mcp`
-- Archives: `happy-platform-mcp-<target>.tar.xz` (`.zip` on Windows) with a `.sha256` file each, for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. Each archive holds all three binaries. They are attached to the GitHub Release `v7.0.3`, which is marked as a prerelease until promotion.
+- Archives: `happy-platform-mcp-<target>.tar.xz` (`.zip` on Windows) with a `.sha256` file each, for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. Each archive holds all three binaries. They are attached to the GitHub Release `v7.3.0`, which is marked as a prerelease until promotion.
 - Each release also carries `SHA256SUMS`, its Sigstore bundle `SHA256SUMS.sigstore.json` and a CycloneDX SBOM (`happy-platform-mcp.cdx.json`); the archives have build provenance. See [VERIFYING_RELEASES.md](VERIFYING_RELEASES.md).
 
 ### H. Same files, same credentials
@@ -120,7 +120,9 @@ Answer No and nothing changes. This is on purpose: it stops anyone who edits the
 
 ### 4. Tool annotations
 
-`tools/list` now carries MCP annotations (such as `readOnlyHint`) on all 60 tools. 29 tools are marked read-only. Names are the same as 6.2.0. One input schema gains an optional argument: `allow_trigger_fallback` on SN-Execute-Background-Script (section 6). Two descriptions change: SN-Batch-Create (section 5) and SN-Execute-Background-Script (section 6).
+`tools/list` now carries MCP annotations (such as `readOnlyHint`) on all 62 tools. 29 tools are marked read-only. The 60 names from 6.2.0 are unchanged. One input schema gains an optional argument: `allow_trigger_fallback` on SN-Execute-Background-Script (section 6). Three descriptions change for 7.0/7.3: SN-Batch-Create (section 5), SN-Batch-Update and SN-Execute-Background-Script (section 6).
+
+**7.3 adds two tools.** `SN-Bulk-Update` and `SN-Bulk-Delete` change or delete every record that an encoded query matches, so a model no longer has to write a background script for "update/delete all records where ...". They are two-step: a dry run (the default) returns the match count and a sample; a real run (`dry_run: false`) must pass `expected_count`, and the server refuses, writing nothing, if the recount differs. At most 1000 records per call. To steer models away from background scripts for data changes, the descriptions of SN-Batch-Create, SN-Batch-Update and SN-Execute-Background-Script now say what the batch and bulk tools take and when to use them. Nothing else about those three tools changes. See [API_REFERENCE.md](API_REFERENCE.md).
 
 The hints are advice for the client, for example to skip a confirmation for a read. The server never uses them to decide what is allowed. Older clients ignore them.
 
@@ -187,13 +189,14 @@ In 6.2.0, a transition whose `from` or `to` was a number (an activity position) 
 
 - **Number-like text is accepted where a number is expected** (for example `"2"` or `"1e3"`), and the boolean-like values that 6.2.0 accepted where an object is expected are still accepted. Text with spaces, line breaks or a `+` sign, such as `" 2"`, `"2\n"` or `"+2"`, is refused.
 - **Connection errors name the cause.** The tool text keeps the transport code and the underlying reason (for example a connect timeout) instead of only "error sending request".
-- **`servicenow://instance`** reports the number of tools this server actually lists: 60, or fewer in docs-only mode. The published 6.2.0 package always reported 6.
+- **`servicenow://instance`** reports the number of tools this server actually lists: 62, or fewer in docs-only mode. The published 6.2.0 package always reported 6.
 - **`--version`:** `happy-platform-mcp --version` (or `-V`), `servicenow-mcp-server --version` and `happy-platform-mcp-http --version` print the version and exit 0. 6.2.0 answered "Unknown command" with exit code 2.
 - **No usable keychain:** when the system keychain cannot be opened (for example a headless session or an isolated `HOME`), SN-Register-Instance and credential lookups report `KEYCHAIN_UNAVAILABLE` rather than "credential not found". Nothing is written; set the credentials through the environment or run where the keychain is available.
 - **Scope mismatch now fails.** `SN-Execute-Background-Script` with a `scope` argument checks the scope that the script really ran in. If it ran in another scope, the result is `ok: false`, `status: "scope_mismatch"` and `scopeMismatch: {"requested": ..., "ran": ...}`. 6.2.0 reported success.
 - **Stricter table and sys_id checks.** `SN-Query-Table`, `SN-Natural-Language-Search`, `SN-Get-Record`, `SN-Create-Record` and `SN-Update-Record` refuse a `table_name` that is not 1-80 letters, digits or underscores, with an invalid-parameters error, before anything is sent. `SN-Get-Record` and `SN-Update-Record` also refuse a `sys_id` that is not 32 lowercase hexadecimal characters. 6.2.0 sent such values to ServiceNow and relayed its error.
 - **Failed ATF tests say why.** When a test result is `failure` or `error`, `SN-Get-ATF-Results` and `SN-Run-ATF-Test` add `failing_steps` (up to 5 rows from `sys_atf_test_result_step`) and `failure_message` (the first message found). This costs one extra read, on failed tests only. If that read fails, the result carries `failing_steps_error` and the call still succeeds. `start_time` in a step row is in the instance's display time zone, without a zone marker.
-- **The instance URL in `servicenow://instance` has no login part.** If the configured URL has a `user:password@` part, it is not shown. A URL whose `@` appears only in the path or query (and has no `:` before it) is shown unchanged. When the text is ambiguous (for example an unencoded `/` or `?` in a password), everything up to the last `@` is dropped. If no host is left, nothing is shown.
+- **`servicenow://instance` no longer shows the instance URL or the user name (7.2.3).** `instance_info` is always `{}`. 6.2.0 and 7.0.0 to 7.2.2 returned `instance_info.url` and `instance_info.username` to any client that read the resource (GHSA-cmrc-rrgj-4v7m). Read the instance address from your own configuration, or with `happy-platform-mcp instance list`. Between 7.0.0 and 7.2.2 the URL was shown without any `user:password@` part.
+- **The failed-authentication throttle only limits failed attempts (7.2.4).** 6.2.0 and 7.0.2 to 7.2.3 refused every request from a peer address with `429` once it had made 10 failed attempts in a minute, valid token or not, so clients sharing an address (a reverse proxy, NAT, Docker port publishing) could lock each other out. Now a request whose token validates is never refused, a request with no bearer credential (no `Authorization` header, another scheme, or an empty `Bearer`) gets the normal `401` challenge and is not counted, and only requests with a token that fails validation get `429` once the budget is spent. A foreign `Host` or `Origin` is `403` before the throttle is consulted. The throttle no longer slows token guessing; generate the token with `openssl rand -hex 32` and rate-limit per client at the proxy if you need that. Embedders with their own `HttpAuthenticator`: `AuthChallenge::credentials_missing` is the new 401 that does not count, and an authenticator that returns `unauthorized` for a missing header keeps the old counting for it. Count only credentials that could be guesses (an expired, revoked or disabled-principal credential should not count: build an `AuthChallenge` with `counts_as_failure: false` that keeps `error="invalid_token"`, or a client behind a locked shared address gets `429` instead of the `401` that makes it refresh its token), and, because the authenticator now runs for locked peers too, cache rejected tokens and limit outbound identity-provider calls.
 - **Fix scripts are written under the start-up directory.** 7.0 writes `scripts/<file>.js` under the directory the server was started in, not wherever the current directory happens to be at that moment. If that directory cannot be resolved (for example it was deleted), the server still starts, and the tool answers with the script text inline and writes no file.
 
 ## Things that were removed or work differently

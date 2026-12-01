@@ -15,6 +15,7 @@ use hpm_types::continuation::{
 };
 use hpm_types::dispatch::DispatchOutcome;
 use hpm_types::operation::Subject;
+use hpm_types::policy::ListChangeSource;
 use hpm_types::registry::RegistryStore;
 use hpm_types::tool::{ToolDescriptor, ToolError};
 use rmcp::model::{
@@ -22,10 +23,10 @@ use rmcp::model::{
     DiscoverResult, Implementation, InitializeResult, JsonObject, ListPromptsRequestMethod,
     ListPromptsResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
     ProgressNotificationParam, ProgressToken, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig, Tool,
-    ToolAnnotations,
+    ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig,
+    SubscriptionFilter, Tool, ToolAnnotations,
 };
-use rmcp::service::{Peer, RequestContext};
+use rmcp::service::{NotificationContext, Peer, RequestContext, SubscriptionContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -33,6 +34,8 @@ use tokio_util::sync::CancellationToken;
 use crate::continuation::{
     self, CONTINUATION_TTL, MemoryContinuationStore, args_digest, redeem_error,
 };
+use crate::transport::body_budget::{BodyPermit, RequestCharge};
+use crate::transport::sse::request_id_key;
 
 pub const SERVER_NAME: &str = "happy-platform-mcp";
 /// Per-call deadline until the configuration lane supplies one.
@@ -45,6 +48,7 @@ struct Inner {
     dispatcher: Arc<Dispatcher>,
     continuations: Arc<dyn ContinuationStore>,
     registry: Option<Arc<dyn RegistryStore>>,
+    list_changes: Option<Arc<dyn ListChangeSource>>,
 }
 
 /// Cheap to clone: Streamable HTTP builds one per session from a factory.
@@ -56,7 +60,14 @@ pub struct McpHandler {
     session_identity: Option<VerifiedHttpIdentity>,
     /// Teardown token of that SSE session (see `until_cancelled`).
     session_closed: Option<CancellationToken>,
+    /// Where a legacy SSE session keeps the byte charges of its outstanding
+    /// requests, for a tool call to take (see [`McpHandler::take_charge`]).
+    charges: Option<ChargeLookup>,
 }
+
+/// Takes the byte charge of the request with this JSON-RPC id key from a legacy
+/// SSE session.
+pub(crate) type ChargeLookup = Arc<dyn Fn(&str) -> Option<BodyPermit> + Send + Sync>;
 
 /// Builds an [`McpHandler`]. Optional services are set here, before the handler
 /// exists, so a setting can never be dropped on an already shared handler.
@@ -65,6 +76,7 @@ pub struct McpHandlerBuilder {
     dispatcher: Arc<Dispatcher>,
     continuations: Option<Arc<dyn ContinuationStore>>,
     registry: Option<Arc<dyn RegistryStore>>,
+    list_changes: Option<Arc<dyn ListChangeSource>>,
 }
 
 impl McpHandlerBuilder {
@@ -81,6 +93,18 @@ impl McpHandlerBuilder {
         self
     }
 
+    /// Advertises `tools.listChanged` and `resources.listChanged` and pushes
+    /// `notifications/tools/list_changed` and `notifications/resources/list_changed`
+    /// whenever `source`'s epoch rises: to every `2026-07-28` `subscriptions/listen`
+    /// stream that asked for them, and to every legacy session (stdio, legacy SSE,
+    /// `2025-*` Streamable HTTP) once it is initialized. Without this call no
+    /// list-changed capability is advertised and `subscriptions/listen` answers
+    /// `-32601`.
+    pub fn list_changes(mut self, source: Arc<dyn ListChangeSource>) -> Self {
+        self.list_changes = Some(source);
+        self
+    }
+
     pub fn build(self) -> McpHandler {
         McpHandler {
             inner: Arc::new(Inner {
@@ -90,9 +114,11 @@ impl McpHandlerBuilder {
                     .continuations
                     .unwrap_or_else(|| Arc::new(MemoryContinuationStore::default())),
                 registry: self.registry,
+                list_changes: self.list_changes,
             }),
             session_identity: None,
             session_closed: None,
+            charges: None,
         }
     }
 }
@@ -104,6 +130,7 @@ impl McpHandler {
             dispatcher,
             continuations: None,
             registry: None,
+            list_changes: None,
         }
     }
 
@@ -118,12 +145,31 @@ impl McpHandler {
         &self,
         identity: VerifiedHttpIdentity,
         closed: CancellationToken,
+        charges: ChargeLookup,
     ) -> Self {
         Self {
             inner: self.inner.clone(),
             session_identity: Some(identity),
             session_closed: Some(closed),
+            charges: Some(charges),
         }
+    }
+
+    /// The byte charge the transport made for this request (see
+    /// `transport::body_budget`), if there is one. A call holds it until it ends,
+    /// whatever ends it, so the request's memory stays charged for exactly as
+    /// long as the call can use it, including after its session closed.
+    fn take_charge(&self, context: &RequestContext<RoleServer>) -> Option<BodyPermit> {
+        if let Some(lookup) = &self.charges {
+            let key = serde_json::to_value(&context.id).ok()?;
+            return lookup(&request_id_key(&key));
+        }
+        context
+            .extensions
+            .get::<Parts>()?
+            .extensions
+            .get::<RequestCharge>()?
+            .take()
     }
 
     fn cache_scope(&self) -> CacheScope {
@@ -258,6 +304,11 @@ pub(crate) fn error_text(e: &ToolError) -> String {
         ToolError::Message(m) | ToolError::Upstream { message: m, .. } => format!("Error: {m}"),
         ToolError::Credential(c) => format!("Error: {c}"),
         ToolError::Text(t) => t.clone(),
+        // PS-6: an admission refusal renders its scope plus the retry hint.
+        ToolError::RateLimited {
+            scope,
+            retry_after_secs,
+        } => hpm_types::limits::rate_limited_text(scope, *retry_after_secs),
         other => other.to_string(),
     }
 }
@@ -321,16 +372,115 @@ async fn until_cancelled<T>(
     work.await
 }
 
+/// How often a legacy session's push task checks that its peer is still there.
+const PEER_POLL: Duration = Duration::from_secs(2);
+
+/// Notifies one legacy session of every epoch bump until the peer closes, the
+/// session is torn down or a send fails.
+async fn push_list_changes(
+    source: Arc<dyn ListChangeSource>,
+    peer: Peer<RoleServer>,
+    closed: Option<CancellationToken>,
+) {
+    let mut seen = source.epoch();
+    loop {
+        let torn_down = async {
+            match &closed {
+                Some(c) => c.cancelled().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = torn_down => return,
+            () = source.changed(seen) => {}
+            () = tokio::time::sleep(PEER_POLL) => {
+                if peer.is_transport_closed() {
+                    return;
+                }
+                continue;
+            }
+        }
+        seen = source.epoch();
+        if peer.notify_tool_list_changed().await.is_err()
+            || peer.notify_resource_list_changed().await.is_err()
+        {
+            return;
+        }
+    }
+}
+
 impl ServerHandler for McpHandler {
     fn get_info(&self) -> ServerConfig {
         // C9: tools and resources; no logging/prompts/sampling/roots.
-        InitializeResult::new(
+        let capabilities = if self.inner.list_changes.is_some() {
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .enable_resources()
+                .enable_resources_list_changed()
+                .build()
+        } else {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
-                .build(),
-        )
-        .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
+                .build()
+        };
+        InitializeResult::new(capabilities)
+            .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
+    }
+
+    /// PS-2: only the two list-changed categories, and only when a
+    /// [`ListChangeSource`] is attached; otherwise `subscriptions/listen` stays
+    /// `-32601` as in 7.1.0.
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        self.inner.list_changes.as_ref()?;
+        let mut filter = SubscriptionFilter::new();
+        filter.tools_list_changed = (requested.tools_list_changed == Some(true)).then_some(true);
+        filter.resources_list_changed =
+            (requested.resources_list_changed == Some(true)).then_some(true);
+        Some(filter)
+    }
+
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        let Some(source) = self.inner.list_changes.clone() else {
+            context.cancelled().await;
+            return Ok(());
+        };
+        let accepted = context.accepted().clone();
+        let sink = context.sink().clone();
+        let mut seen = source.epoch();
+        loop {
+            tokio::select! {
+                () = context.cancelled() => return Ok(()),
+                () = source.changed(seen) => {}
+            }
+            // Read before notifying: a bump during the send is picked up next round.
+            seen = source.epoch();
+            if accepted.tools_list_changed == Some(true)
+                && sink.notify_tool_list_changed().await.is_err()
+            {
+                return Ok(());
+            }
+            if accepted.resources_list_changed == Some(true)
+                && sink.notify_resource_list_changed().await.is_err()
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    /// PS-2: one push task per initialized legacy session.
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        if let Some(source) = self.inner.list_changes.clone() {
+            tokio::spawn(push_list_changes(
+                source,
+                context.peer,
+                self.session_closed.clone(),
+            ));
+        }
     }
 
     async fn discover(
@@ -351,11 +501,16 @@ impl ServerHandler for McpHandler {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        // Listing is a per-caller filter (spec §5.5, §9 item 4), never authorization:
+        // `call_tool` still decides. Admission failure fails closed (the same error
+        // class `call_tool` returns), never the unfiltered list.
+        let ctx = self.admit(&context, None, CancellationToken::new())?;
         let mut result = ListToolsResult::with_all_items(
             self.inner
                 .dispatcher
-                .tools()
-                .iter()
+                .visible_tools(&ctx)
+                .await
+                .into_iter()
                 .map(to_rmcp_tool)
                 .collect(),
         );
@@ -370,6 +525,8 @@ impl ServerHandler for McpHandler {
 
     /// rmcp's default `get_tool` returns `None` and bypasses lookup-based validation;
     /// it must delegate to the same registry as `call_tool`/`list_tools` (RFC §2.1).
+    /// Deliberately unfiltered: it takes no request context, and `call_tool` decides
+    /// authorization, so an unlisted tool stays callable-if-allowed.
     fn get_tool(&self, name: &str) -> Option<Tool> {
         self.inner.dispatcher.get_tool(name).map(to_rmcp_tool)
     }
@@ -391,13 +548,16 @@ impl ServerHandler for McpHandler {
     async fn list_resources(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
+        // Same contract as `list_tools`: a per-caller filter, failing closed on admission.
+        let ctx = self.admit(&context, None, CancellationToken::new())?;
         Ok(ListResourcesResult::with_all_items(
             self.inner
                 .dispatcher
-                .resources()
-                .iter()
+                .visible_resources(&ctx)
+                .await
+                .into_iter()
                 .map(|r| {
                     Resource::new(r.uri, r.name)
                         .with_description(r.description)
@@ -412,6 +572,9 @@ impl ServerHandler for McpHandler {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        // Held by this future until it ends, like a tool call's: a resource read
+        // runs the embedder's dispatcher and can last as long as a tool.
+        let _charge = self.take_charge(&context);
         let cancel = CancellationToken::new();
         let ctx = self.admit(&context, None, cancel.clone())?;
         let Some(res) = self
@@ -456,22 +619,29 @@ impl ServerHandler for McpHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let inner = &self.inner;
+        // Held by this future until it ends or is dropped, or unwinds.
+        let _charge = self.take_charge(&context);
         let args = Value::Object(request.arguments.unwrap_or_default());
         let cancel = CancellationToken::new();
         let ctx = self.admit(&context, args.get("instance"), cancel.clone())?;
 
         let subject_name = inner.dispatcher.get_tool(&request.name).map(|d| d.name);
+        // Taken once, so the arguments can be moved into the call below instead of
+        // being copied for as long as the call runs.
+        let digest = subject_name.map(|_| args_digest(&args));
         let binding = |expires_at: SystemTime| {
-            subject_name.map(|name| ContinuationBinding {
-                principal: ctx.principal().clone(),
-                client_id: ctx.client().client_id.clone(),
-                method: "tools/call",
-                subject: Subject::Tool(name),
-                args_digest: args_digest(&args),
-                instance_id: ctx.instance().map(|i| i.instance_id.clone()),
-                config_version: ctx.instance().map_or(0, |i| i.config_version),
-                expires_at,
-            })
+            subject_name
+                .zip(digest)
+                .map(|(name, digest)| ContinuationBinding {
+                    principal: ctx.principal().clone(),
+                    client_id: ctx.client().client_id.clone(),
+                    method: "tools/call",
+                    subject: Subject::Tool(name),
+                    args_digest: digest,
+                    instance_id: ctx.instance().map(|i| i.instance_id.clone()),
+                    config_version: ctx.instance().map_or(0, |i| i.config_version),
+                    expires_at,
+                })
         };
 
         // MRTR retry: redeem the single-use handle before anything is admitted.
@@ -490,9 +660,7 @@ impl ServerHandler for McpHandler {
             self.session_closed.as_ref(),
             &context,
             &cancel,
-            inner
-                .dispatcher
-                .call_tool(&ctx, &request.name, args.clone()),
+            inner.dispatcher.call_tool(&ctx, &request.name, args),
         )
         .await
         {
@@ -564,6 +732,24 @@ mod error_text_tests {
         assert_eq!(
             error_text(&ToolError::Text("❌ Script reported errors".into())),
             "❌ Script reported errors"
+        );
+    }
+
+    #[test]
+    fn rate_limited_renders_the_code_scope_and_retry_hint() {
+        assert_eq!(
+            error_text(&ToolError::RateLimited {
+                scope: "rate",
+                retry_after_secs: Some(7),
+            }),
+            "RATE_LIMITED: rate (retry after 7 s)"
+        );
+        assert_eq!(
+            error_text(&ToolError::RateLimited {
+                scope: "inflight",
+                retry_after_secs: None,
+            }),
+            "RATE_LIMITED: inflight"
         );
     }
 

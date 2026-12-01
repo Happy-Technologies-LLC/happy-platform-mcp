@@ -215,7 +215,7 @@ fn full_mode_prints_instance_startup_lines() {
         ],
     );
     let result = r.result.unwrap_or_else(|e| panic!("{e}\n{}", r.stderr));
-    assert_eq!(tool_names(&result).len(), 60);
+    assert_eq!(tool_names(&result).len(), 62);
     assert_in_order(
         &r.stderr,
         &[

@@ -4,6 +4,7 @@
 //! loopback.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -20,8 +21,8 @@ use hpm_types::context::{AdmissionKey, DeploymentMode, RequestContext, TrustedRo
 use hpm_types::credential::CredentialNeed;
 use hpm_types::operation::{Action, Operation, OperationSet, ScriptOperandGuard, Subject};
 use hpm_types::tool::{
-    HandlerCompletion, NormalizeInput, OutputClass, ResultBody, ToolDescriptor, ToolError,
-    ToolHandler,
+    HandlerCompletion, NormalizeInput, OutputClass, ResourceDescriptor, ResourceHandler,
+    ResultBody, ToolDescriptor, ToolError, ToolHandler,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -35,15 +36,43 @@ const LEGACY: &str = "2024-11-05";
 static KEY: LazyLock<AdmissionKey> =
     LazyLock::new(|| AdmissionKey::mint().expect("first mint in this process"));
 
-/// Blocks until the test adds a permit, so a call can be held in flight.
-struct Gate(Arc<Semaphore>);
+/// Blocks until the test adds a permit, so a call can be held in flight; counts
+/// the calls that reached the handler.
+struct Gate(Arc<Semaphore>, Arc<AtomicUsize>);
 impl ToolHandler for Gate {
-    fn call<'a>(&'a self, _: &'a RequestContext, args: Value) -> BoxFut<'a, HandlerCompletion> {
+    fn call<'a>(&'a self, ctx: &'a RequestContext, args: Value) -> BoxFut<'a, HandlerCompletion> {
         Box::pin(async move {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            assert!(args.get("panic").is_none(), "handler panic (test)");
+            // `"cancel": true` makes the call stop when it is cancelled; the
+            // default keeps waiting, as a tool in the middle of an operation does.
+            let stops = args.get("cancel").is_some();
+            tokio::select! {
+                p = self.0.acquire() => {
+                    if let Ok(p) = p {
+                        p.forget();
+                    }
+                }
+                () = ctx.cancel().cancelled(), if stops => {}
+            }
+            HandlerCompletion::not_a_mutation(Ok(ResultBody::Json(args)))
+        })
+    }
+}
+
+const GATE_RESOURCE: &str = "servicenow://gate";
+
+/// A resource whose read is held by the same gate as the tool, and counted in the
+/// same counter.
+struct GateResource(Arc<Semaphore>, Arc<AtomicUsize>);
+impl ResourceHandler for GateResource {
+    fn read<'a>(&'a self, _: &'a RequestContext) -> BoxFut<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            self.1.fetch_add(1, Ordering::SeqCst);
             if let Ok(p) = self.0.acquire().await {
                 p.forget();
             }
-            HandlerCompletion::not_a_mutation(Ok(ResultBody::Json(args)))
+            Ok(json!({"gate": true}))
         })
     }
 }
@@ -62,7 +91,7 @@ fn render(body: &ResultBody) -> String {
     }
 }
 
-fn dispatcher(gate: Arc<Semaphore>) -> Arc<Dispatcher> {
+fn dispatcher(gate: Arc<Semaphore>, entered: Arc<AtomicUsize>) -> Arc<Dispatcher> {
     let mut registry = ToolRegistry::new().expect("registry");
     registry
         .register_tool(
@@ -71,13 +100,23 @@ fn dispatcher(gate: Arc<Semaphore>) -> Arc<Dispatcher> {
                 "held until released",
                 r#"{"type":"object","properties":{}}"#,
                 normalize,
-                Arc::new(Gate(gate)),
+                Arc::new(Gate(gate.clone(), entered.clone())),
                 render,
             )
             .output(OutputClass::Records)
             .credentials(CredentialNeed::None),
         )
         .expect("register");
+    registry
+        .register_resource(ResourceDescriptor::new(
+            GATE_RESOURCE,
+            "gate",
+            "held until released",
+            "application/json",
+            OutputClass::Records,
+            Arc::new(GateResource(gate, entered)),
+        ))
+        .expect("register resource");
     let services = Services {
         validator: Arc::new(RequiredPropertiesValidator),
         classification: Arc::new(UnloadedClassification),
@@ -97,6 +136,8 @@ struct Server {
     addr: SocketAddr,
     app: HttpApp,
     gate: Arc<Semaphore>,
+    /// Tool calls that have reached the handler (and wait on `gate`).
+    entered: Arc<AtomicUsize>,
     /// Resolves the `serve` shutdown future.
     stop: Arc<Notify>,
     serving: tokio::task::JoinHandle<()>,
@@ -130,7 +171,8 @@ async fn start_app(
     instances: InstancesFn,
 ) -> Server {
     let gate = Arc::new(Semaphore::new(0));
-    let d = dispatcher(gate.clone());
+    let entered = Arc::new(AtomicUsize::new(0));
+    let d = dispatcher(gate.clone(), entered.clone());
     let origins: Vec<String> = origins.iter().map(|s| s.to_string()).collect();
     let security = HttpSecurity::new(TOKEN, &[], &origins).expect("security");
     let mut config = HttpConfig::new(
@@ -161,6 +203,7 @@ async fn start_app(
         addr,
         app,
         gate,
+        entered,
         stop,
         serving,
     }
@@ -363,6 +406,17 @@ impl SseStream {
             "no response for {id}: {}",
             self.buf
         );
+        // The id comes early in the message: wait for the end of its line.
+        let at = self.buf.find(&needle).expect("needle");
+        let mut chunk = [0u8; 8192];
+        while !self.buf[at..].contains('\n') {
+            let n = tokio::time::timeout(Duration::from_secs(10), self.stream.read(&mut chunk))
+                .await
+                .expect("read timeout")
+                .expect("read");
+            assert!(n > 0, "stream ended inside a message");
+            self.buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        }
         let line = self
             .buf
             .lines()
@@ -468,7 +522,12 @@ async fn repeated_auth_failures_are_rate_limited() {
         assert_eq!(r.status, 401);
     }
     let r = authed(s.addr, "GET", "/health", &[], b"").await;
-    assert_eq!(r.status, 429, "even a valid token is refused while limited");
+    assert_eq!(
+        r.status, 200,
+        "a valid token is never refused by the limiter"
+    );
+    let r = send(s.addr, "GET", "/health", &[("Authorization", &wrong)], b"").await;
+    assert_eq!(r.status, 429, "a further failed attempt is limited");
     assert_eq!(
         r.json(),
         json!({"error": "Too many failed authentication attempts"})
@@ -478,6 +537,31 @@ async fn repeated_auth_failures_are_rate_limited() {
         .and_then(|v| v.parse().ok())
         .expect("retry-after");
     assert!((1..=60).contains(&retry));
+    // A locked peer's token-less request still gets the ordinary 401 challenge.
+    let r = send(s.addr, "GET", "/health", &[], b"").await;
+    assert_eq!(r.status, 401);
+    assert_eq!(r.header("www-authenticate").as_deref(), Some("Bearer"));
+}
+
+// F-LIM: requests without an Authorization header are not failures and never exhaust the budget.
+#[tokio::test]
+async fn tokenless_requests_do_not_consume_the_failure_budget() {
+    let limits = HttpLimits {
+        auth_failure_limit: 2,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    for _ in 0..10 {
+        let r = send(s.addr, "GET", "/health", &[], b"").await;
+        assert_eq!(r.status, 401);
+    }
+    let wrong = format!("Bearer {}", "f".repeat(64));
+    for _ in 0..2 {
+        let r = send(s.addr, "GET", "/health", &[("Authorization", &wrong)], b"").await;
+        assert_eq!(r.status, 401);
+    }
+    let r = send(s.addr, "GET", "/health", &[("Authorization", &wrong)], b"").await;
+    assert_eq!(r.status, 429);
 }
 
 // 'serves /health and /instances to authenticated callers'
@@ -878,10 +962,21 @@ fn modern_meta() -> Value {
     })
 }
 
-async fn modern(addr: SocketAddr, id: u64, method: &str, mut params: Value) -> Value {
+async fn modern(addr: SocketAddr, id: u64, method: &str, params: Value) -> Value {
+    let r = modern_raw(addr, id, method, params).await;
+    assert_eq!(r.status, 200, "{method}: {}", r.body);
+    assert!(r.header("mcp-session-id").is_none(), "stateless");
+    rpc_reply(&r, id)
+}
+
+/// A stateless `2026-07-28` POST, answered as the server sent it.
+async fn modern_raw(addr: SocketAddr, id: u64, method: &str, mut params: Value) -> Reply {
     params["_meta"] = modern_meta();
     let body = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-    let name = params["name"].as_str().map(str::to_string);
+    let name = params["name"]
+        .as_str()
+        .or_else(|| params["uri"].as_str())
+        .map(str::to_string);
     let mut h = vec![
         JSON_CT,
         ACCEPT_BOTH,
@@ -891,10 +986,7 @@ async fn modern(addr: SocketAddr, id: u64, method: &str, mut params: Value) -> V
     if let Some(n) = &name {
         h.push(("Mcp-Name", n.as_str()));
     }
-    let r = authed(addr, "POST", "/mcp", &h, body.to_string().as_bytes()).await;
-    assert_eq!(r.status, 200, "{method}: {}", r.body);
-    assert!(r.header("mcp-session-id").is_none(), "stateless");
-    rpc_reply(&r, id)
+    authed(addr, "POST", "/mcp", &h, body.to_string().as_bytes()).await
 }
 
 // Review H1: the stateless `2026-07-28` path (server/discover, tools/list, tools/call).
@@ -1092,6 +1184,864 @@ async fn slow_body_is_timed_out() {
         (r.status, r.json()),
         (408, json!({"error": "Request timeout"}))
     );
+}
+
+/// The head of an authenticated `POST /mcp` that declares `declared` body bytes,
+/// followed by the `sent` bytes of them (the rest never arrive unless written).
+fn partial_post(addr: SocketAddr, auth: Option<&str>, declared: usize, sent: &[u8]) -> Vec<u8> {
+    let mut head = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n\
+         Content-Length: {declared}\r\n",
+        addr.port(),
+    );
+    if let Some(a) = auth {
+        head.push_str(&format!("Authorization: {a}\r\n"));
+    }
+    head.push_str("\r\n");
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(sent);
+    bytes
+}
+
+/// An authenticated POST that declares `declared` bytes and sends one of them,
+/// then stalls: its body read stays open (and its reservation held) until the
+/// stream is dropped.
+async fn stalled_post(addr: SocketAddr, declared: usize) -> TcpStream {
+    let mut c = TcpStream::connect(addr).await.expect("connect");
+    c.write_all(&partial_post(addr, Some(&bearer()), declared, b"{"))
+        .await
+        .expect("write");
+    c
+}
+
+/// Sends only the head of an authenticated POST declaring `declared` bytes. An
+/// answer means the request was refused without the body: an admitted request
+/// waits for it. `None` when nothing came back within `wait`.
+async fn head_only_post(addr: SocketAddr, declared: usize, wait: Duration) -> Option<Reply> {
+    let mut c = TcpStream::connect(addr).await.expect("connect");
+    c.write_all(&partial_post(addr, Some(&bearer()), declared, b""))
+        .await
+        .expect("write");
+    let mut buf = vec![0u8; 4096];
+    let n = tokio::time::timeout(wait, c.read(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
+    Some(parse(&buf[..n]))
+}
+
+/// Re-sends a head-only POST until the server refuses it with `status` (the
+/// holders were admitted by then), at most for 10 s.
+async fn refused_with(addr: SocketAddr, declared: usize, status: u16) -> Reply {
+    for _ in 0..40 {
+        if let Some(r) = head_only_post(addr, declared, Duration::from_millis(250)).await
+            && r.status == status
+        {
+            return r;
+        }
+    }
+    panic!("a POST declaring {declared} bytes was never refused with {status}");
+}
+
+/// Re-sends a head-only POST until the server stops refusing it with `status`
+/// (an admitted one waits for its body, so no answer counts as admitted).
+async fn admitted_after_refusal(addr: SocketAddr, declared: usize, status: u16) {
+    for _ in 0..40 {
+        match head_only_post(addr, declared, Duration::from_millis(250)).await {
+            Some(r) if r.status == status => {}
+            _ => return,
+        }
+    }
+    panic!("a POST declaring {declared} bytes is still refused with {status}");
+}
+
+// RT-mcp2-04: one principal cannot hold more than its cap of bodies in flight.
+// The refused request answers from its head alone, before any body byte is read.
+#[tokio::test]
+async fn per_principal_body_cap_refuses_before_reading() {
+    let limits = HttpLimits {
+        max_inflight_bodies_per_principal: 2,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    let first = stalled_post(s.addr, 1000).await;
+    let second = stalled_post(s.addr, 1000).await;
+    let r = refused_with(s.addr, 1000, 429).await;
+    assert_eq!(r.header("retry-after").as_deref(), Some("1"));
+    assert_eq!(
+        r.json(),
+        json!({"error": "Too many requests in flight for this principal"})
+    );
+    // Ending a stalled body frees its slot.
+    drop(first);
+    admitted_after_refusal(s.addr, 1000, 429).await;
+    drop(second);
+}
+
+// RT-mcp2-04 review M2: one principal may reserve only `max(maxJsonBytes, budget /
+// 8)` bytes, whatever its body count; past it the next body is refused 429 from its
+// head alone, and a body that ends frees the share. (The 503 of a full budget needs
+// a second principal: see `protocol_seams`.)
+#[tokio::test]
+async fn per_principal_body_bytes_are_capped() {
+    let limits = HttpLimits {
+        max_json_bytes: 1024,
+        max_inflight_body_bytes: 8 * 1024,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    // 8 KiB / 8 = 1 KiB = maxJsonBytes: one 1000-byte reservation leaves 24.
+    let held = stalled_post(s.addr, 1000).await;
+    let r = refused_with(s.addr, 100, 429).await;
+    assert_eq!(r.header("retry-after").as_deref(), Some("1"));
+    assert_eq!(
+        r.json(),
+        json!({"error": "Too many requests in flight for this principal"})
+    );
+    drop(held);
+    admitted_after_refusal(s.addr, 100, 429).await;
+}
+
+// RT-mcp2-04: a stalled body is cut off by `body_read_timeout`, far inside the
+// 300 s `request_timeout`, and answers 408.
+#[tokio::test]
+async fn stalled_body_is_cut_off_by_the_body_read_timeout() {
+    let limits = HttpLimits {
+        body_read_timeout: Duration::from_millis(300),
+        ..HttpLimits::default()
+    };
+    assert!(limits.request_timeout >= Duration::from_secs(300));
+    let s = start(limits).await;
+    let mut c = TcpStream::connect(s.addr).await.expect("connect");
+    let req = partial_post(s.addr, Some(&bearer()), 1000, b"{");
+    c.write_all(&req).await.expect("write");
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut raw))
+        .await
+        .expect("answered long before request_timeout")
+        .expect("read");
+    let r = parse(&raw);
+    assert_eq!(
+        (r.status, r.json()),
+        (408, json!({"error": "Request timeout"}))
+    );
+}
+
+// RT-mcp2-04: nothing is read or reserved for a request that is not authenticated;
+// it is refused 401 from its head alone, and so is a declared length over the cap.
+#[tokio::test]
+async fn unauthenticated_post_is_refused_without_a_body_read() {
+    let s = start(HttpLimits::default()).await;
+    let mut c = TcpStream::connect(s.addr).await.expect("connect");
+    c.write_all(&partial_post(s.addr, None, 5_000_000, b"{"))
+        .await
+        .expect("write");
+    let mut buf = vec![0u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(5), c.read(&mut buf))
+        .await
+        .expect("401 without waiting for the body")
+        .expect("read");
+    let r = parse(&buf[..n]);
+    assert_eq!(
+        (r.status, r.json()),
+        (401, json!({"error": "Unauthorized"}))
+    );
+    // Authenticated, but declaring more than `max_json_bytes`: 413 from the head.
+    let r = head_only_post(s.addr, 9 * 1024 * 1024, Duration::from_secs(5))
+        .await
+        .expect("413 without waiting for the body");
+    assert_eq!(
+        (r.status, r.json()),
+        (413, json!({"error": "Request body too large"}))
+    );
+}
+
+/// Waits until `n` tool calls are held in the handler.
+async fn until_entered(s: &Server, n: usize) {
+    for _ in 0..200 {
+        if s.entered.load(Ordering::SeqCst) >= n {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{n} calls never reached the handler");
+}
+
+/// A stateless `tools/call` that stays in the handler until the gate is opened.
+fn held_call(addr: SocketAddr, id: u64) -> tokio::task::JoinHandle<Value> {
+    tokio::spawn(async move {
+        modern(
+            addr,
+            id,
+            "tools/call",
+            json!({"name": SLOW_TOOL, "arguments": {}}),
+        )
+        .await
+    })
+}
+
+// RT-mcp2-04 review M1: a stateless POST's body permit goes with its body, when
+// rmcp has read it, not when the tool call returns. Eight held calls leave the
+// principal's eight slots free for the next request.
+#[tokio::test]
+async fn held_stateless_calls_do_not_hold_body_permits() {
+    let limits = HttpLimits {
+        max_inflight_bodies_per_principal: 8,
+        max_concurrent_posts: 16,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    let calls: Vec<_> = (1..=8).map(|id| held_call(s.addr, id)).collect();
+    until_entered(&s, 8).await;
+    // A ninth POST from the same principal is served (200), not refused 429.
+    let list = modern(s.addr, 100, "tools/list", json!({})).await;
+    assert!(list["result"]["tools"].is_array(), "{list}");
+    s.gate.add_permits(8);
+    for c in calls {
+        let v = c.await.expect("call task");
+        assert_ne!(v["result"]["isError"], json!(true), "{v}");
+    }
+}
+
+// RT-mcp2-04 review L1: the permit is held while the body waits for a POST slot,
+// that is until it is handed to rmcp. One held call takes the only slot; a second
+// call queues with its body buffered and keeps the principal's only body slot.
+#[tokio::test]
+async fn body_permit_is_held_until_handoff() {
+    let limits = HttpLimits {
+        max_inflight_bodies_per_principal: 1,
+        max_concurrent_posts: 1,
+        ..HttpLimits::default()
+    };
+    let s = start(limits).await;
+    let first = held_call(s.addr, 1);
+    until_entered(&s, 1).await;
+    let queued = held_call(s.addr, 2);
+    // Let the second call be admitted before probing, so the probe cannot take
+    // the principal's only slot first.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Once the second call has been admitted, a third POST is refused for the
+    // principal's cap, from its head alone.
+    let r = refused_with(s.addr, 100, 429).await;
+    assert_eq!(
+        r.json(),
+        json!({"error": "Too many requests in flight for this principal"})
+    );
+    s.gate.add_permits(2);
+    for c in [first, queued] {
+        let v = c.await.expect("call task");
+        assert_ne!(v["result"]["isError"], json!(true), "{v}");
+    }
+    // Both calls are over: the permit is back.
+    admitted_after_refusal(s.addr, 100, 429).await;
+}
+
+/// A `tools/call` whose arguments are `n` bytes of padding.
+fn padded(id: u64, n: usize) -> Value {
+    padded_with(id, n, json!({}))
+}
+
+/// [`padded`] with extra argument members.
+fn padded_with(id: u64, n: usize, extra: Value) -> Value {
+    let mut args = extra;
+    args["pad"] = json!("x".repeat(n));
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+        "params":{"name":SLOW_TOOL,"arguments":args}})
+}
+
+/// A principal's share is 256 KiB (`maxJsonBytes`). A call with 40,000 bytes of
+/// padding is charged about 160 KB while it is outstanding: one fits, two do not.
+const BIG: usize = 40_000;
+
+fn charge_limits() -> HttpLimits {
+    HttpLimits {
+        max_json_bytes: 256 * 1024,
+        max_inflight_body_bytes: 2 * 1024 * 1024,
+        ..HttpLimits::default()
+    }
+}
+
+const PRINCIPAL_FULL: &str = "Too many requests in flight for this principal";
+
+/// POSTs `msg` until it is accepted (202), for at most three seconds; true if it was.
+async fn accepted_soon(s: &Server, sid: &str, msg: &Value) -> bool {
+    for _ in 0..30 {
+        if post_message(s.addr, sid, msg).await.status == 202 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+// RT-mcp2-04 review B1: a call that stays outstanding keeps its arguments in
+// memory after the 202, so it is charged to the principal's share until its
+// handler ends. Past the share the next large call is refused 429, but small
+// requests (a ping, a listing, a small call) always pass, and the end of the
+// handler gives the charge back.
+#[tokio::test]
+async fn outstanding_request_bytes_are_capped_per_principal() {
+    let s = start(charge_limits()).await;
+    let (mut sse, sid) = initialized_session(s.addr).await;
+    assert_eq!(
+        post_message(s.addr, &sid, &padded(1, BIG)).await.status,
+        202
+    );
+    until_entered(&s, 1).await;
+    let r = post_message(s.addr, &sid, &padded(2, BIG)).await;
+    assert_eq!(
+        (r.status, r.json()),
+        (429, json!({"error": PRINCIPAL_FULL}))
+    );
+    assert_eq!(r.header("retry-after").as_deref(), Some("1"));
+    // The share is full of one large call; small requests still get through.
+    let ping = json!({"jsonrpc":"2.0","id":10,"method":"ping"});
+    assert_eq!(post_message(s.addr, &sid, &ping).await.status, 202);
+    sse.response(&json!(10)).await;
+    let list = json!({"jsonrpc":"2.0","id":11,"method":"tools/list"});
+    assert_eq!(post_message(s.addr, &sid, &list).await.status, 202);
+    sse.response(&json!(11)).await;
+    assert_eq!(post_message(s.addr, &sid, &call(3)).await.status, 202);
+    until_entered(&s, 2).await;
+    // A second session of the same principal is refused as well.
+    let (_other, other_sid) = initialized_session(s.addr).await;
+    let r = post_message(s.addr, &other_sid, &padded(4, BIG)).await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    s.gate.add_permits(2);
+    sse.response(&json!(1)).await;
+    sse.response(&json!(3)).await;
+    // The handler of the large call ended: its charge is back.
+    assert!(accepted_soon(&s, &sid, &padded(2, BIG)).await);
+    s.gate.add_permits(1);
+    sse.response(&json!(2)).await;
+}
+
+// B1: ordinary large calls are not locked out. Sixteen calls of 85 KiB of text (a
+// charge of about 350 KB each, 5.5 MB together) are all admitted under the default
+// 32 MiB share. A batch of 85 KiB made of many small records has thousands of
+// structural tokens and is charged about 3 MiB, so about ten of those fit at once.
+#[tokio::test]
+async fn sixteen_large_calls_are_admitted() {
+    let s = start(HttpLimits::default()).await;
+    let (mut sse, sid) = initialized_session(s.addr).await;
+    for id in 1..=16u64 {
+        let batch = padded(id, 85 * 1024);
+        assert_eq!(
+            post_message(s.addr, &sid, &batch).await.status,
+            202,
+            "batch {id}"
+        );
+    }
+    until_entered(&s, 16).await;
+    s.gate.add_permits(16);
+    for id in 1..=16u64 {
+        sse.response(&json!(id)).await;
+    }
+}
+
+// B1: a call that is cancelled and stops gives its charge back with the end of
+// its handler.
+#[tokio::test]
+async fn cancelling_a_call_releases_its_byte_charge() {
+    let s = start(charge_limits()).await;
+    let (_sse, sid) = initialized_session(s.addr).await;
+    let held = padded_with(1, BIG, json!({"cancel": true}));
+    assert_eq!(post_message(s.addr, &sid, &held).await.status, 202);
+    until_entered(&s, 1).await;
+    let r = post_message(s.addr, &sid, &padded(2, BIG)).await;
+    assert_eq!(r.status, 429, "{}", r.body);
+    let cancel =
+        json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}});
+    assert_eq!(post_message(s.addr, &sid, &cancel).await.status, 202);
+    assert!(accepted_soon(&s, &sid, &padded(2, BIG)).await);
+}
+
+// B1: the charge lives as long as the handler, not the session. A client that
+// opens a session, starts a large call and closes the session leaves the call
+// running; the call stays charged, so the loop is refused instead of piling up.
+#[tokio::test]
+async fn a_closed_session_does_not_release_a_running_call() {
+    let s = start(charge_limits()).await;
+    let (sse, sid) = initialized_session(s.addr).await;
+    assert_eq!(
+        post_message(s.addr, &sid, &padded(1, BIG)).await.status,
+        202
+    );
+    until_entered(&s, 1).await;
+    drop(sse);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The loop: session after session, each closed after its call.
+    let mut admitted = 0;
+    for i in 0..6u64 {
+        let (sse, sid) = initialized_session(s.addr).await;
+        if post_message(s.addr, &sid, &padded(i + 2, BIG)).await.status == 202 {
+            admitted += 1;
+        }
+        drop(sse);
+    }
+    assert_eq!(admitted, 0, "calls piled up behind closed sessions");
+    assert_eq!(s.entered.load(Ordering::SeqCst), 1);
+    // The handler ends, and only then is the share free again.
+    s.gate.add_permits(1);
+    let (_sse, sid) = initialized_session(s.addr).await;
+    assert!(accepted_soon(&s, &sid, &padded(20, BIG)).await);
+}
+
+// B1: the same loop as a client would run it, without waiting for the handler to
+// start: the session is closed right after the 202, while the engine may not have
+// started the call yet. The charge must still be held when the call starts.
+#[tokio::test]
+async fn closing_a_session_right_after_a_call_keeps_it_charged() {
+    let s = start(charge_limits()).await;
+    let mut admitted = 0;
+    for i in 0..8u64 {
+        let (sse, sid) = initialized_session(s.addr).await;
+        if post_message(s.addr, &sid, &padded(i + 1, BIG)).await.status == 202 {
+            admitted += 1;
+        }
+        drop(sse);
+    }
+    assert_eq!(admitted, 1, "calls piled up behind closed sessions");
+    until_entered(&s, 1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.entered.load(Ordering::SeqCst), 1);
+}
+
+/// Limits with a principal cap of 4 running small calls and a process cap of 8.
+fn small_cap_limits() -> HttpLimits {
+    HttpLimits {
+        max_outstanding_requests_per_session: 4,
+        max_outstanding_requests: 8,
+        ..charge_limits()
+    }
+}
+
+// RT-mcp2-04 round 5: a small call (charge of 64 KiB or less) takes no share of
+// bytes, but it takes a small-call slot for as long as its handler runs. Opening a
+// session, starting a call and closing the session, over and over, runs out of
+// the principal's slots (429) instead of piling up running handlers; the end of
+// the handlers frees them.
+#[tokio::test]
+async fn a_loop_of_small_legacy_calls_is_bounded_per_principal() {
+    let s = start(small_cap_limits()).await;
+    let mut admitted = 0;
+    let mut refused = 0;
+    for i in 0..12u64 {
+        let (sse, sid) = initialized_session(s.addr).await;
+        let r = post_message(s.addr, &sid, &call(i + 1)).await;
+        match r.status {
+            202 => admitted += 1,
+            429 => {
+                assert_eq!(r.header("retry-after").as_deref(), Some("1"));
+                refused += 1;
+            }
+            other => panic!("unexpected {other}: {}", r.body),
+        }
+        drop(sse);
+    }
+    assert_eq!((admitted, refused), (4, 8));
+    until_entered(&s, 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "more handlers ran");
+    // Requests that end with their response (initialize above, ping, a listing)
+    // take no slot, so a principal at its cap can still open a session and ping.
+    let (mut sse, sid) = initialized_session(s.addr).await;
+    let ping = json!({"jsonrpc":"2.0","id":50,"method":"ping"});
+    assert_eq!(post_message(s.addr, &sid, &ping).await.status, 202);
+    sse.response(&json!(50)).await;
+    // The handlers end, and the slots are free again.
+    s.gate.add_permits(4);
+    assert!(accepted_soon(&s, &sid, &call(99)).await);
+}
+
+// A cancelled `resources/read` that runs to its end gives its slot back there: the
+// handler took the charge, so its end returns it (nothing is left behind until the
+// session closes).
+#[tokio::test]
+async fn a_cancelled_resource_read_gives_its_slot_back() {
+    let s = start(small_cap_limits()).await;
+    let (_sse, sid) = initialized_session(s.addr).await;
+    for id in 1..=8u64 {
+        let read = json!({"jsonrpc":"2.0","id":id,"method":"resources/read","params":{"uri":GATE_RESOURCE}});
+        assert!(accepted_soon(&s, &sid, &read).await, "read {id}: no slot");
+        until_entered(&s, id as usize).await;
+        let cancel =
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+        assert_eq!(post_message(s.addr, &sid, &cancel).await.status, 202);
+        // The read keeps running after the cancel, as a tool does: its end, not
+        // the cancel, returns the slot.
+        s.gate.add_permits(1);
+    }
+}
+
+// The same loop with `resources/read`: the handler of a resource read holds the
+// charge for as long as it runs, so a session closed right after its read does not
+// free the slot.
+#[tokio::test]
+async fn a_loop_of_legacy_resource_reads_is_bounded_per_principal() {
+    let s = start(small_cap_limits()).await;
+    let mut admitted = 0;
+    for i in 0..12u64 {
+        let (sse, sid) = initialized_session(s.addr).await;
+        let read = json!({"jsonrpc":"2.0","id":i + 1,"method":"resources/read","params":{"uri":GATE_RESOURCE}});
+        match post_message(s.addr, &sid, &read).await.status {
+            202 => admitted += 1,
+            429 => {}
+            other => panic!("unexpected {other}"),
+        }
+        drop(sse);
+    }
+    assert_eq!(admitted, 4);
+    until_entered(&s, 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "more handlers ran");
+    s.gate.add_permits(4);
+    let (_sse, sid) = initialized_session(s.addr).await;
+    assert!(accepted_soon(&s, &sid, &call(99)).await);
+}
+
+// The same, for a client of the `2025-11-25` Streamable transport that posts a call
+// and hangs up: the handler keeps running, so the slot stays taken.
+#[tokio::test]
+async fn small_streamable_calls_that_hang_up_are_bounded_per_principal() {
+    hang_up_loop(call).await;
+}
+
+// And for `resources/read`, whose handler holds the charge like a tool's.
+#[tokio::test]
+async fn streamable_resource_reads_that_hang_up_are_bounded_per_principal() {
+    hang_up_loop(|id| {
+        json!({"jsonrpc":"2.0","id":id,"method":"resources/read","params":{"uri":GATE_RESOURCE}})
+    })
+    .await;
+}
+
+async fn hang_up_loop(call: fn(u64) -> Value) {
+    const V: &str = "2025-11-25";
+    let s = start(small_cap_limits()).await;
+    let r = streamable_initialize(s.addr, V).await;
+    let sid = r.header("mcp-session-id").expect("session id");
+    let post = |addr: SocketAddr, sid: String, body: String| async move {
+        let h = [
+            JSON_CT,
+            ACCEPT_BOTH,
+            ("Mcp-Session-Id", sid.as_str()),
+            ("MCP-Protocol-Version", V),
+        ];
+        authed(addr, "POST", "/mcp", &h, body.as_bytes()).await
+    };
+    let note = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let r = post(s.addr, sid.clone(), note.to_string()).await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    let mut statuses = Vec::new();
+    for id in 1..=10u64 {
+        let before = s.entered.load(Ordering::SeqCst);
+        let pending = tokio::spawn(post(s.addr, sid.clone(), call(id).to_string()));
+        // A refusal answers at once; an admitted call reaches its handler and stays
+        // open there. Wait for one or the other, however slow the machine is.
+        let mut held = false;
+        for _ in 0..300 {
+            if pending.is_finished() {
+                break;
+            }
+            if s.entered.load(Ordering::SeqCst) > before {
+                held = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if held {
+            pending.abort();
+            let _ = pending.await;
+            statuses.push(200);
+        } else {
+            assert!(
+                pending.is_finished(),
+                "call {id} neither refused nor started"
+            );
+            statuses.push(pending.await.expect("post task").status);
+        }
+    }
+    assert_eq!(
+        statuses.iter().filter(|c| **c == 200).count(),
+        4,
+        "{statuses:?}"
+    );
+    assert_eq!(
+        statuses.iter().filter(|c| **c == 429).count(),
+        6,
+        "{statuses:?}"
+    );
+    until_entered(&s, 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "more handlers ran");
+}
+
+// Stateless `2026-07-28` calls take the same slots; a request that is not a call
+// (a notification) takes none.
+#[tokio::test]
+async fn small_stateless_calls_are_bounded_per_principal() {
+    let s = start(small_cap_limits()).await;
+    let held: Vec<_> = (1..=4).map(|id| held_call(s.addr, id)).collect();
+    until_entered(&s, 4).await;
+    let over = modern_raw(
+        s.addr,
+        9,
+        "tools/call",
+        json!({"name": SLOW_TOOL, "arguments": {}}),
+    )
+    .await;
+    assert_eq!(
+        (over.status, over.json()),
+        (429, json!({"error": PRINCIPAL_FULL}))
+    );
+    s.gate.add_permits(4);
+    for h in held {
+        h.await.expect("call task");
+    }
+    s.gate.add_permits(1);
+    let mut ok = false;
+    for _ in 0..30 {
+        let r = modern_raw(
+            s.addr,
+            10,
+            "tools/call",
+            json!({"name": SLOW_TOOL, "arguments": {}}),
+        )
+        .await;
+        if r.status == 200 {
+            ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ok, "the slots were never released");
+}
+
+// A `resources/read` runs a handler that can last as long as a tool, so it takes a
+// slot like one: the principal's slots held by reads refuse the next request that
+// is not a short method (429), and a listing is still served.
+#[tokio::test]
+async fn a_resource_read_takes_a_small_call_slot() {
+    let s = start(small_cap_limits()).await;
+    let held: Vec<_> = (1..=4)
+        .map(|id| {
+            let addr = s.addr;
+            tokio::spawn(async move {
+                modern(addr, id, "resources/read", json!({"uri": GATE_RESOURCE})).await
+            })
+        })
+        .collect();
+    until_entered(&s, 4).await;
+    let over = modern_raw(s.addr, 9, "resources/read", json!({"uri": GATE_RESOURCE})).await;
+    assert_eq!(
+        (over.status, over.json()),
+        (429, json!({"error": PRINCIPAL_FULL}))
+    );
+    let call_over = modern_raw(
+        s.addr,
+        10,
+        "tools/call",
+        json!({"name": SLOW_TOOL, "arguments": {}}),
+    )
+    .await;
+    assert_eq!(call_over.status, 429);
+    let list = modern_raw(s.addr, 11, "tools/list", json!({})).await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "more handlers ran");
+    s.gate.add_permits(4);
+    for h in held {
+        let r = h.await.expect("read task");
+        assert!(r.get("result").is_some(), "{r}");
+    }
+    s.gate.add_permits(1);
+    let mut ok = false;
+    for _ in 0..30 {
+        let r = modern_raw(s.addr, 12, "resources/read", json!({"uri": GATE_RESOURCE})).await;
+        if r.status == 200 {
+            ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ok, "the slots were never released");
+}
+
+// A cancel that arrives before the handler has taken its charge must not free the
+// slot: the handler still starts and runs (the tool here ignores the cancel, as one
+// in the middle of an operation does). Calls posted back to back with their cancels
+// leave at most the principal's four slots running, whichever of them the cancel
+// overtakes. Whether the cancel
+// overtakes a handler is timing; the unit test `a_cancel_before_the_handler_takes_
+// its_charge_keeps_it` (sse.rs) pins that case, this one the end to end result.
+#[tokio::test]
+async fn a_cancel_before_the_handler_starts_keeps_the_slot() {
+    let s = start(small_cap_limits()).await;
+    let (_sse, sid) = initialized_session(s.addr).await;
+    let mut admitted = 0;
+    for id in 1..=12u64 {
+        let status = post_message(s.addr, &sid, &call(id)).await.status;
+        if status == 202 {
+            admitted += 1;
+            let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+            assert_eq!(post_message(s.addr, &sid, &cancel).await.status, 202);
+        } else {
+            assert_eq!(status, 429);
+        }
+    }
+    assert_eq!(admitted, 4);
+    until_entered(&s, 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.entered.load(Ordering::SeqCst), 4, "a cancel freed a slot");
+    // The handlers end, and the slots are free again.
+    s.gate.add_permits(4);
+    assert!(accepted_soon(&s, &sid, &call(99)).await);
+}
+
+// B1: a handler that panics gives its charge back.
+#[tokio::test]
+async fn a_panicking_handler_releases_its_byte_charge() {
+    let s = start(charge_limits()).await;
+    let (_sse, sid) = initialized_session(s.addr).await;
+    let r = post_message(s.addr, &sid, &padded_with(1, BIG, json!({"panic": true}))).await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    until_entered(&s, 1).await;
+    let (_other, other_sid) = initialized_session(s.addr).await;
+    assert!(accepted_soon(&s, &other_sid, &padded(2, BIG)).await);
+}
+
+// B1, `2025-11-25` Streamable session: a client that disconnects from a held call
+// does not stop it (the engine keeps the call running), so the charge stays until
+// the handler ends, not until the response stream is dropped.
+#[tokio::test]
+async fn a_disconnected_streamable_call_stays_charged_until_its_handler_ends() {
+    const V: &str = "2025-11-25";
+    let s = start(charge_limits()).await;
+    s.gate.add_permits(0);
+    let r = streamable_initialize(s.addr, V).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let sid = r.header("mcp-session-id").expect("session id");
+    let headers = [
+        JSON_CT,
+        ACCEPT_BOTH,
+        ("Mcp-Session-Id", sid.as_str()),
+        ("MCP-Protocol-Version", V),
+    ];
+    let note = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let r = authed(
+        s.addr,
+        "POST",
+        "/mcp",
+        &headers,
+        note.to_string().as_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    let call = padded(1, BIG).to_string();
+    let held = tokio::spawn({
+        let (addr, sid) = (s.addr, sid.clone());
+        async move {
+            let h = [
+                JSON_CT,
+                ACCEPT_BOTH,
+                ("Mcp-Session-Id", sid.as_str()),
+                ("MCP-Protocol-Version", V),
+            ];
+            authed(addr, "POST", "/mcp", &h, call.as_bytes()).await
+        }
+    });
+    until_entered(&s, 1).await;
+    // The client goes away with the call still running.
+    held.abort();
+    let _ = held.await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let big = json!({"name": SLOW_TOOL, "arguments": {"pad": "x".repeat(BIG)}});
+    let over = modern_raw(s.addr, 2, "tools/call", big.clone()).await;
+    assert_eq!(over.status, 429, "{}", over.body);
+    s.gate.add_permits(1);
+    let mut freed = false;
+    for _ in 0..30 {
+        s.gate.add_permits(1);
+        if modern_raw(s.addr, 3, "tools/call", big.clone())
+            .await
+            .status
+            == 200
+        {
+            freed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(freed, "the charge was never released");
+}
+
+// B1, stateless `2026-07-28`: the same charge applies while the call runs, small
+// requests pass meanwhile, and a held call still does not hold a body slot
+// (review M1).
+#[tokio::test]
+async fn stateless_calls_are_charged_while_outstanding() {
+    let s = start(charge_limits()).await;
+    let big = || json!({"name": SLOW_TOOL, "arguments": {"pad": "x".repeat(BIG)}});
+    let held = tokio::spawn({
+        let addr = s.addr;
+        let params = big();
+        async move { modern(addr, 1, "tools/call", params).await }
+    });
+    until_entered(&s, 1).await;
+    let over = modern_raw(s.addr, 2, "tools/call", big()).await;
+    assert_eq!(
+        (over.status, over.json()),
+        (429, json!({"error": PRINCIPAL_FULL}))
+    );
+    // Small requests are served meanwhile.
+    let list = modern(s.addr, 3, "tools/list", json!({})).await;
+    assert!(list["result"]["tools"].is_array(), "{list}");
+    s.gate.add_permits(1);
+    let v = held.await.expect("call task");
+    assert_ne!(v["result"]["isError"], json!(true), "{v}");
+    // The response ended: the charge is back.
+    s.gate.add_permits(1);
+    let mut again = None;
+    for _ in 0..30 {
+        let r = modern_raw(s.addr, 5, "tools/call", big()).await;
+        if r.status == 200 {
+            again = Some(rpc_reply(&r, 5));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let again = again.expect("charge never released");
+    assert_ne!(again["result"]["isError"], json!(true), "{again}");
+}
+
+// RT-mcp2-04 review H2: a body that is small but built to expand into a huge
+// parsed tree is refused 413 before it is parsed; the same size of string
+// content, which parses to one node, is not.
+#[tokio::test]
+async fn pathological_small_body_is_refused_before_parsing() {
+    let s = start(HttpLimits::default()).await;
+    let h = [JSON_CT, ACCEPT_BOTH];
+    // ~300 KB, 150 000 commas: far under maxJsonBytes, over maxJsonNodes.
+    let flat = format!("[{}0]", "0,".repeat(150_000));
+    assert!(flat.len() < 400_000);
+    let r = authed(s.addr, "POST", "/mcp", &h, flat.as_bytes()).await;
+    assert_eq!(
+        (r.status, r.json()),
+        (413, json!({"error": "Request body too complex"}))
+    );
+    // Nesting: 150 000 `[` is just as many nodes (and past any parser depth).
+    let deep = format!("{}{}", "[".repeat(150_000), "]".repeat(150_000));
+    let r = authed(s.addr, "POST", "/mcp", &h, deep.as_bytes()).await;
+    assert_eq!(r.status, 413, "{}", r.body);
+    // The same bytes as string content are one node and reach the parser.
+    let text = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{"x":"{}"}}}}"#,
+        ",[{".repeat(100_000)
+    );
+    let r = authed(s.addr, "POST", "/mcp", &h, text.as_bytes()).await;
+    assert_ne!(r.status, 413, "{}", r.body);
+    // Everything was released.
+    admitted_after_refusal(s.addr, 100, 429).await;
 }
 
 /// Opens a keep-alive connection and authenticates it with one `/health` call.

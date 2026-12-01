@@ -54,8 +54,8 @@ Create and manage workflows programmatically
 ### 🔍 **Schema & Discovery** (4 tools)
 Table introspection and metadata
 
-### ⚡ **Batch Operations** (2 tools)
-Efficient multi-record operations
+### ⚡ **Batch Operations** (4 tools)
+Efficient multi-record operations: explicit lists (`SN-Batch-*`) and every record matching a query (`SN-Bulk-*`)
 
 ### 🛒 **Service Catalog AI-Submission** (4 tools)
 Browse, inspect, and submit Service Catalog forms programmatically
@@ -759,7 +759,7 @@ Get detailed explanation of a specific field.
 
 ### SN-Batch-Create
 
-Create multiple records in a single operation.
+Create multiple records in a single operation: a JSON array of at most 100 explicit records. Prefer it over `SN-Execute-Background-Script` for creating records.
 
 **Limits (validated as a whole before the first write):** at most 100 operations; `table` must be a table name (letters, digits, underscores, ≤80 characters); `data` must be an object of at most 64 KiB as JSON; `save_as` must match `^[A-Za-z_][A-Za-z0-9_]{0,63}$`, be unique within the batch, and not be `__proto__`, `constructor`, `prototype` or a reserved `operation_N` name.
 
@@ -791,7 +791,7 @@ Create multiple records in a single operation.
 
 ### SN-Batch-Update
 
-Update multiple records efficiently.
+Update multiple records from a JSON array of at most 100 explicit updates, each with its own `data`. Prefer it over `SN-Execute-Background-Script` for updating records. To apply one `data` object to every record a query matches, use [SN-Bulk-Update](#sn-bulk-update).
 
 **Limits (validated as a whole before the first write):** at most 100 updates; each `sys_id` must be 32 lowercase hex characters; `table` must be a table name; `data` must be an object of at most 64 KiB as JSON.
 
@@ -811,6 +811,51 @@ Update multiple records efficiently.
     }
   ],
   "stop_on_error": false,
+  "instance": "dev"
+}
+```
+
+---
+
+### SN-Bulk-Update
+
+Update **every record matching an encoded query** with the same field values, without a background script. Use it for "change all records where ..."; use `SN-Batch-Update` instead when each record needs different data. Added in 7.3.
+
+**Two steps.** The default call is a dry run: it counts the matches, shows up to 5 of them (`sys_id` plus `number`, `name` or `short_description` when present) and prints the exact call that applies the change. It writes nothing. To apply, call again with `dry_run: false` and `expected_count` set to the count the dry run reported. The server counts again first and refuses, writing nothing, if the count differs.
+
+**Limits:** at most 1000 records per call (a query that matches more is refused: narrow it); `query` must not be blank; `data` must be a non-empty object of at most 64 KiB as JSON and must not contain `sys_id`; `table` must be a table name. ServiceNow ignores unknown fields in an encoded query, so a mistyped field can match the whole table: check the count.
+
+**How it runs:** all matching `sys_id`s are read first (ordered by `sys_id`), and the call is refused, writing nothing, if that set is not exactly `expected_count` records. Records are then updated one at a time with progress notifications. There is no rollback: with `stop_on_error: true`, or if the call is cancelled, the records already changed stay changed and the result lists them. Do not re-run such a call blindly; run a dry run again first.
+
+**Parameters:**
+```javascript
+{
+  "table": "incident",
+  "query": "active=true^priority=5^sys_created_on<2026-01-01 00:00:00",
+  "data": { "state": 7 },
+  "dry_run": true,         // default; false applies the change
+  "expected_count": 42,    // required when dry_run is false
+  "stop_on_error": false,
+  "progress": true,
+  "instance": "dev"
+}
+```
+
+---
+
+### SN-Bulk-Delete
+
+Delete **every record matching an encoded query**, without a background script. Same two steps, limits, ordering and failure behaviour as `SN-Bulk-Update`, with no `data`. Deleted records are gone (no rollback). Added in 7.3.
+
+**Parameters:**
+```javascript
+{
+  "table": "u_staging_import",
+  "query": "u_batch=2026-11",
+  "dry_run": true,         // default; false deletes
+  "expected_count": 42,    // required when dry_run is false
+  "stop_on_error": false,
+  "progress": true,
   "instance": "dev"
 }
 ```
@@ -927,10 +972,7 @@ Returns information about the currently connected ServiceNow instance.
     "version": "2.0.0",
     "description": "Consolidated ServiceNow integration with metadata-driven schema lookups"
   },
-  "instance_info": {
-    "url": "https://dev123.service-now.com",
-    "username": "admin"
-  },
+  "instance_info": {},
   "capabilities": {
     "total_tables": 94,
     "operations": ["create", "read", "update", "query", "schema_lookup"],
@@ -1207,9 +1249,11 @@ ServiceNow enforces rate limits on API calls:
 - `SN-Validate-Configuration` - Validate catalog config
 - `SN-Inspect-Update-Set` - Inspect update set (also in Update Set)
 
-### Batch Operations (2 tools)
+### Batch Operations (4 tools)
 - `SN-Batch-Create` - Create multiple records with references
 - `SN-Batch-Update` - Update multiple records efficiently
+- `SN-Bulk-Update` - Update every record matching an encoded query (dry run first)
+- `SN-Bulk-Delete` - Delete every record matching an encoded query (dry run first)
 
 ### Instance Management (2 tools)
 - `SN-Set-Instance` - Switch to different instance

@@ -29,8 +29,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, WriteHalf};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
+use super::body_budget::{BodyPermit, is_short_method, refused_response};
+use super::expiry::StreamDeadline;
 use super::json_error;
-use super::limits::HttpLimits;
+use super::limits::{HttpLimits, StreamPermit};
+use crate::handler::ChargeLookup;
 use crate::handler::McpHandler;
 
 /// 6.2.0 `keepaliveIntervalMs` default.
@@ -94,7 +97,7 @@ fn is_json_rpc_id(id: &Value) -> bool {
 }
 
 /// `${typeof id}:${id}`.
-fn request_id_key(id: &Value) -> String {
+pub(crate) fn request_id_key(id: &Value) -> String {
     match id {
         Value::String(s) => format!("string:{s}"),
         n => format!("number:{n}"),
@@ -130,10 +133,58 @@ pub(crate) fn cancelled_request_key(m: &Value) -> Option<String> {
 
 #[derive(Default)]
 struct Outstanding {
-    keys: HashSet<String>,
+    /// Each outstanding request, with its byte charge (see `BodyPermit::retain`)
+    /// until its tool handler takes it. The handler holds the charge for as long
+    /// as the call runs, so a call that is still running after the session closed
+    /// stays charged. What nobody took is returned by `finish`, once the engine
+    /// can start no more calls (not at `close`: a request the engine has read but
+    /// not yet started would otherwise lose its charge just before it runs).
+    keys: HashMap<String, Option<BodyPermit>>,
+    /// Charges of requests that were cancelled before their handler took the
+    /// charge. rmcp cancels the request but its handler still starts and runs (a
+    /// tool stops itself when it sees the cancel), so the charge must outlive the
+    /// cancel: the handler takes it from here, and `finish` returns what is left.
+    /// Only charges of requests that may run long are kept, at most one session's
+    /// outstanding cap of them; any other is returned at the cancel.
+    orphans: HashMap<String, BodyPermit>,
     /// Set by `close` under the same lock: no key is reserved after the session's
-    /// accounting was released.
+    /// accounting was released, and the entries left in `keys` no longer count
+    /// against the process-wide outstanding limit.
     closed: bool,
+}
+
+impl Outstanding {
+    /// The handler's side of the charge: a cancelled request's charge first (its
+    /// handler started before any request that reuses the id), else the one the
+    /// request still holds in `keys`.
+    fn take_charge(&mut self, key: &str) -> Option<BodyPermit> {
+        self.orphans
+            .remove(key)
+            .or_else(|| self.keys.get_mut(key).and_then(Option::take))
+    }
+
+    /// Removes request `key`; returns the charge left to drop and whether the
+    /// entry counted against the process-wide limit. On a cancel (`cancelled`) the
+    /// charge of a request that may run long, which no handler took yet, moves to
+    /// `orphans` (at most `orphan_cap` of them) instead of being returned.
+    fn remove(
+        &mut self,
+        key: &str,
+        cancelled: bool,
+        orphan_cap: usize,
+    ) -> Option<(Option<BodyPermit>, bool)> {
+        let mut entry = self.keys.remove(key)?;
+        if cancelled
+            && !self.closed
+            && self.orphans.len() < orphan_cap
+            && entry.as_ref().is_some_and(BodyPermit::may_run_long)
+            && let Some(charge) = entry.take()
+        {
+            self.orphans.insert(key.to_owned(), charge);
+        }
+        // After `close` the entry no longer counts against the limit.
+        Some((entry, !self.closed))
+    }
 }
 
 struct Session {
@@ -147,6 +198,10 @@ struct Session {
     initialized: AtomicBool,
     closed: CancellationToken,
     activity: Notify,
+    /// T-K02: the stream (and with it this session) ends at the credential expiry.
+    deadline: StreamDeadline,
+    /// PS-7: the admission slot, released when the session closes.
+    permit: Mutex<Option<StreamPermit>>,
 }
 
 /// Process-wide request accounting shared by the SSE and Streamable paths.
@@ -229,12 +284,19 @@ impl SseSessions {
             s.remove(&session.id);
         }
         session.closed.cancel();
+        // Exactly when the session ends (LIM-S-06).
+        drop(session.permit.lock().ok().and_then(|mut p| p.take()));
         session.posts.close();
+        // The outstanding requests stop counting against the process-wide limit.
+        // Their byte charges stay: a handler that is running owns its charge, and
+        // `finish` returns the rest once the engine has stopped.
         let n = session.outstanding.lock().map_or(0, |mut o| {
-            o.closed = true;
-            let n = o.keys.len();
-            o.keys.clear();
-            n
+            // Once: `close` runs again from the session task and the stream drop.
+            if std::mem::replace(&mut o.closed, true) {
+                0
+            } else {
+                o.keys.len()
+            }
         });
         self.global.release(n);
         if let Ok(mut c) = session.cancelled.lock() {
@@ -242,13 +304,48 @@ impl SseSessions {
         }
     }
 
-    fn release_outstanding(&self, session: &Session, key: &str) {
-        if session
+    /// The handler's side of the charge: takes the byte charge of request `key`.
+    fn take_charge(session: &Session, key: &str) -> Option<BodyPermit> {
+        session
             .outstanding
             .lock()
-            .is_ok_and(|mut o| o.keys.remove(key))
-        {
-            self.global.release(1);
+            .ok()
+            .and_then(|mut o| o.take_charge(key))
+    }
+
+    /// Returns the byte charges of requests no handler took, once the session's
+    /// engine has stopped and can start no more calls.
+    fn finish(session: &Session) {
+        let left = session.outstanding.lock().map_or_else(
+            |_| (HashMap::new(), HashMap::new()),
+            |mut o| (std::mem::take(&mut o.keys), std::mem::take(&mut o.orphans)),
+        );
+        drop(left);
+    }
+
+    fn release_outstanding(&self, session: &Session, key: &str) {
+        self.release_key(session, key, false);
+    }
+
+    /// The request was cancelled: its slot in the outstanding counts is returned,
+    /// but a charge its handler has not taken yet stays (see `Outstanding::orphans`).
+    fn cancel_outstanding(&self, session: &Session, key: &str) {
+        self.release_key(session, key, true);
+    }
+
+    fn release_key(&self, session: &Session, key: &str, cancelled: bool) {
+        let removed = session.outstanding.lock().ok().and_then(|mut o| {
+            o.remove(
+                key,
+                cancelled,
+                self.limits.max_outstanding_requests_per_session,
+            )
+        });
+        if let Some((charge, counted)) = removed {
+            if counted {
+                self.global.release(1);
+            }
+            drop(charge);
         }
     }
 
@@ -272,6 +369,16 @@ impl SseSessions {
 
     /// `GET /mcp` with `Accept: text/event-stream`.
     pub fn open(self: &Arc<Self>, identity: VerifiedHttpIdentity) -> Response {
+        self.open_with(identity, None)
+    }
+
+    /// [`SseSessions::open`] with the session's admission permit, kept until the
+    /// session is closed and dropped on every refusal path.
+    pub(crate) fn open_with(
+        self: &Arc<Self>,
+        identity: VerifiedHttpIdentity,
+        permit: Option<StreamPermit>,
+    ) -> Response {
         if self.is_shutting_down() {
             return json_error(StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down");
         }
@@ -288,6 +395,8 @@ impl SseSessions {
             initialized: AtomicBool::new(false),
             closed: CancellationToken::new(),
             activity: Notify::new(),
+            deadline: StreamDeadline::new(&identity),
+            permit: Mutex::new(permit),
         });
         {
             let Ok(mut map) = self.sessions.lock() else {
@@ -313,16 +422,31 @@ impl SseSessions {
         }
 
         // Session lifecycle: setup (initialize) deadline, then idle and lifetime.
-        let handler = self.handler.for_session(identity, session.closed.clone());
+        let charges: ChargeLookup = {
+            // Weak: the handler lives as long as rmcp's service, which this
+            // session owns through its writer.
+            let session = Arc::downgrade(&session);
+            Arc::new(move |key: &str| {
+                session
+                    .upgrade()
+                    .and_then(|s| SseSessions::take_charge(&s, key))
+            })
+        };
+        let handler = self
+            .handler
+            .for_session(identity, session.closed.clone(), charges);
         let sessions = self.clone();
         let s = session.clone();
         tokio::spawn(async move {
             let limits = &sessions.limits;
             let lifetime = tokio::time::sleep(limits.session_max_lifetime);
             tokio::pin!(lifetime);
+            let expired = s.deadline.expired();
+            tokio::pin!(expired);
             let running = tokio::select! {
                 r = handler.serve(server_end) => r.ok(),
                 () = tokio::time::sleep(limits.session_setup_timeout) => None,
+                () = &mut expired => None,
                 () = s.closed.cancelled() => None,
             };
             if let Some(running) = running {
@@ -332,6 +456,7 @@ impl SseSessions {
                         () = s.activity.notified() => {}
                         () = tokio::time::sleep(limits.session_idle_timeout) => break,
                         () = &mut lifetime => break,
+                        () = &mut expired => break,
                         () = s.closed.cancelled() => break,
                     }
                 }
@@ -341,6 +466,7 @@ impl SseSessions {
                 let _ = running.cancel().await;
             }
             sessions.close(&s);
+            Self::finish(&s);
         });
 
         // Server → client: one `message` event per JSON-RPC line.
@@ -400,14 +526,17 @@ impl SseSessions {
         r
     }
 
-    /// `POST /mcp?sessionId=<id>`. `body` is the raw request body; `identity` is
-    /// the verified identity of this request.
-    pub async fn post(
+    /// `POST /mcp?sessionId=<id>`. `body` is the raw request body and `permit` its
+    /// admission (held while the request waits for its turn; a request that stays
+    /// outstanding keeps a byte charge until it ends); `identity` is the verified
+    /// identity of this request.
+    pub(crate) async fn post(
         &self,
         session_id: &str,
         identity: &VerifiedHttpIdentity,
         headers: &HeaderMap,
         body: Bytes,
+        permit: BodyPermit,
     ) -> Response {
         let Some(session) = self.get(session_id) else {
             // Recorded deviation (plan §5.3 rule 7): 404, 6.2.0 answered 400.
@@ -417,6 +546,7 @@ impl SseSessions {
         if session.principal != identity.principal {
             return json_error(StatusCode::NOT_FOUND, SESSION_REFUSED);
         }
+        session.deadline.refresh(identity);
         let is_json = headers
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
@@ -464,29 +594,36 @@ impl SseSessions {
             )
                 .into_response();
         }
-        self.dispatch(&session, &message).await
+        self.dispatch(&session, message, permit).await
     }
 
-    async fn dispatch(&self, session: &Session, message: &Value) -> Response {
-        // Only messages rmcp will accept may reserve a slot: rmcp answers malformed
-        // ones without their id, which would never release it (review M3).
-        if serde_json::from_value::<ClientJsonRpcMessage>(message.clone()).is_err() {
-            return json_error(StatusCode::BAD_REQUEST, "Invalid message");
-        }
-        let mut line = message.to_string().into_bytes();
-        if line.len() >= MAX_LINE_BYTES {
-            return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large");
-        }
-        line.push(b'\n');
+    async fn dispatch(
+        &self,
+        session: &Session,
+        message: Value,
+        mut permit: BodyPermit,
+    ) -> Response {
+        // The message is consumed by a function that cannot await, so the `Value`
+        // (many times the size of its text) cannot be alive while the writer lock
+        // is awaited below.
+        let Prepared {
+            line,
+            cancelled,
+            request_key,
+            may_run_long,
+        } = match prepare(message) {
+            Ok(p) => p,
+            Err(refusal) => return *refusal,
+        };
         // F3/C7: the notification reaches rmcp, which cancels the handler and drops
         // its response, so the slot is released now. A response rmcp sent before
         // it saw the cancel is discarded via `cancelled`; that set is bounded and
         // forgets an id once the client reuses it.
-        if let Some(key) = cancelled_request_key(message)
+        if let Some(key) = cancelled
             && session
                 .outstanding
                 .lock()
-                .is_ok_and(|o| o.keys.contains(&key))
+                .is_ok_and(|o| o.keys.contains_key(&key))
         {
             if let Ok(mut c) = session.cancelled.lock() {
                 if c.len() >= self.limits.max_outstanding_requests_per_session {
@@ -494,9 +631,8 @@ impl SseSessions {
                 }
                 c.insert(key.clone());
             }
-            self.release_outstanding(session, &key);
+            self.cancel_outstanding(session, &key);
         }
-        let request_key = json_rpc_request_key(message);
         if let Some(key) = &request_key {
             let Ok(mut o) = session.outstanding.lock() else {
                 return json_error(
@@ -507,18 +643,30 @@ impl SseSessions {
             if o.closed {
                 return json_error(StatusCode::NOT_FOUND, SESSION_REFUSED);
             }
-            if o.keys.contains(key) {
+            if o.keys.contains_key(key) {
                 return json_error(StatusCode::BAD_REQUEST, "Duplicate request id");
             }
-            if o.keys.len() >= self.limits.max_outstanding_requests_per_session
-                || !self.global.reserve()
-            {
+            if o.keys.len() >= self.limits.max_outstanding_requests_per_session {
                 return json_error(
                     StatusCode::TOO_MANY_REQUESTS,
                     "Too many outstanding requests",
                 );
             }
-            o.keys.insert(key.clone());
+            // The request keeps its arguments in memory until its response or
+            // cancel: charge them to the principal's share and the budget. The
+            // count slot of `permit` is returned when this call ends.
+            permit.may_run_long = may_run_long;
+            let charge = match permit.retain() {
+                Ok(c) => c,
+                Err(why) => return refused_response(why),
+            };
+            if !self.global.reserve() {
+                return json_error(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Too many outstanding requests",
+                );
+            }
+            o.keys.insert(key.clone(), Some(charge));
             if let Ok(mut c) = session.cancelled.lock() {
                 c.remove(key);
             }
@@ -531,6 +679,46 @@ impl SseSessions {
         }
         (StatusCode::ACCEPTED, "Accepted").into_response()
     }
+}
+
+/// What `dispatch` needs from a message once it is validated.
+struct Prepared {
+    /// The message as one newline-terminated JSON line.
+    line: Vec<u8>,
+    /// The request a `notifications/cancelled` message cancels.
+    cancelled: Option<String>,
+    /// The key of the request the message is, if it is one.
+    request_key: Option<String>,
+    /// Whether the request may run for long (every method but the short ones).
+    may_run_long: bool,
+}
+
+/// Validates `message` and extracts what the dispatch needs, consuming it. A
+/// refusal is the response to send. Synchronous on purpose: the `Value` is dropped
+/// here, before the caller can wait for anything.
+fn prepare(message: Value) -> Result<Prepared, Box<Response>> {
+    // Only messages rmcp will accept may reserve a slot: rmcp answers malformed
+    // ones without their id, which would never release it (review M3).
+    if serde_json::from_value::<ClientJsonRpcMessage>(message.clone()).is_err() {
+        return Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid message",
+        )));
+    }
+    let mut line = message.to_string().into_bytes();
+    if line.len() >= MAX_LINE_BYTES {
+        return Err(Box::new(json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Request body too large",
+        )));
+    }
+    line.push(b'\n');
+    Ok(Prepared {
+        line,
+        cancelled: cancelled_request_key(&message),
+        request_key: json_rpc_request_key(&message),
+        may_run_long: !is_short_method(message.get("method").and_then(Value::as_str)),
+    })
 }
 
 /// Closes the session when the client drops the event stream.
@@ -606,6 +794,72 @@ mod tests {
             ),
             None
         );
+    }
+
+    // A cancel that overtakes the handler leaves its charge in place: the handler
+    // still starts and takes it, and the slot is free only when the handler ends.
+    // (A request that ends with its response needs none.)
+    #[test]
+    fn a_cancel_before_the_handler_takes_its_charge_keeps_it() {
+        use crate::transport::body_budget::BodyBudget;
+        let limits = HttpLimits {
+            max_outstanding_requests_per_session: 1,
+            ..HttpLimits::default()
+        };
+        let budget = BodyBudget::new(&limits);
+        let who = Principal::Federated {
+            org: "acme".into(),
+            iss: "https://idp.example".into(),
+            sub: "alice".into(),
+        };
+        let charge = |runs_long: bool| {
+            let mut p = budget.try_admit(&who, 100).expect("admit");
+            p.may_run_long = runs_long;
+            p.retain().expect("charge")
+        };
+        let mut o = Outstanding::default();
+        o.keys.insert("number:1".into(), Some(charge(true)));
+        // The cancel arrives first: the key is gone, the charge stays.
+        let (left, counted) = o.remove("number:1", true, 1).expect("known key");
+        assert!(left.is_none() && counted);
+        // The principal's one slot is still taken.
+        assert!(
+            budget
+                .try_admit(&who, 100)
+                .expect("admit")
+                .retain()
+                .is_err()
+        );
+        // The handler starts and takes it; the slot frees when the handler ends.
+        let held = o.take_charge("number:1").expect("orphaned charge");
+        assert!(o.take_charge("number:1").is_none());
+        assert!(
+            budget
+                .try_admit(&who, 100)
+                .expect("admit")
+                .retain()
+                .is_err()
+        );
+        drop(held);
+        let again = budget.try_admit(&who, 100).expect("admit").retain();
+        assert!(again.is_ok());
+        drop(again);
+        // A request that ends with its response is not kept, nor is a charge past
+        // the cap, nor one of a session that closed.
+        o.keys.insert("number:2".into(), Some(charge(false)));
+        let (left, _) = o.remove("number:2", true, 1).expect("known key");
+        assert!(left.is_some() && o.orphans.is_empty());
+        drop(left);
+        o.keys.insert("number:3".into(), Some(charge(true)));
+        o.orphans.insert("number:9".into(), charge(false));
+        let (left, _) = o.remove("number:3", true, 1).expect("known key");
+        assert!(left.is_some());
+        drop(left);
+        o.orphans.clear();
+        o.closed = true;
+        o.keys.insert("number:4".into(), Some(charge(true)));
+        let (left, counted) = o.remove("number:4", true, 1).expect("known key");
+        assert!(left.is_some() && !counted);
     }
 
     // createSlotQueue: one active, bounded waiters, close wakes waiters with false
