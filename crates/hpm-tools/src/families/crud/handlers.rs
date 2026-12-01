@@ -46,6 +46,17 @@ pub trait Api: Send + Sync {
         sys_id: &'a str,
         data: &'a Value,
     ) -> BoxFut<'a, Result<Value, ClientError>>;
+    /// Rows of `table` matching the encoded `query`.
+    fn count_records<'a>(
+        &'a self,
+        table: &'a str,
+        query: &'a str,
+    ) -> BoxFut<'a, Result<u64, ClientError>>;
+    fn delete_record<'a>(
+        &'a self,
+        table: &'a str,
+        sys_id: &'a str,
+    ) -> BoxFut<'a, Result<Value, ClientError>>;
 }
 
 impl Api for PinnedClient {
@@ -78,6 +89,20 @@ impl Api for PinnedClient {
         data: &'a Value,
     ) -> BoxFut<'a, Result<Value, ClientError>> {
         Box::pin(PinnedClient::update_record(self, table, sys_id, data))
+    }
+    fn count_records<'a>(
+        &'a self,
+        table: &'a str,
+        query: &'a str,
+    ) -> BoxFut<'a, Result<u64, ClientError>> {
+        Box::pin(PinnedClient::count_records(self, table, Some(query)))
+    }
+    fn delete_record<'a>(
+        &'a self,
+        table: &'a str,
+        sys_id: &'a str,
+    ) -> BoxFut<'a, Result<Value, ClientError>> {
+        Box::pin(PinnedClient::delete_record(self, table, sys_id))
     }
 }
 
@@ -125,7 +150,12 @@ impl<'a> Progress<'a> {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    async fn notify(&mut self, message: String, current: Option<usize>, total: Option<usize>) {
+    pub(super) async fn notify(
+        &mut self,
+        message: String,
+        current: Option<usize>,
+        total: Option<usize>,
+    ) {
         let mut progress = current.map_or(self.last + 1.0, |c| c as f64);
         if progress <= self.last {
             progress = self.last + 1.0;
@@ -136,12 +166,12 @@ impl<'a> Progress<'a> {
 }
 
 /// 6.2.0 thrown-error text of a client failure (`error.message`).
-fn message(e: &ClientError) -> String {
+pub(super) fn message(e: &ClientError) -> String {
     e.message.clone()
 }
 
 /// Overall outcome of per-op facts.
-fn aggregate(ops: &[OpCompletion]) -> MutationOutcome {
+pub(super) fn aggregate(ops: &[OpCompletion]) -> MutationOutcome {
     let any = |o: MutationOutcome| ops.iter().any(|f| f.outcome == o);
     if ops.is_empty() || ops.iter().all(|f| f.outcome == MutationOutcome::NotSent) {
         MutationOutcome::NotSent
@@ -825,7 +855,7 @@ pub async fn update_record(api: &dyn Api, args: &Value) -> Done {
 }
 
 /// `shouldReport` of `batchCreate` / `batchUpdate`.
-fn should_report(report: bool, index: usize, total: usize) -> bool {
+pub(super) fn should_report(report: bool, index: usize, total: usize) -> bool {
     if !report {
         return false;
     }
@@ -844,16 +874,16 @@ fn should_report(report: bool, index: usize, total: usize) -> bool {
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
-fn percentage(done: usize, total: usize) -> u64 {
+pub(super) fn percentage(done: usize, total: usize) -> u64 {
     ((done as f64 / total as f64) * 100.0 + 0.5).floor() as u64
 }
 
-fn elapsed_ms(start: Instant) -> u64 {
+pub(super) fn elapsed_ms(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Facts for a batch whose element `i` ran with `outcome` and later ones never ran.
-fn facts(done: &[MutationOutcome], total: usize) -> Vec<OpCompletion> {
+pub(super) fn facts(done: &[MutationOutcome], total: usize) -> Vec<OpCompletion> {
     (0..total)
         .map(|op_index| OpCompletion {
             op_index,

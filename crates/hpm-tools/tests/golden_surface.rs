@@ -14,7 +14,8 @@
 //!   order, name, description, schema); a golden tool no family registers yet is
 //!   lane-pending; each recorded tool is replaced by its entry in the 7.0 list
 //!   (`fixtures/tools-list-7.0.json`: D-05 annotation hints and owner text
-//!   corrections, checked against 6.2.0 by `tests/tools_list.rs`);
+//!   corrections, checked against 6.2.0 by `tests/tools_list.rs`), and the tools
+//!   added after 6.2.0 (`SN-Bulk-*`, no recorded entry) are inserted from it;
 //! - a `tools/call` of a golden tool no family registers: lane-pending, must be
 //!   `-32602 Unknown tool`;
 //! - resources while the composition serves none (lane E pending): `resources/list`
@@ -23,6 +24,7 @@
 #[allow(dead_code, reason = "support is shared with golden_tools.rs")]
 mod support;
 
+use hpm_tools::tool_order::{ADDED_AFTER_6_2_0, TOOLS_LIST_ORDER};
 use serde_json::{Value, json};
 use support::harness::{self, World};
 
@@ -150,7 +152,8 @@ fn deviation(id: &str, i: usize, method: &str, params: &Value) -> Option<&'stati
     })
 }
 
-/// The recorded `tools/list` entries swapped for their 7.0 versions (same order).
+/// The recorded `tools/list` entries swapped for their 7.0 versions (same order),
+/// plus the tools added after 6.2.0 (no recorded entry) at their list position.
 fn as_7_0(tools: &Value) -> Vec<Value> {
     let path: std::path::PathBuf = [
         env!("CARGO_MANIFEST_DIR"),
@@ -165,17 +168,31 @@ fn as_7_0(tools: &Value) -> Vec<Value> {
         serde_json::from_str(&std::fs::read_to_string(path).expect("tools-list-7.0.json"))
             .expect("7.0 list");
     let list = list["tools"].as_array().expect("7.0 tools");
-    tools
+    let find = |name: &Value| {
+        list.iter()
+            .find(|n| n["name"] == *name)
+            .unwrap_or_else(|| panic!("{name} not in tools-list-7.0.json"))
+            .clone()
+    };
+    let mut out: Vec<Value> = tools
         .as_array()
         .into_iter()
         .flatten()
-        .map(|t| {
-            list.iter()
-                .find(|n| n["name"] == t["name"])
-                .unwrap_or_else(|| panic!("{} not in tools-list-7.0.json", t["name"]))
-                .clone()
-        })
-        .collect()
+        .map(|t| find(&t["name"]))
+        .collect();
+    for added in ADDED_AFTER_6_2_0 {
+        let at = TOOLS_LIST_ORDER
+            .iter()
+            .position(|n| *n == added)
+            .expect("added tool is in the list order");
+        let after = out
+            .iter()
+            .position(|t| at > 0 && t["name"] == TOOLS_LIST_ORDER[at - 1]);
+        if let Some(after) = after {
+            out.insert(after + 1, find(&json!(added)));
+        }
+    }
+    out
 }
 
 fn diff(problems: &mut Vec<String>, at: String, got: &Value, want: &Value) {
@@ -261,6 +278,13 @@ async fn check(world: &World, file: &std::path::Path) -> Vec<String> {
                     let text = text.replacen(
                         "\"instance_info\": {\n    \"url\": \"{{INSTANCE_URL}}\",\n    \"username\": \"golden.user\"\n  }",
                         "\"instance_info\": {}",
+                        1,
+                    );
+                    // 7.3 added tools after 6.2.0 (`ADDED_AFTER_6_2_0`); the resource
+                    // reports the registered tool count.
+                    let text = text.replacen(
+                        "\"tools\": 60",
+                        &format!("\"tools\": {}", TOOLS_LIST_ORDER.len()),
                         1,
                     );
                     want_response["result"]["contents"][0]["text"] = json!(text);

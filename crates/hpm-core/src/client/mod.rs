@@ -651,6 +651,30 @@ fn records_path(table: &str, query: &RecordQuery) -> Result<String, ClientError>
     ))
 }
 
+/// Aggregate API path counting the rows of `table` that match `query`.
+fn stats_count_path(table: &str, query: Option<&str>) -> Result<String, ClientError> {
+    let mut pairs: Vec<(&str, &str)> = vec![("sysparm_count", "true")];
+    if let Some(q) = query.filter(|q| !q.is_empty()) {
+        pairs.push(("sysparm_query", q));
+    }
+    Ok(format!(
+        "/api/now/stats/{}?{}",
+        path_segment(table, "table")?,
+        form_encode(&pairs)
+    ))
+}
+
+/// Row count of an Aggregate API answer (`result.stats.count`, a decimal string).
+fn stats_count_of(data: &Value) -> Result<u64, ClientError> {
+    let count = data.pointer("/result/stats/count");
+    count
+        .and_then(|c| match c {
+            Value::String(s) => s.trim().parse::<u64>().ok(),
+            other => other.as_u64(),
+        })
+        .ok_or_else(|| ClientError::plain("Aggregate API response carried no record count"))
+}
+
 /// `getRecord` path.
 fn record_path(table: &str, sys_id: &str, params: &RecordParams) -> Result<String, ClientError> {
     let mut pairs: Vec<(&str, &str)> = Vec::new();

@@ -4,7 +4,8 @@
     "revision": 2,
     "change_log": [
       "r2 (2026-11-13): TABLE_RULE steps 3-4 replaced by the per-instance dictionary-derived table-level rule (fail closed for unknown / missing-from-sys_db_object / failed load); added cache_and_refresh. Execute: added sys_variable_value, moved sys_rest_message, sys_rest_message_fn, sys_soap_message to admin, downgraded sp_page and sys_report to write; prefixes: added sys_pd_*, dropped sys_ux_* and the sys_security_*_script placeholder. Admin: removed nonexistent sys_credentials, added privilege tables, password/password2 field rule, replaced the sys_user_* prefix with an exact list, sys_dictionary/sys_db_object exact-only, sys_properties all keys. Fixed SN-Create-Activity (script goes to wf_activity.input) and SN-Create-Workflow (condition is `conditions`; on_cancel is the script) notes. sys_ws_definition and ecc_agent left as OPEN owner questions. Per-tool access classes unchanged (29 read / 23 write / 6 execute / 2 admin).",
-      "r1 (2026-11-13): initial 60-tool classification (D05)."
+      "r1 (2026-11-13): initial 60-tool classification (D05).",
+      "7.3: rows added for SN-Bulk-Update and SN-Bulk-Delete (62 tools; revision unchanged, the 60 6.2.0 rows are untouched)."
     ],
     "lane": "D05ToolClassification",
     "source_fixture": "/tmp/hpm-specs/happy-platform-mcp-tools-list-6.2.0.json (60 tools)",
@@ -59,6 +60,8 @@
       "SN-Update-Record",
       "SN-Batch-Create",
       "SN-Batch-Update",
+      "SN-Bulk-Delete",
+      "SN-Bulk-Update",
       "SN-Move-Records-To-Update-Set"
     ],
     "statement": "effective_class = max(base_class, class(table), class(fields written), class(values written)); order read < write < execute < admin. Batch tools take the max over every operation. Mismatch with the principal's granted class => deny before any HTTP call.",
@@ -70,7 +73,7 @@
       "5. Value rule: any written string value whose trimmed text starts with \"javascript:\" (reference qualifiers, dynamic defaults, dynamic filters) or contains \"<g:evaluate\" / \"${\" Jelly/script markers => execute.",
       "6. sys_update_xml / sys_remote_update_set: writing payload/name/type/action/target_name => execute (committing/previewing applies arbitrary records incl. scripts); writing ONLY the update_set pointer (SN-Move-Records-To-Update-Set) => write.",
       "7. Privilege/credential tables => admin (proposed; owner decision 3): the exact list and prefixes below, plus any table (own or inherited field) with a sys_dictionary internal_type of password or password2 (73 tables excluding var__m_* on PDI dev451274; exec-table-verification.md section 4). class = max over ancestors, except sys_dictionary and sys_db_object, which match exact-only (otherwise the 60 var_dictionary-derived variable tables would become admin; default applied, owner may override). sys_properties: every write is admin, with no key pattern matching.",
-      "8. Delete is not exposed by any of the 60 tools; if added later it must carry its own rule."
+      "8. Delete: SN-Bulk-Delete (7.3; the 60 tools of 6.2.0 expose none) uses the same table rule as a write (Action::Delete on an execute-class, admin or unknown table escalates identically) over the table and the query predicate fields."
     ],
     "execute_tables_exact": [
       "sys_trigger",
@@ -474,6 +477,58 @@
         "src/servicenow-client.js:2572"
       ],
       "notes": "stop_on_error default false => partial application by default",
+      "uncertain": null
+    },
+    {
+      "name": "SN-Bulk-Delete",
+      "access_class": "write",
+      "table_escalation": "TABLE_RULE (table and query predicate fields; deleting an execute-class or unknown table escalates like writing it)",
+      "side_effect": "instance-data",
+      "output_class": "record-data",
+      "output_justification": "dry run returns the match count and up to 5 sample records (sys_id plus number/name/short_description when present); a real run returns counts and sys_ids only; progress carries error.message",
+      "dp_output_class": "records",
+      "retry": "never",
+      "retry_condition": null,
+      "annotation_hints": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "data_channels": {
+        "result": "yes",
+        "errors": "sn-error-text",
+        "progress": "yes (error.message)",
+        "logs": "no"
+      },
+      "cites": [],
+      "notes": "7.3 addition, no 6.2.0 counterpart. Query-driven delete: two-step (dry_run default true, then dry_run false with expected_count), at most 1000 records per call, one request per record with no rollback; retry never (an ambiguous completion is Unknown and is never replayed)",
+      "uncertain": null
+    },
+    {
+      "name": "SN-Bulk-Update",
+      "access_class": "write",
+      "table_escalation": "TABLE_RULE (table, query predicate fields and, for updates, the fields and values written)",
+      "side_effect": "instance-data",
+      "output_class": "record-data",
+      "output_justification": "dry run returns the match count and up to 5 sample records (sys_id plus number/name/short_description when present); a real run returns counts and sys_ids only; progress carries error.message",
+      "dp_output_class": "records",
+      "retry": "never",
+      "retry_condition": null,
+      "annotation_hints": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "data_channels": {
+        "result": "yes",
+        "errors": "sn-error-text",
+        "progress": "yes (error.message)",
+        "logs": "no"
+      },
+      "cites": [],
+      "notes": "7.3 addition, no 6.2.0 counterpart. Query-driven update: two-step (dry_run default true, then dry_run false with expected_count), at most 1000 records per call, one request per record with no rollback; retry never (an ambiguous completion is Unknown and is never replayed)",
       "uncertain": null
     },
     {

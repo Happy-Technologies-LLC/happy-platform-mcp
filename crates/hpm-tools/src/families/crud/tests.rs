@@ -1,5 +1,5 @@
 //! Handler branches the goldens do not cover (most lane A tools have one or two
-//! goldens): error texts, batch partial outcomes, progress, schema fallbacks.
+//! goldens): error texts, batch and bulk partial outcomes, progress, schema fallbacks.
 
 use std::sync::Mutex;
 
@@ -78,6 +78,25 @@ impl Api for Fake {
         _: &'a Value,
     ) -> BoxFut<'a, Result<Value, ClientError>> {
         self.next(format!("PUT {table}/{sys_id}"))
+    }
+    fn count_records<'a>(
+        &'a self,
+        table: &'a str,
+        query: &'a str,
+    ) -> BoxFut<'a, Result<u64, ClientError>> {
+        let answer = self.next(format!("COUNT {table} q={query}"));
+        Box::pin(async move {
+            answer
+                .await
+                .map(|v| v.as_u64().expect("scripted count is a number"))
+        })
+    }
+    fn delete_record<'a>(
+        &'a self,
+        table: &'a str,
+        sys_id: &'a str,
+    ) -> BoxFut<'a, Result<Value, ClientError>> {
+        self.next(format!("DELETE {table}/{sys_id}"))
     }
 }
 
@@ -539,6 +558,312 @@ fn every_lane_a_tool_registers_with_its_d05_class() {
     let family = FamilyDeps::new(clients, config, store);
     let mut registry = ToolRegistry::new().expect("registry");
     super::register(&mut registry, &family).expect("register");
-    assert_eq!(registry.tools().len(), 11);
+    assert_eq!(registry.tools().len(), 13);
     assert!(registry.tools().iter().all(|t| t.needs_instance));
+}
+
+// ---- SN-Bulk-Update / SN-Bulk-Delete ----
+
+fn hex_id(n: usize) -> String {
+    format!("{n:032x}")
+}
+
+fn id_rows(ids: &[String]) -> Value {
+    Value::Array(ids.iter().map(|id| json!({"sys_id": id})).collect())
+}
+
+async fn bulk(
+    delete: bool,
+    fake: &Fake,
+    args: &Value,
+    cancelled: bool,
+) -> (Done, Vec<(f64, Option<f64>, String)>) {
+    let seen: Emitted = Mutex::default();
+    let emit = |p: f64, t: Option<f64>, m: String| -> BoxFut<'_, ()> {
+        seen.lock().expect("lock").push((p, t, m));
+        Box::pin(async {})
+    };
+    let mut progress = Progress::new(&emit);
+    let is_cancelled = move || cancelled;
+    let done = if delete {
+        super::bulk::bulk_delete(fake, args, &mut progress, &is_cancelled).await
+    } else {
+        super::bulk::bulk_update(fake, args, &mut progress, &is_cancelled).await
+    };
+    let seen = seen.lock().expect("lock").clone();
+    (done, seen)
+}
+
+fn update_args(extra: Value) -> Value {
+    let mut args = json!({"table": "incident", "query": "active=true", "data": {"state": "7"}});
+    args.as_object_mut()
+        .expect("object")
+        .extend(extra.as_object().expect("object").clone());
+    args
+}
+
+fn writes(fake: &Fake) -> Vec<String> {
+    fake.calls()
+        .into_iter()
+        .filter(|c| c.starts_with("PUT ") || c.starts_with("DELETE ") || c.starts_with("POST "))
+        .collect()
+}
+
+#[tokio::test]
+async fn bulk_dry_run_reports_count_and_sample_without_writing() {
+    let fake = Fake::new(vec![
+        Ok(json!(3)),
+        Ok(json!([
+            {"sys_id": ID1, "number": "INC1", "short_description": "a", "name": ""},
+            {"sys_id": ID2, "number": "INC2"}
+        ])),
+    ]);
+    let (done, _) = bulk(false, &fake, &update_args(json!({})), false).await;
+    let text = ok_text(&done);
+    assert!(
+        text.starts_with("Dry run: 3 records in incident match the query."),
+        "{text}"
+    );
+    assert!(text.contains("INC1") && text.contains(ID2), "{text}");
+    assert!(
+        text.contains(r#"{"dry_run":false,"expected_count":3}"#),
+        "{text}"
+    );
+    assert!(text.contains("ignores unknown fields"), "{text}");
+    assert_eq!(done.outcome, MutationOutcome::NotAMutation);
+    assert!(writes(&fake).is_empty());
+    assert_eq!(
+        fake.calls(),
+        [
+            "COUNT incident q=active=true",
+            "GET incident q=active=true l=5 f=sys_id,number,name,short_description o=- ob=sys_id"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn bulk_real_run_without_expected_count_is_refused_before_any_request() {
+    let fake = Fake::new(vec![]);
+    for delete in [false, true] {
+        let (done, _) = bulk(
+            delete,
+            &fake,
+            &update_args(json!({"dry_run": false})),
+            false,
+        )
+        .await;
+        assert!(
+            err_text(&done).contains("expected_count is required"),
+            "{}",
+            err_text(&done)
+        );
+        assert_eq!(done.outcome, MutationOutcome::NotSent);
+    }
+    assert!(fake.calls().is_empty());
+}
+
+#[tokio::test]
+async fn bulk_count_mismatch_is_refused_with_zero_writes() {
+    let fake = Fake::new(vec![Ok(json!(4))]);
+    let args = update_args(json!({"dry_run": false, "expected_count": 3}));
+    let (done, _) = bulk(false, &fake, &args, false).await;
+    let text = err_text(&done);
+    assert!(
+        text.contains("matches 4 records") || text.contains("now matches 4"),
+        "{text}"
+    );
+    assert!(
+        text.contains("expected_count is 3") && text.contains("Nothing was changed"),
+        "{text}"
+    );
+    assert_eq!(done.outcome, MutationOutcome::NotSent);
+    assert_eq!(fake.calls(), ["COUNT incident q=active=true"]);
+}
+
+#[tokio::test]
+async fn bulk_collected_set_that_differs_from_expected_count_is_refused() {
+    let fake = Fake::new(vec![Ok(json!(2)), Ok(id_rows(&[hex_id(1)]))]);
+    let args = update_args(json!({"dry_run": false, "expected_count": 2}));
+    let (done, _) = bulk(false, &fake, &args, false).await;
+    let text = err_text(&done);
+    assert!(
+        text.contains("returned 1 sys_ids but expected_count is 2"),
+        "{text}"
+    );
+    assert_eq!(done.outcome, MutationOutcome::NotSent);
+    assert!(writes(&fake).is_empty());
+}
+
+#[tokio::test]
+async fn bulk_over_the_cap_is_refused_in_dry_run_and_real_run() {
+    for extra in [json!({}), json!({"dry_run": false, "expected_count": 1000})] {
+        let fake = Fake::new(vec![Ok(json!(1001))]);
+        let (done, _) = bulk(true, &fake, &update_args(extra), false).await;
+        let text = err_text(&done);
+        assert!(
+            text.contains("matches 1001 records") && text.contains("Narrow the query"),
+            "{text}"
+        );
+        assert_eq!(done.outcome, MutationOutcome::NotSent);
+        assert_eq!(fake.calls().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn bulk_rejects_blank_query_and_sys_id_or_empty_data_before_any_request() {
+    let fake = Fake::new(vec![]);
+    for (delete, args, needle) in [
+        (
+            false,
+            update_args(json!({"query": "  \t"})),
+            "query must be",
+        ),
+        (true, update_args(json!({"query": ""})), "query must be"),
+        (
+            false,
+            update_args(json!({"data": {"sys_id": ID1, "state": "7"}})),
+            "must not contain sys_id",
+        ),
+        (
+            false,
+            update_args(json!({"data": {}})),
+            "at least one field",
+        ),
+        (
+            false,
+            update_args(json!({"expected_count": 1001})),
+            "expected_count must be",
+        ),
+        (false, update_args(json!({"table": "bad table"})), "table"),
+    ] {
+        let (done, _) = bulk(delete, &fake, &args, false).await;
+        let text = err_text(&done);
+        assert!(text.contains(needle), "{args}: {text}");
+        assert_eq!(done.outcome, MutationOutcome::NotSent);
+    }
+    assert!(fake.calls().is_empty());
+}
+
+#[tokio::test]
+async fn bulk_delete_deletes_exactly_the_collected_ids_in_order() {
+    let ids: Vec<String> = (1..=3).map(hex_id).collect();
+    let fake = Fake::new(vec![
+        Ok(json!(3)),
+        Ok(id_rows(&ids)),
+        Ok(json!({})),
+        Ok(json!({})),
+        Ok(json!({})),
+    ]);
+    let args = json!({"table": "incident", "query": "active=false", "dry_run": false, "expected_count": 3});
+    let (done, seen) = bulk(true, &fake, &args, false).await;
+    assert_eq!(
+        writes(&fake),
+        ids.iter()
+            .map(|id| format!("DELETE incident/{id}"))
+            .collect::<Vec<_>>()
+    );
+    let text = ok_text(&done);
+    assert!(
+        text.starts_with("Bulk delete completed:") && text.contains("\"deleted_count\": 3"),
+        "{text}"
+    );
+    assert_eq!(done.outcome, MutationOutcome::Committed);
+    assert_eq!(done.ops.len(), 1);
+    assert!(
+        seen.iter()
+            .any(|(_, _, m)| m.starts_with("Complete: all 3 records deleted"))
+    );
+}
+
+#[tokio::test]
+async fn bulk_collects_every_page_before_the_first_write() {
+    let ids: Vec<String> = (1..=501).map(hex_id).collect();
+    let mut answers = vec![
+        Ok(json!(501)),
+        Ok(id_rows(&ids[..500])),
+        Ok(id_rows(&ids[500..])),
+    ];
+    answers.extend((0..501).map(|_| Ok(json!({}))));
+    let fake = Fake::new(answers);
+    let args = update_args(json!({"dry_run": false, "expected_count": 501, "progress": false}));
+    let (done, _) = bulk(false, &fake, &args, false).await;
+    let calls = fake.calls();
+    assert_eq!(calls[0], "COUNT incident q=active=true");
+    assert_eq!(
+        calls[1],
+        "GET incident q=active=true l=500 f=sys_id o=0 ob=sys_id"
+    );
+    assert_eq!(
+        calls[2],
+        "GET incident q=active=true l=500 f=sys_id o=500 ob=sys_id"
+    );
+    assert!(calls[3..].iter().all(|c| c.starts_with("PUT incident/")));
+    assert_eq!(calls.len(), 3 + 501);
+    assert_eq!(calls[3], format!("PUT incident/{}", ids[0]));
+    assert_eq!(calls[503], format!("PUT incident/{}", ids[500]));
+    assert!(ok_text(&done).contains("\"updated_count\": 501"));
+}
+
+#[tokio::test]
+async fn bulk_stop_on_error_reports_what_already_changed() {
+    let ids: Vec<String> = (1..=3).map(hex_id).collect();
+    let fake = Fake::new(vec![
+        Ok(json!(3)),
+        Ok(id_rows(&ids)),
+        Ok(json!({})),
+        Err(http(403, "403 ACL exception")),
+    ]);
+    let args = update_args(json!({"dry_run": false, "expected_count": 3, "stop_on_error": true}));
+    let (done, _) = bulk(false, &fake, &args, false).await;
+    assert_eq!(writes(&fake).len(), 2);
+    let text = err_text(&done);
+    assert!(
+        text.contains("stopped at the first error")
+            && text.contains("1 records were not attempted"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("\"updated_sys_ids\": [\n    \"{}\"", ids[0])),
+        "{text}"
+    );
+    assert!(
+        text.contains(&ids[1]) && text.contains("403 ACL exception"),
+        "{text}"
+    );
+    assert!(text.contains("Do not re-run this call blindly"), "{text}");
+    assert_eq!(done.outcome, MutationOutcome::PartiallyCommitted);
+}
+
+#[tokio::test]
+async fn bulk_continues_past_failures_by_default_and_lists_them() {
+    let ids: Vec<String> = (1..=3).map(hex_id).collect();
+    let fake = Fake::new(vec![
+        Ok(json!(3)),
+        Ok(id_rows(&ids)),
+        Err(http(404, "404 gone")),
+        Ok(json!({})),
+        Ok(json!({})),
+    ]);
+    let args = json!({"table": "incident", "query": "active=false", "dry_run": false, "expected_count": 3});
+    let (done, _) = bulk(true, &fake, &args, false).await;
+    assert_eq!(writes(&fake).len(), 3);
+    let text = err_text(&done);
+    assert!(
+        text.contains("completed with errors")
+            && text.contains("\"deleted_count\": 2")
+            && text.contains("404 gone"),
+        "{text}"
+    );
+    assert_eq!(done.outcome, MutationOutcome::PartiallyCommitted);
+}
+
+#[tokio::test]
+async fn bulk_cancellation_before_any_write_is_a_clean_cancel() {
+    let ids: Vec<String> = (1..=2).map(hex_id).collect();
+    let fake = Fake::new(vec![Ok(json!(2))]);
+    let args = update_args(json!({"dry_run": false, "expected_count": 2}));
+    let (done, _) = bulk(false, &fake, &args, true).await;
+    assert!(matches!(done.result, Err(ToolError::Cancelled)));
+    assert!(writes(&fake).is_empty());
+    drop(ids);
 }

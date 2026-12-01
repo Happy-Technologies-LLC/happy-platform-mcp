@@ -210,11 +210,11 @@ mod tests {
         for row in SET.iter() {
             registry.register_tool(from_row(row)).expect(&row.name);
         }
-        assert_eq!(registry.tools().len(), 60);
+        assert_eq!(registry.tools().len(), 62);
     }
 
     #[test]
-    fn listing_follows_6_2_0_source_order_and_carries_d05_hints() {
+    fn listing_follows_the_list_order_and_carries_d05_hints() {
         let mut registry = ToolRegistry::new().expect("registry");
         let rows: Vec<_> = SET.iter().collect();
         for row in &rows {

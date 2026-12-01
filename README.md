@@ -8,7 +8,7 @@
   <strong>Model Context Protocol Server for the ServiceNow&reg; Platform</strong></p>
 
 <p align="center">
-  A metadata-driven MCP server with 60 tools that work on any table, built-in schema for 94 core tables, multi-instance support, natural language search, and local script development.
+  A metadata-driven MCP server with 62 tools that work on any table, built-in schema for 94 core tables, multi-instance support, natural language search, and local script development.
 </p>
 
 <p align="center">
@@ -67,7 +67,7 @@ If you find this project useful, consider supporting its development. Contributi
 - **OAuth 2.0 & Basic Auth** — Per-instance Client Credentials, Resource Owner Password Credentials, and per-user Authorization Code with PKCE
 - **Intelligent Schema Discovery** — Automatically discovers table structures and relationships at runtime
 - **Any Table** — Generic tools work on any table, with built-in schema metadata for 94 core tables across ITSM, CMDB, Service Catalog, Platform Development, and Flow Designer
-- **60 MCP Tools** — Generic CRUD operations that work on any table, plus specialized convenience tools
+- **62 MCP Tools** — Generic CRUD operations that work on any table, plus specialized convenience tools
 - **Batch Operations** — 43+ parallel operations tested successfully
 - **Local Script Development** — Sync scripts with Git, watch mode for continuous development
 - **Natural Language Search** — Query using plain English instead of encoded queries
@@ -108,7 +108,7 @@ node src/cli.js instance list
 
 ### Install 7.0 (preview)
 
-7.0 is a Rust rewrite with the same 60 tools. It is released on the npm `next` channel first; `latest` and the Docker `:latest` tag stay on 6.x until 7.0 is promoted, so everything above keeps working unchanged. 7.0 needs a one-time step for credentials saved by 6.x and changes a few behaviours: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
+7.0 is a Rust rewrite with the same 60 tools as 6.2.0 (62 with the two bulk tools added in 7.3). It is released on the npm `next` channel first; `latest` and the Docker `:latest` tag stay on 6.x until 7.0 is promoted, so everything above keeps working unchanged. 7.0 needs a one-time step for credentials saved by 6.x and changes a few behaviours: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
 
 ```bash
 # npm (Node is only needed to run the small launcher; 7.0 itself is a native binary)
@@ -346,7 +346,7 @@ await Promise.all([
 | **ATF Testing** | 5 | Run ATF tests and suites via the CI/CD REST API, poll progress, read results and logs |
 | **Script Sync** | 3 | Sync scripts with local files, watch mode |
 | **Workflows** | 4 | Create workflows, activities, transitions |
-| **Batch** | 2 | Batch create/update across tables |
+| **Batch** | 4 | Batch create/update across tables; bulk update/delete of every record matching a query (dry run first, at most 1000 records) |
 | **Schema** | 3 | Table schemas, field info, relationships |
 | **Service Catalog** | 4 | Browse, inspect, and submit catalog forms |
 | **ServiceNow Docs** | 5 | Discover, sync, search, and retrieve official ServiceNowDocs markdown |
@@ -374,6 +374,9 @@ SN-Set-Update-Set
 
 SN-Batch-Update
 { "updates": [{ "table": "incident", "sys_id": "id1", "data": { "state": 2 } }] }
+
+SN-Bulk-Update
+{ "table": "incident", "query": "active=true^priority=5", "data": { "state": 7 } }
 
 SN-Catalog-Search-Items
 { "keyword": "VPN access" }
@@ -704,7 +707,7 @@ DEBUG=true npm run dev
 
 ## Telemetry (opt-in, off by default)
 
-The server sends nothing unless you turn it on. If you want to help us see which of the 60 tools people actually use, set:
+The server sends nothing unless you turn it on. If you want to help us see which of the 62 tools people actually use, set:
 
 ```bash
 HAPPY_MCP_TELEMETRY=on

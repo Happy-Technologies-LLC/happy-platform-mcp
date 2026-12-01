@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::http::Method;
 use super::{
     ClientError, RecordParams, RecordQuery, ServiceNowClient, State, record_path, records_path,
-    result_of, table_path,
+    result_of, stats_count_of, stats_count_path, table_path,
 };
 
 /// Cheap to clone. Obtain with [`ServiceNowClient::pinned`] or, in tools,
@@ -131,5 +131,22 @@ impl PinnedClient {
     ) -> Result<Value, ClientError> {
         let path = table_path(table, Some(sys_id))?;
         Ok(result_of(self.rest(Method::Put, &path, Some(data)).await?))
+    }
+
+    /// Rows of `table` matching the encoded `query` (Aggregate API count; no
+    /// row limit, no row data).
+    pub async fn count_records(
+        &self,
+        table: &str,
+        query: Option<&str>,
+    ) -> Result<u64, ClientError> {
+        let path = stats_count_path(table, query)?;
+        stats_count_of(&self.rest(Method::Get, &path, None).await?)
+    }
+
+    pub async fn delete_record(&self, table: &str, sys_id: &str) -> Result<Value, ClientError> {
+        let path = table_path(table, Some(sys_id))?;
+        self.rest(Method::Delete, &path, None).await?;
+        Ok(serde_json::json!({"success": true}))
     }
 }
