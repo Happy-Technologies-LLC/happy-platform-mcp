@@ -454,7 +454,7 @@ jobs:
     # use "always() && ..." to allow us to wait for all publish jobs while
     # still allowing individual publish jobs to skip themselves (for prereleases).
     # "host" however must run to completion, no skipping allowed!
-    if: ${{ always() && needs.host.result == 'success' && needs.custom-release-supply-chain.result == 'success' && needs.custom-publish-npm.result == 'success' && needs.custom-publish-image.result == 'success' }}
+    if: ${{ always() && needs.host.result == 'success' && needs.custom-release-supply-chain.result == 'success' && (needs.custom-publish-npm.result == 'success' || (needs.custom-publish-npm.result == 'skipped' && fromJson(needs.plan.outputs.val).announcement_is_prerelease && !fromJson(needs.plan.outputs.val).publish_prereleases)) && (needs.custom-publish-image.result == 'success' || (needs.custom-publish-image.result == 'skipped' && fromJson(needs.plan.outputs.val).announcement_is_prerelease && !fromJson(needs.plan.outputs.val).publish_prereleases)) }}
     runs-on: "ubuntu-22.04"
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

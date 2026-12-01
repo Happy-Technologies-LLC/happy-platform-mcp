@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Release: the `announce` job of `release.yml` now runs for a prerelease tag. It still requires `host` and `custom-release-supply-chain` to succeed, and each of `custom-publish-npm` / `custom-publish-image` to succeed or to have been skipped by the prerelease rule (`announcement_is_prerelease && !publish_prereleases`, the same condition those jobs use); any other skip, a failure or a cancellation still blocks it. Before, the by-design skip of the publish jobs also skipped `announce`, so a prerelease (for example `v7.2.5-rc.1`) stayed a draft GitHub release. The fix is in `scripts/release/gen-dist-ci.sh`; `release.yml` is regenerated.
+
 ## 7.2.5-rc.1 - 2026-11-30 (GitHub prerelease only: proves macOS signing in CI; npm, image and MCP registry are not published)
 
 ### Added
