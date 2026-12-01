@@ -7,9 +7,10 @@
 # CI (.github/workflows/release-lint.yml) runs `--check`, so hand edits to release.yml fail.
 #
 # Prerelease tags (e.g. v7.1.0-rc.1) are a dry run BY DESIGN: dist skips homebrew/npm/image for
-# prereleases, so `announce` (which requires every channel to succeed) is skipped and the GitHub
-# Release stays a DRAFT, with archives, SBOMs and signatures attached for inspection.
-# Delete it afterwards: gh release delete <tag> --cleanup-tag (owner/lead only).
+# prereleases, but `announce` still runs once host and supply-chain succeeded (a publish job's skip
+# is accepted only for that by-design prerelease case), so the GitHub prerelease is undrafted with
+# archives, SBOMs and signatures attached for inspection. Homebrew runs after announce (skipped for
+# prereleases). Delete the prerelease afterwards if unwanted: gh release delete <tag> --cleanup-tag.
 #
 # Usage: scripts/release/gen-dist-ci.sh [--check]
 #   --check  regenerate into a temp file and diff against the committed workflow (exit 1 on drift)
@@ -60,9 +61,13 @@ p('supply chain needs host', 1, sub { $y =~ s{^(  custom-release-supply-chain:\n
 p('homebrew environment', 1, sub { $y =~ s{^(  publish-homebrew-formula:\n)}{$1    environment: release\n}m });
 # 7. The release is created as a draft + prerelease.
 p('draft+prerelease create', 1, sub { $y =~ s{gh release create "\$\{\{ needs\.plan\.outputs\.tag \}\}" --target "\$RELEASE_COMMIT" \$PRERELEASE_FLAG }{gh release create "\${{ needs.plan.outputs.tag }}" --draft --prerelease --target "\$RELEASE_COMMIT" } });
-# 8. announce undrafts only after supply chain and EVERY publish job succeeded (no "skipped is ok");
-#    the release stays a prerelease until promote.yml (owner-approved promotion to latest).
-p('announce strict if', 1, sub { $y =~ s{(\n  announce:\n(?:    .*\n|      .*\n)*?)    if: [^\n]*\n}{$1    if: \${{ always() && needs.host.result == 'success' && needs.custom-release-supply-chain.result == 'success' && needs.custom-publish-npm.result == 'success' && needs.custom-publish-image.result == 'success' }}\n}s });
+# 8. announce undrafts only after supply chain and EVERY publish job succeeded. A publish job may be
+#    skipped ONLY for the by-design prerelease skip (the exact condition those jobs use in their `if:`:
+#    announcement_is_prerelease && !publish_prereleases); any other skip, failure or cancellation blocks
+#    announce (fail closed). The release stays a prerelease until promote.yml (owner-approved promotion).
+my $pub_ok = "(needs.%s.result == 'success' || (needs.%s.result == 'skipped' && fromJson(needs.plan.outputs.val).announcement_is_prerelease && !fromJson(needs.plan.outputs.val).publish_prereleases))";
+my $announce_if = "\${{ always() && needs.host.result == 'success' && needs.custom-release-supply-chain.result == 'success' && " . join(' && ', map { sprintf($pub_ok, $_, $_) } qw(custom-publish-npm custom-publish-image)) . " }}";
+p('announce strict if', 1, sub { $y =~ s{(\n  announce:\n(?:    .*\n|      .*\n)*?)    if: [^\n]*\n}{$1    if: $announce_if\n}s });
 p('announce undraft step', 1, sub { $y =~ s{(\n  announce:\n.*?    steps:\n)      - uses: actions/checkout@[0-9a-f]{40}\n        with:\n          persist-credentials: false\n          submodules: recursive\n}{$1      - name: Publish the draft release (stays a prerelease)\n        env:\n          GH_REPO: \${{ github.repository }}\n          TAG: \${{ needs.plan.outputs.tag }}\n        run: gh release edit "\$TAG" --draft=false --prerelease\n}s });
 
 # 9. Pinned tool installs (review #2). plan: the dist 0.34.0 linux tarball checked against a pinned
