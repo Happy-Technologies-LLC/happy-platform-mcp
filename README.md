@@ -753,6 +753,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines. All contributors must sig
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md). Do not open public issues for security concerns.
 
+## Code signing policy
+
+Windows release binaries are to be signed through SignPath. Our application to the SignPath Foundation open-source program is pending; until it is accepted, the Windows binaries are unsigned (see [Migrating to 7.0](docs/MIGRATING_TO_7.md), section F). Once accepted: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Only binaries built by this repository's GitHub Actions release workflow from this repository's source are signed. Every signing request is approved by hand.
+
+- Committers and reviewers: [repository collaborators](https://github.com/Happy-Technologies-LLC/happy-platform-mcp/graphs/contributors) with write access. A change from anyone else is merged only after a committer reviews it.
+- Approvers: [@nickzitzer](https://github.com/nickzitzer).
+
+Privacy: this program does not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. It connects only to the ServiceNow instances you configure and, when you use the documentation tools, to the public ServiceNow documentation on `raw.githubusercontent.com`. Usage telemetry is off by default and sent only if you set `HAPPY_MCP_TELEMETRY=on`; see [Telemetry](#telemetry-opt-in-off-by-default) for exactly what is sent and how to point it at your own collector.
+
 ## License
 
 Licensed under the [Apache License 2.0](LICENSE).
