@@ -1,5 +1,11 @@
 # Changelog
 
+## 7.3.1-rc.1 - 2026-12-03 (GitHub prerelease only: carries HAP-3288 ML-KEM-1024 outbound TLS so downstream repos can pin a tag; npm, image and MCP registry are not published)
+
+### Changed
+
+- Outbound TLS offers the ML-KEM-1024 key exchange (HAP-3288, #138): `reqwest` uses rustls with the aws-lc-rs provider and the key-exchange groups `MLKEM1024`, `X25519MLKEM768`, `X25519` (new crate `hpm-tls`), and the Node entry points preload `src/tls-groups.js`. The code is `0aa815e1` of `main`; this tag only changes the version.
+
 ## 7.3.0 - 2026-12-01 (npm `next` only; `latest` stays 6.2.0)
 
 ### Added
