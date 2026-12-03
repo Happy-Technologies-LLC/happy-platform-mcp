@@ -5,6 +5,7 @@
  * Licensed under the MIT License - see LICENSE file for details
  */
 
+import './tls-groups.js';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { userInfo } from 'node:os';
