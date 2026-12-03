@@ -268,6 +268,9 @@ impl UsageTracker {
             state.pending = 0;
             body
         };
+        if hpm_tls::ensure_default().is_err() {
+            return false;
+        }
         let Ok(client) = reqwest::Client::builder()
             .timeout(SEND_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())

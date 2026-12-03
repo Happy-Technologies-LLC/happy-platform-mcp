@@ -546,6 +546,7 @@ mod stub_selftest {
     }
 
     async fn call(base: &str, method: &str, path: &str, body: Option<&str>) -> Got {
+        hpm_tls::ensure_default().expect("TLS policy provider");
         let client = reqwest::Client::new();
         let mut req = client.request(
             reqwest::Method::from_bytes(method.as_bytes()).expect("method"),

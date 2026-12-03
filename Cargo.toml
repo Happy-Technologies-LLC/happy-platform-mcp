@@ -19,6 +19,7 @@ hpm-core = { path = "crates/hpm-core", version = "=7.3.0" }
 hpm-docs = { path = "crates/hpm-docs", version = "=7.3.0" }
 hpm-tools = { path = "crates/hpm-tools", version = "=7.3.0" }
 hpm-protocol = { path = "crates/hpm-protocol", version = "=7.3.0" }
+hpm-tls = { path = "crates/hpm-tls", version = "=7.3.0" }
 # External dependencies are declared here only (lead-owned); crates use `x.workspace = true`.
 # Floors are the versions proven by the P1 spikes (spikes/*/Cargo.lock); rmcp is exact.
 # Lanes enable extra features per crate (`features = [...]` adds to these).
@@ -40,11 +41,15 @@ windows-native-keyring-store = "1.1.0"
 nix = { version = "=0.31.3", default-features = false }
 notify = "8.2.2"
 regex = "=1.13.1"
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "cookies", "json"] }
-# Already in the tree via rustls; used directly for the credential origin-binding MAC.
+# `rustls-tls-webpki-roots-no-provider`, not `rustls-tls`: the latter hard-wires the `ring` provider, which has no
+# ML-KEM. reqwest then reads the rustls process default, which `hpm-tls` installs (aws-lc-rs, ML-KEM-1024 first).
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "cookies", "json"] }
+# Used directly for the credential origin-binding MAC only; no longer part of the TLS path (see hpm-tls).
 ring = "0.17.14"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] } # test certs; aws-lc-rs backend keeps `ring` out
 rmcp = { version = "=3.10.0", default-features = false, features = ["server", "transport-io"] }
 rusqlite = { version = "0.42", features = ["bundled"] }
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] } # aws-lc-rs only: ML-KEM key exchange (HAP-3277); `ring` has none
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 # preserve_order: JSON objects keep insertion order, matching 6.2.0 (JS) key order in tool output.

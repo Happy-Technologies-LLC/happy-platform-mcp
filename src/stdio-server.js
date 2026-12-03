@@ -7,6 +7,7 @@
  * Licensed under the MIT License - see LICENSE file for details
  */
 
+import './tls-groups.js';
 import dotenv from 'dotenv';
 import { pathToFileURL } from 'url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';

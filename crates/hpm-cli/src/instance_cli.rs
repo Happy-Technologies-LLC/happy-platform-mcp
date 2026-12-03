@@ -231,6 +231,8 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// must not carry the client secret, password or bearer token elsewhere. A 3xx is
 /// reported as the non-success status it is.
 fn probe_client() -> Result<reqwest::Client, ProbeError> {
+    // reqwest reads the rustls process default: install the PQC key-exchange policy first.
+    hpm_tls::ensure_default().map_err(|e| probe_error(e.to_string()))?;
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(PROBE_CONNECT_TIMEOUT)
