@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use rmcp::ServiceExt;
 use rmcp::transport::async_rw::DEFAULT_MAX_LINE_LENGTH;
+use serde::de::IgnoredAny;
 use serde_json::error::Category;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
@@ -42,10 +43,16 @@ where
     let out = Arc::new(Mutex::new(write));
     let pump_in = tokio::spawn(pump_in(read, pipe_write, out.clone()));
     let pump_out = tokio::spawn(pump_out(pipe_read, out));
-    let running = handler
-        .serve(service_end)
-        .await
-        .map_err(|e| StdioError::Init(e.to_string()))?;
+    let running = match handler.serve(service_end).await {
+        Ok(running) => running,
+        Err(e) => {
+            // No service to talk to: neither pump may outlive this call (the
+            // input pump holds the client's output stream open).
+            pump_in.abort();
+            pump_out.abort();
+            return Err(StdioError::Init(e.to_string()));
+        }
+    };
     let result = running
         .waiting()
         .await
@@ -130,7 +137,7 @@ fn is_syntax_error(line: &[u8]) -> bool {
         return false; // blank line, skipped by rmcp
     }
     matches!(
-        serde_json::from_slice::<serde_json::Value>(body),
+        serde_json::from_slice::<IgnoredAny>(body),
         Err(e) if matches!(e.classify(), Category::Syntax | Category::Eof)
     )
 }

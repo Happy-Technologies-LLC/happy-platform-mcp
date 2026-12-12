@@ -111,3 +111,33 @@ async fn bom_prefixed_json_is_not_a_parse_error() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(!lines.contains(&PARSE_ERROR.to_owned()), "{lines:?}");
 }
+
+#[tokio::test]
+async fn failed_initialize_ends_both_pumps_and_releases_the_client_stream() {
+    // A notification before `initialize` makes the service fail to start while
+    // the client's input stays open. serve_io must not leave its pumps holding the
+    // client's output stream: the client sees EOF.
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let (server_read, server_write) = tokio::io::split(server);
+    let serve = tokio::spawn(hpm_protocol::stdio::serve_io(
+        handler(),
+        server_read,
+        server_write,
+    ));
+    let (mut read, mut write) = tokio::io::split(client);
+    write
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        .await
+        .expect("write");
+    let result = tokio::time::timeout(WITHIN, serve)
+        .await
+        .expect("serve_io returns")
+        .expect("join");
+    assert!(result.is_err(), "initialize must fail");
+    let mut out = String::new();
+    tokio::time::timeout(WITHIN, read.read_to_string(&mut out))
+        .await
+        .expect("client output stream is closed after the failure")
+        .expect("read");
+    drop(write);
+}

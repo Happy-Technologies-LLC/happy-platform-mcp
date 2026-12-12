@@ -477,6 +477,34 @@ async fn batch_create_rollback_reports_records_it_could_not_delete() {
 }
 
 #[tokio::test]
+async fn batch_create_failed_op_with_unknown_outcome_is_marked_may_exist() {
+    // A 503 on the insert does not say whether the record exists.
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID1})),
+        Err(http(503, "503 unavailable")),
+        Ok(json!({})),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {}}, {"table": "problem", "data": {}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["failed_operation"]["outcome"], "unknown");
+    assert!(
+        report["failed_operation"]["note"]
+            .as_str()
+            .expect("note")
+            .contains("may exist")
+    );
+    // A definite failure (403) carries no such marker.
+    let fake = Fake::new(vec![Err(http(403, "403 ACL"))]);
+    let args = json!({"operations": [{"table": "incident", "data": {}}], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    let report = rollback_report(&err_text(&done));
+    assert!(report["failed_operation"].get("outcome").is_none());
+}
+
+#[tokio::test]
 async fn batch_create_failure_with_nothing_created_deletes_nothing() {
     let fake = Fake::new(vec![Err(http(403, "403 ACL"))]);
     let args = json!({"operations": [{"table": "incident", "data": {}}], "progress": false});

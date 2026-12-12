@@ -1118,8 +1118,18 @@ pub async fn batch_create(
                     // partial-commit text.
                     let mut text = format!("Error: Batch create failed at operation {i}: {msg}");
                     let rollback = roll_back(api, &made, &mut done).await;
+                    let mut failed_operation =
+                        json!({"operation_index": i, "table": table, "error": msg});
+                    if outcome == MutationOutcome::Unknown {
+                        // A 5xx or timeout does not say whether ServiceNow
+                        // inserted the record, so the caller must check.
+                        failed_operation["outcome"] = json!("unknown");
+                        failed_operation["note"] = json!(
+                            "the create may have succeeded on the instance; this record was not rolled back and may exist"
+                        );
+                    }
                     let report = json!({
-                        "failed_operation": {"operation_index": i, "table": table, "error": msg},
+                        "failed_operation": failed_operation,
                         "rolled_back": rollback.rolled_back,
                         "rollback_failed": rollback.rollback_failed,
                         "not_rolled_back": rollback.not_rolled_back,

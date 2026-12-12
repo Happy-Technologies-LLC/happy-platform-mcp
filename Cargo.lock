@@ -1003,6 +1003,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rmcp",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "thiserror",
