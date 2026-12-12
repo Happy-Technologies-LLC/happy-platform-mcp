@@ -648,6 +648,35 @@ async fn batch_create_rollback_matches_an_upper_case_generated_id() {
     assert_eq!(report["rollback_failed"], json!([]));
 }
 
+/// #104 follow-up: op 0 supplies a sys_id and the server answers with a
+/// different one; a plain op 1 is answered with that same id. The id belongs to
+/// the caller-supplied op, so op 1's record is not deleted either.
+#[tokio::test]
+async fn batch_create_rollback_protects_the_response_id_of_a_supplied_sys_id_op() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID2})),
+        Ok(json!({"sys_id": ID2})),
+        Err(http(403, "403 ACL")),
+        Ok(json!({})),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {"sys_id": ID1}},
+        {"table": "incident", "data": {}},
+        {"table": "task", "data": {}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert!(delete_calls(&fake).is_empty(), "{:?}", fake.calls());
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["rolled_back"], json!([]));
+    let skipped: Vec<_> = report["not_rolled_back"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|e| e["operation_index"].as_u64().expect("index"))
+        .collect();
+    assert_eq!(skipped, [1, 0]);
+}
+
 /// #104: a supplied `sys_id` can be an object (`{"value": ...}`, with a display
 /// value); a generated id equal to any string in it is not deleted.
 #[tokio::test]

@@ -1112,6 +1112,13 @@ pub async fn batch_create(
                 set(&mut sys_ids, &key, sys_id);
                 if let Some(Value::String(id)) = sys_id {
                     saved.insert(key.clone(), id.clone());
+                    if supplied_value.is_some() {
+                        // The record this op created or updated is the caller's
+                        // (the server may answer with a different id than the
+                        // one supplied), so no other op's record with that id
+                        // is this call's to delete.
+                        supplied.insert(id.to_ascii_lowercase());
+                    }
                 }
                 made.push(Made {
                     op_index: i,
