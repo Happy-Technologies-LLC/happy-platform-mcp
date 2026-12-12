@@ -287,7 +287,7 @@ pub(super) fn set_current_application<'a>(
         // user preference `apps.current_app`, which later sessions read.
         let persisted = result
             .get("persistence")
-            .filter(|p| p.is_object())
+            .filter(|p| p.get("persisted") == Some(&json!(true)))
             .map_or_else(String::new, |p| {
                 format!(
                     "\n💾 Saved as your user preference {} ({}), so later sessions start in this scope",

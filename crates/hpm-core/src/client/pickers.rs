@@ -329,8 +329,10 @@ impl ServiceNowClient {
     /// Persists the current application as the user preference
     /// `apps.current_app` (`sys_user_preference` of the session user), so a later
     /// session starts in it; the picker call alone is session-only (#103). The
-    /// preference is updated if it exists, inserted otherwise, then read back.
-    /// Returns what was written, or why it could not be written or confirmed.
+    /// preference is updated if it exists, inserted otherwise, then the same row
+    /// (by sys_id) is read back. If several rows exist, the most recently updated
+    /// one is the one that is changed. Returns what was written, or why it could
+    /// not be written or confirmed.
     async fn persist_current_application(&self, app_sys_id: &str) -> Result<Value, ClientError> {
         let current_user = self
             .rest(Method::Get, "/api/now/ui/user/current_user", None)
@@ -344,7 +346,9 @@ impl ServiceNowClient {
             })?
             .to_owned();
         let query = RecordQuery {
-            query: Some(format!("name={PREFERENCE_NAME}^user={user}")),
+            query: Some(format!(
+                "name={PREFERENCE_NAME}^user={user}^ORDERBYDESCsys_updated_on"
+            )),
             limit: Some("1".to_owned()),
             fields: Some("sys_id,value".to_owned()),
             ..RecordQuery::default()
@@ -357,24 +361,40 @@ impl ServiceNowClient {
             .and_then(Value::as_str)
             .filter(|id| is_sys_id(id))
             .map(str::to_owned);
-        let action = if let Some(id) = &existing_id {
-            self.update_record(PREFERENCE_TABLE, id, &json!({"value": app_sys_id}))
+        let (row_id, action) = if let Some(id) = existing_id {
+            self.update_record(PREFERENCE_TABLE, &id, &json!({"value": app_sys_id}))
                 .await?;
-            "updated"
+            (id, "updated")
         } else {
-            self.create_record(
+            let created = self
+                .create_record(
+                    PREFERENCE_TABLE,
+                    &json!({"name": PREFERENCE_NAME, "user": user, "value": app_sys_id, "type": "string"}),
+                )
+                .await?;
+            let id = created
+                .get("sys_id")
+                .and_then(Value::as_str)
+                .filter(|id| is_sys_id(id))
+                .ok_or_else(|| {
+                    ClientError::plain(
+                        "the preference was created but ServiceNow returned no sys_id to read it back",
+                    )
+                })?
+                .to_owned();
+            (id, "created")
+        };
+        let read_back = self
+            .get_record(
                 PREFERENCE_TABLE,
-                &json!({"name": PREFERENCE_NAME, "user": user, "value": app_sys_id, "type": "string"}),
+                &row_id,
+                &RecordParams {
+                    fields: Some("sys_id,value".to_owned()),
+                    ..RecordParams::default()
+                },
             )
             .await?;
-            "created"
-        };
-        let read_back = self.get_records(PREFERENCE_TABLE, &query).await?;
-        let stored = read_back
-            .as_array()
-            .and_then(|rows| rows.first())
-            .and_then(|row| row.get("value"))
-            .and_then(Value::as_str);
+        let stored = read_back.get("value").and_then(Value::as_str);
         if stored != Some(app_sys_id) {
             return Err(ClientError::plain(format!(
                 "{PREFERENCE_NAME} reads back as {} after the write, expected {app_sys_id}",
@@ -385,6 +405,7 @@ impl ServiceNowClient {
             "name": PREFERENCE_NAME,
             "table": PREFERENCE_TABLE,
             "user": user,
+            "sys_id": row_id,
             "value": app_sys_id,
             "action": action,
         }))
@@ -520,18 +541,32 @@ impl ServiceNowClient {
         // write or read-back as an unverified change.
         let (persisted, persistence, persistence_error) = if verified {
             match self.persist_current_application(app_sys_id).await {
-                Ok(p) => (true, p, None),
-                Err(e) => (
-                    false,
-                    Value::Null,
-                    Some(format!(
+                Ok(mut p) => {
+                    p["persisted"] = json!(true);
+                    (true, p, None)
+                }
+                Err(e) => {
+                    let message = format!(
                         "Could not persist the scope as the user preference {PREFERENCE_NAME}: {}",
                         e.message
-                    )),
-                ),
+                    );
+                    (
+                        false,
+                        json!({"persisted": false, "name": PREFERENCE_NAME, "error": message}),
+                        Some(message),
+                    )
+                }
             }
         } else {
-            (false, Value::Null, None)
+            (
+                false,
+                json!({
+                    "persisted": false,
+                    "name": PREFERENCE_NAME,
+                    "reason": "not attempted: the picker change was not verified",
+                }),
+                None,
+            )
         };
         let verified = verified && persisted;
         let verification_error = verification_error.or(persistence_error);

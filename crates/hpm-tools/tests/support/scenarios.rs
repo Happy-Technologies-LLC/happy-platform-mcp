@@ -263,6 +263,18 @@ pub fn scenario(id: &str) -> Scenario {
                         state.app_preference = Some(row.clone());
                         Some(json_answer(201, json!({ "result": row })))
                     }
+                    ("GET", path)
+                        if path
+                            == format!(
+                                "/api/now/table/sys_user_preference/{}",
+                                sys_id("sys_user_preference", 1)
+                            ) =>
+                    {
+                        state
+                            .app_preference
+                            .clone()
+                            .map(|row| json_answer(200, json!({ "result": row })))
+                    }
                     _ => None,
                 }
             }));

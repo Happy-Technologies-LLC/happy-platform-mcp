@@ -488,6 +488,124 @@ async fn batch_create_failure_with_nothing_created_deletes_nothing() {
     assert_eq!(report["rollback_failed"], json!([]));
 }
 
+fn delete_calls(fake: &Fake) -> Vec<String> {
+    fake.calls()
+        .into_iter()
+        .filter(|c| c.starts_with("DELETE"))
+        .collect()
+}
+
+/// #104: a record the caller named by `sys_id` may already exist, so the
+/// rollback never deletes it, and says why.
+#[tokio::test]
+async fn batch_create_rollback_never_deletes_a_caller_supplied_sys_id() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID1})),
+        Ok(json!({"sys_id": ID2})),
+        Err(http(403, "403 ACL")),
+        Ok(json!({})),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {"sys_id": ID1, "short_description": "x"}},
+        {"table": "problem", "data": {}},
+        {"table": "task", "data": {}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert_eq!(delete_calls(&fake), [format!("DELETE problem/{ID2}")]);
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["rolled_back"][0]["sys_id"], ID2);
+    assert_eq!(
+        report["not_rolled_back"].as_array().expect("array").len(),
+        1
+    );
+    assert_eq!(report["not_rolled_back"][0]["sys_id"], ID1);
+    assert_eq!(
+        report["not_rolled_back"][0]["reason"],
+        "caller-supplied sys_id"
+    );
+    // The untouched record is still committed.
+    assert_eq!(done.outcome, MutationOutcome::PartiallyCommitted);
+}
+
+/// #104: a `sys_id` that arrives through a `${ref}` counts as supplied too.
+#[tokio::test]
+async fn batch_create_rollback_never_deletes_a_sys_id_supplied_through_a_ref() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID1})),
+        Ok(json!({"sys_id": ID2})),
+        Err(http(403, "403 ACL")),
+        Ok(json!({})),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {}, "save_as": "a"},
+        {"table": "problem", "data": {"sys_id": "${a}"}},
+        {"table": "task", "data": {}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert_eq!(delete_calls(&fake), [format!("DELETE incident/{ID1}")]);
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["not_rolled_back"][0]["operation_index"], 1);
+    assert_eq!(
+        report["not_rolled_back"][0]["reason"],
+        "caller-supplied sys_id"
+    );
+}
+
+/// #104: a record the server returned twice is deleted once.
+#[tokio::test]
+async fn batch_create_rollback_deletes_a_duplicate_sys_id_once() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID1})),
+        Ok(json!({"sys_id": ID1})),
+        Err(http(403, "403 ACL")),
+        Ok(json!({})),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {}}, {"table": "incident", "data": {}}, {"table": "task", "data": {}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert_eq!(delete_calls(&fake), [format!("DELETE incident/{ID1}")]);
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["rolled_back"].as_array().expect("array").len(), 2);
+    assert_eq!(report["rollback_failed"], json!([]));
+    assert_eq!(done.outcome, MutationOutcome::Failed);
+}
+
+/// #104: a sys_id that is not 32 lowercase hex characters is never put into a
+/// DELETE path.
+#[tokio::test]
+async fn batch_create_rollback_never_puts_a_malformed_sys_id_in_a_delete_path() {
+    for bad in [
+        "../../sys_user/x",
+        "ABCDEF0123456789ABCDEF0123456789",
+        "abc",
+    ] {
+        let fake = Fake::new(vec![
+            Ok(json!({"sys_id": bad})),
+            Ok(json!({"sys_id": ID2})),
+            Err(http(403, "403 ACL")),
+            Ok(json!({})),
+        ]);
+        let args = json!({"operations": [
+            {"table": "incident", "data": {}}, {"table": "problem", "data": {}}, {"table": "task", "data": {}}
+        ], "progress": false});
+        let (done, _) = batch(true, &fake, &args, false).await;
+        assert_eq!(
+            delete_calls(&fake),
+            [format!("DELETE problem/{ID2}")],
+            "{bad}"
+        );
+        let report = rollback_report(&err_text(&done));
+        assert_eq!(report["rollback_failed"][0]["sys_id"], bad);
+        assert!(
+            report["rollback_failed"][0]["error"]
+                .as_str()
+                .expect("error")
+                .contains("not 32 lowercase hex")
+        );
+    }
+}
+
 #[tokio::test]
 async fn batch_create_refuses_a_ref_to_a_failed_operation() {
     let fake = Fake::new(vec![Err(http(400, "400 nope")), Ok(json!({"sys_id": ID1}))]);

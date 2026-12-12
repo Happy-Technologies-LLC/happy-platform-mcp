@@ -1144,11 +1144,24 @@ async fn set_application_failure_ends_session_last() {
 const APP_A: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const USER_1: &str = "cccccccccccccccccccccccccccccccc";
 const PREF_1: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const PREF_OLD: &str = "ffffffffffffffffffffffffffffffff";
 
 /// A ServiceNow whose application picker works and whose `apps.current_app`
 /// preference is `pref` (`None`: no row). `drop_writes` makes the preference
 /// writes succeed without storing anything.
 fn app_pref_fake(pref: Option<&str>, drop_writes: bool) -> Arc<FakeTransport> {
+    app_pref_fake_with(pref, drop_writes, false, false)
+}
+
+/// `ignore_picker`: the picker PUT is accepted but the current app does not
+/// change. `two_rows`: a second, older preference row (`PREF_OLD`) exists next
+/// to the newest one (`PREF_1`); only `PREF_1` may be touched.
+fn app_pref_fake_with(
+    pref: Option<&str>,
+    drop_writes: bool,
+    ignore_picker: bool,
+    two_rows: bool,
+) -> Arc<FakeTransport> {
     let app = Arc::new(Mutex::new(json!("global")));
     let pref = Arc::new(Mutex::new(pref.map(str::to_owned)));
     FakeTransport::new(move |r| {
@@ -1170,7 +1183,9 @@ fn app_pref_fake(pref: Option<&str>, drop_writes: bool) -> Arc<FakeTransport> {
                 json!({"result": {"sys_id": "global", "name": "Global", "scope": "global"}}),
             ),
             (Method::Put, "/api/now/ui/concoursepicker/application") => {
-                *app.lock().unwrap_or_else(|e| e.into_inner()) = body["app_id"].clone();
+                if !ignore_picker {
+                    *app.lock().unwrap_or_else(|e| e.into_inner()) = body["app_id"].clone();
+                }
                 j(200, json!({"result": {"app_id": body["app_id"]}}))
             }
             (Method::Get, p) if p == format!("/api/now/table/sys_app/{APP_A}") => j(
@@ -1182,13 +1197,27 @@ fn app_pref_fake(pref: Option<&str>, drop_writes: bool) -> Arc<FakeTransport> {
             }
             (Method::Get, "/api/now/table/sys_user_preference") => {
                 assert!(
-                    query.contains(&format!("name%3Dapps.current_app%5Euser%3D{USER_1}")),
+                    query.contains(&format!("name%3Dapps.current_app%5Euser%3D{USER_1}"))
+                        && query.contains("ORDERBYDESCsys_updated_on"),
                     "{query}"
                 );
                 let stored = pref.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 j(
                     200,
-                    json!({"result": stored.map(|v| json!([{"sys_id": PREF_1, "value": v}])).unwrap_or(json!([]))}),
+                    json!({"result": stored.map(|v| {
+                        let mut rows = vec![json!({"sys_id": PREF_1, "value": v})];
+                        if two_rows {
+                            rows.push(json!({"sys_id": PREF_OLD, "value": "stale"}));
+                        }
+                        Value::Array(rows)
+                    }).unwrap_or(json!([]))}),
+                )
+            }
+            (Method::Get, p) if p == format!("/api/now/table/sys_user_preference/{PREF_1}") => {
+                let stored = pref.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                j(
+                    200,
+                    json!({"result": {"sys_id": PREF_1, "value": stored.unwrap_or_default()}}),
                 )
             }
             (Method::Put, p) if p == format!("/api/now/table/sys_user_preference/{PREF_1}") => {
@@ -1246,7 +1275,7 @@ async fn set_application_inserts_the_apps_current_app_preference() {
     assert_eq!(r["verified"], true, "{r}");
     assert_eq!(
         r["persistence"],
-        json!({"name": "apps.current_app", "table": "sys_user_preference", "user": USER_1, "value": APP_A, "action": "created"})
+        json!({"persisted": true, "name": "apps.current_app", "table": "sys_user_preference", "user": USER_1, "sys_id": PREF_1, "value": APP_A, "action": "created"})
     );
     assert_eq!(
         pref_writes(&h),
@@ -1304,6 +1333,74 @@ async fn set_application_is_unverified_when_the_preference_does_not_stick() {
             .unwrap_or_default()
             .contains("reads back as global"),
         "{r}"
+    );
+}
+
+/// #103: the preference is only written once the picker change is verified;
+/// otherwise nothing is sent and the result says it was not attempted.
+#[tokio::test]
+async fn set_application_does_not_persist_an_unverified_change() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake_with(Some("global"), false, true, false),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], false, "{r}");
+    assert_eq!(r["persistence"]["persisted"], false, "{r}");
+    assert!(
+        r["persistence"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("not attempted"),
+        "{r}"
+    );
+    assert!(
+        h.transport
+            .requests()
+            .iter()
+            .all(|q| !q.url.contains("sys_user_preference") && !q.url.contains("current_user")),
+        "no preference or user request may be sent"
+    );
+}
+
+/// #103: with several preference rows the newest one is updated and that same
+/// row (by sys_id) is read back; the older row is never touched.
+#[tokio::test]
+async fn set_application_updates_and_reads_back_the_newest_row_by_sys_id() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake_with(Some("global"), false, false, true),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], true, "{r}");
+    assert_eq!(r["persistence"]["sys_id"], PREF_1, "{r}");
+    let requests = h.transport.requests();
+    assert!(
+        requests.iter().any(|q| q.method == Method::Get
+            && q.url
+                .starts_with(&format!("{URL}/api/now/table/sys_user_preference/{PREF_1}"))),
+        "the updated row is read back by its sys_id"
+    );
+    assert!(requests.iter().all(|q| !q.url.contains(PREF_OLD)));
+    assert_eq!(
+        pref_writes(&h),
+        [(
+            Method::Put,
+            format!("/api/now/table/sys_user_preference/{PREF_1}"),
+            json!({"value": APP_A})
+        )]
     );
 }
 

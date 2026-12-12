@@ -496,7 +496,7 @@
         "name": "SN-Set-Current-Application",
         "docsOnly": false,
         "inputSchemaSha256": "39cae9068650bdb2cdfeaffb08a784c5eab820f352891ea245f3a3db9f60555a",
-        "descriptionSha256": "d77cefd59e69a39f572bd8a27cf0935de0e854220d9d7a0b3e0530075ce9693b",
+        "descriptionSha256": "75d6e2217417670a2f0d28dafd84c8c683297a368e274de187b60b75c6563fa9",
         "source": "src/mcp-server-consolidated.js:624",
         "sourceContains": "name: 'SN-Set-Current-Application'"
       },
@@ -584,7 +584,7 @@
         "name": "SN-Batch-Create",
         "docsOnly": false,
         "inputSchemaSha256": "f18ccc72f7d36cc4305a8aaf8fa961167f51b15416b6ca89d925e1adc8645850",
-        "descriptionSha256": "fe9cd221a90ace94a714b69bfa7986b5ba67f771a036e5e283844e79f91fd37c",
+        "descriptionSha256": "3ccdb4b1bac28703829169c649566d4e16bffa59195e62780fc464df9606fb67",
         "source": "src/mcp-server-consolidated.js:813",
         "sourceContains": "name: 'SN-Batch-Create'"
       },
@@ -1811,7 +1811,7 @@
   "tools70": {
     "fixture": {
       "path": "fixtures/tools-list-7.0.json",
-      "sha256": "703dce8c36f515807c1295206ff6ed03023ab1101a9e38e441cc380a90953ffc",
+      "sha256": "1c1165d40a96421cc2793467a45f495a8de77040b704f51d6aa9f2d6aff44bf8",
       "origin": "generated from the Rust registry: HPM_WRITE_TOOLS_LIST=1 cargo test -p hpm-tools --test tools_list (Q1 re-capture, plan W3 §6 item 1)"
     },
     "relation": "Registration order (tools.items); names, descriptions and inputSchemas equal to tools.fixture except deviations; plus D-05 annotation_hints (crates/hpm-types/data/tool-classification.json) as `annotations`. Enforced by crates/hpm-tools/tests/tools_list.rs.",

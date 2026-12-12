@@ -144,7 +144,7 @@ Best-effort rollback of the records this call created (deleted in reverse order;
 }
 ```
 
-`rolled_back` lists the records that were deleted. `rollback_failed` lists any record that could not be deleted (with the reason), which is still in ServiceNow. Check that list before you re-run the batch. In 7.0 to 7.3.0 the error said `Already created and not rolled back: {...}`; that text no longer appears.
+`rolled_back` lists the records that were deleted. `rollback_failed` lists any record that could not be deleted (with the reason), which is still in ServiceNow. `not_rolled_back` lists records the rollback left alone on purpose: an operation whose data supplied its own `sys_id` (directly or through a `${ref}`) may point at a record that existed before the call, so it is never deleted (reason `caller-supplied sys_id`). A sys_id that is not 32 lowercase hex characters is never used in a delete, and a sys_id returned twice is deleted once. Check these lists before you re-run the batch. In 7.0 to 7.3.0 the error said `Already created and not rolled back: {...}`; that text no longer appears.
 
 ### 6. "Outcome unknown" for 408 and 5xx on writes
 
@@ -252,7 +252,7 @@ These are about the MCP wire protocol. Normal clients do not notice them.
 - **`prompts/list`.** The server declares no prompts. A client on the new protocol version (`2026-07-28`) gets `-32601` (method not found), as 6.2.0 always answered. Older clients get an empty list.
 - **Unknown session id.** A request that carries a session id the server does not know (or has not bound) gets HTTP 404.
 - **Connections that never authenticate.** An HTTP connection must send an authenticated request within 10 seconds or it is closed. One remote address may hold at most 16 connections that have not authenticated yet; a new one evicts the oldest. IPv6 addresses count by /64. `X-Forwarded-For` is never trusted, so behind a reverse proxy all clients share the proxy's address. Connections that did authenticate (a proxy's keep-alive pool) count only against the overall connection cap.
-- **SN-Set-Current-Application keeps the scope (7.3.1).** 6.2.0 moved only the application picker, which lasts for the session, so the next session came back in the old scope (verified against a live instance). 7.3.1 also writes the user preference `apps.current_app` (value = the app's sys_id; updated if it exists, inserted otherwise) and reads it back. If that write or read-back fails, the tool reports the change as not verified.
+- **SN-Set-Current-Application keeps the scope (7.3.1).** 6.2.0 moved only the application picker, which lasts for the session, so the next session came back in the old scope (verified against a live instance). 7.3.1 also writes the user preference `apps.current_app` (value = the app's sys_id) once the picker change is verified: the most recently updated row is updated by its sys_id, or a row is inserted, and the same row is read back by its sys_id. The user needs write access to `sys_user_preference`. If the write or read-back fails, the tool reports the change as not verified.
 - **Legacy SSE.** Closing the event stream does not cancel running tool calls. A `notifications/cancelled` message does.
 
 ### 16. Start-up messages and docs-only mode

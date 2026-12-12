@@ -22,8 +22,8 @@ pub enum Expected {
     RecordedTextThenRolledBack { created: usize },
     /// The recorded outbound requests, then the user-preference write of #103:
     /// `GET /api/now/ui/user/current_user`, a `GET` of the `apps.current_app`
-    /// row, a `POST` that creates it with the app's sys_id as value, and a `GET`
-    /// read-back; and a successful result that says the scope was saved as that
+    /// row (newest first), a `POST` that creates it with the app's sys_id as
+    /// value, and a `GET` of the created row by its sys_id as the read-back; and a successful result that says the scope was saved as that
     /// preference.
     RecordedThenPreferenceWrite,
     /// Exactly the first `requests` recorded outbound requests (the golden must
@@ -224,13 +224,17 @@ impl Expected {
                     })
                     .collect();
                 let pref = "/api/now/table/sys_user_preference";
+                let read_back = format!(
+                    "{pref}/{}",
+                    super::stub_sn::sys_id("sys_user_preference", 1)
+                );
                 if outbound.get(..sent) != Some(want_outbound)
                     || tail
                         != [
                             ("GET", "/api/now/ui/user/current_user"),
                             ("GET", pref),
                             ("POST", pref),
-                            ("GET", pref),
+                            ("GET", &read_back),
                         ]
                 {
                     problems.push(format!(

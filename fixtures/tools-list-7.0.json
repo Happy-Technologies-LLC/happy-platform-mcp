@@ -654,7 +654,7 @@
     },
     {
       "name": "SN-Set-Current-Application",
-      "description": "Set the current application scope using the UI picker, then save it as your apps.current_app user preference (sys_user_preference) so later sessions start in it, and verify both. Reports the previous scope; returns an error if the change cannot be verified.",
+      "description": "Set the current application scope using the UI picker, then save it as your apps.current_app user preference (sys_user_preference) so later sessions start in it, and verify both. The preference is only written once the picker change is verified, and it needs write access to sys_user_preference for your own user. Reports the previous scope; returns an error if the change cannot be verified.",
       "inputSchema": {
         "properties": {
           "app_sys_id": {
