@@ -34,7 +34,7 @@ The same system properties can live in `config/servicenow-instances.json`:
 
 `better-sqlite3` and `sqlite-vec` are optional npm dependencies. Live GitHub docs tools do not require them. Local sync/search requires `better-sqlite3` and `localIndexEnabled=true`. Vector search additionally requires `enableVector=true` and `embeddingProvider=local`; when sqlite-vec is unavailable, status reports the reason and FTS search continues to work.
 
-Set `HAPPY_MCP_DOCS_ONLY=true` to expose only `SN-Docs-*` tools without ServiceNow credentials. The stdio server also falls back to docs-only mode when neither a ServiceNow config file nor ServiceNow environment credentials are present.
+Set `HAPPY_MCP_DOCS_ONLY=true`, or start the server with `happy-platform-mcp --docs-only`, to expose only six tools: `SN-Register-Instance` and the five `SN-Docs-*` tools (`SN-Docs-Families`, `SN-Docs-Status`, `SN-Docs-Sync`, `SN-Docs-Search`, `SN-Docs-Get`). The flag wins over `HAPPY_MCP_DOCS_ONLY=false` and over ServiceNow credentials in the environment, so no instance tool is exposed. The stdio server also falls back to docs-only mode when neither a ServiceNow config file nor ServiceNow environment credentials are present.
 
 Docs requests never carry credentials. `GITHUB_TOKEN` and `docs.githubToken` are no longer read: the ServiceNowDocs repository is public, and an ambient GitHub token must not be sent with documentation requests. Remove those settings from docs-only deployments; private or authenticated docs retrieval is not supported.
 

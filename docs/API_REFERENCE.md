@@ -784,7 +784,7 @@ Create multiple records in a single operation: a JSON array of at most 100 expli
       }
     }
   ],
-  "transaction": true,  // Stop at the first failed create, then delete what this call created (best effort)
+  "transaction": true,  // Stop at the first failed create, then delete what this call created (best-effort rollback, not atomic)
   "instance": "dev"
 }
 ```
@@ -1160,7 +1160,7 @@ ServiceNow enforces rate limits on API calls:
 
 3. **Batch Operations** for multiple record operations
    - Up to 50+ operations in a single call
-   - Transactional support for data integrity
+   - Best-effort rollback of `SN-Batch-Create` (the Table API has no multi-record transaction)
    - Progress notifications for long-running operations
 
 4. **Field Selection** to reduce payload size
@@ -1273,7 +1273,7 @@ ServiceNow enforces rate limits on API calls:
 - `SN-Get-ATF-Test-Logs` - Read a test result's logs, optionally regex-filtered (read-only)
 
 ### Application Scope (1 tool)
-- `SN-Set-Current-Application` - Set current application scope (sys_app sys_id, or `global`), saved as the `apps.current_app` user preference and verified by reading it back
+- `SN-Set-Current-Application` - Set current application scope (sys_app sys_id, or `global`), verified in the same session, saved as the `apps.current_app` user preference (needs write access to `sys_user_preference`) and read back
 
 ### Service Catalog AI-Submission (4 tools)
 - `SN-Catalog-Get-Categories` - List catalog categories

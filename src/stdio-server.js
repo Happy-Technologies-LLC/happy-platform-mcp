@@ -49,6 +49,34 @@ export function shouldUseDocsOnlyMode(env = process.env) {
   return booleanEnv(env.HAPPY_MCP_DOCS_ONLY);
 }
 
+// The SDK transport drops a line that is not JSON and tells nobody, so the client
+// waits for a reply that never comes. JSON-RPC 2.0 section 5.1 wants a -32700
+// response with id null. Only a SyntaxError from JSON.parse is a parse error;
+// a line that is JSON but not a JSON-RPC message (a ZodError) keeps the SDK behavior.
+// The SDK keeps reading after the bad line, so later lines are still served.
+export const PARSE_ERROR_RESPONSE = Object.freeze({
+  jsonrpc: '2.0',
+  id: null,
+  error: Object.freeze({ code: -32700, message: 'Parse error' })
+});
+
+export class ParseErrorReplyingStdioTransport extends StdioServerTransport {
+  // The SDK Protocol assigns `onerror` when the server connects; wrap that handler.
+  get onerror() {
+    return this._onerrorWithReply;
+  }
+
+  set onerror(handler) {
+    this._onerrorWithReply = (error) => {
+      if (error instanceof SyntaxError) {
+        console.error(`Malformed JSON-RPC line on stdio, replied -32700: ${error.message}`);
+        this.send(PARSE_ERROR_RESPONSE).catch(() => {});
+      }
+      handler?.(error);
+    };
+  }
+}
+
 function docsOnlyExplicitlyDisabled(env = process.env) {
   return String(env.HAPPY_MCP_DOCS_ONLY || '').toLowerCase() === 'false';
 }
@@ -61,6 +89,7 @@ function shouldFallbackToDocsOnly(error, env = process.env) {
 
 export async function createConfiguredMcpServer({
   env = process.env,
+  docsOnly: forceDocsOnly = false,
   manager,
   configManager: injectedConfigManager,
   instanceRegistry,
@@ -86,7 +115,9 @@ export async function createConfiguredMcpServer({
     };
   };
 
-  if (shouldUseDocsOnlyMode(env)) {
+  // `--docs-only` on the command line wins over the environment, including
+  // HAPPY_MCP_DOCS_ONLY=false and instance credentials in the environment.
+  if (forceDocsOnly === true || shouldUseDocsOnlyMode(env)) {
     return startDocsOnly();
   }
 
@@ -120,12 +151,12 @@ export async function createConfiguredMcpServer({
   };
 }
 
-export async function main() {
+export async function main({ docsOnly: forceDocsOnly = false } = {}) {
   try {
-    const { server, docsOnly, instance } = await createConfiguredMcpServer();
+    const { server, docsOnly, instance } = await createConfiguredMcpServer({ docsOnly: forceDocsOnly });
 
     // Create stdio transport
-    const transport = new StdioServerTransport();
+    const transport = new ParseErrorReplyingStdioTransport();
 
     // Connect server to transport
     await server.connect(transport);
