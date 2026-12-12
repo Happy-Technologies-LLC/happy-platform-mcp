@@ -722,6 +722,8 @@ describe('shell-aware tokenizer (HAP-3514)', () => {
       ['npm.cmd publish'],
       ['npm.exe dist-tag add "$p@$V" latest'],
       ['C:/tools/npm.CMD publish'],
+      ['C:/node/NPM.CMD dist-tag add "$p@$V" latest'],
+      ['Npm.Exe publish'],
       ["node -e \"require('child_process').execFileSync('npm.cmd', ['publish'])\""]
     ])('%s is an npm write', (body) => {
       expect(messages(lint([PIN, CHECK, step(body)], { idToken: false }))).toMatch(/publishes to npm without `id-token: write`/);
@@ -729,6 +731,12 @@ describe('shell-aware tokenizer (HAP-3514)', () => {
     });
     test.each([['env zsh {0}'], ['env -S zsh -e {0}'], ['env -i FOO=1 bash {0}'], ['"env -S bash -e"'], ['/usr/bin/env sh {0}']])('shell: %s is a Bourne shell', (shell) => {
       expect(messages(lint([shellStep(shell, 'N=npm\n$N dist-tag add "$p@$V" latest')]))).toMatch(/command named by a shell variable/);
+    });
+    test.each([['env -u VAR zsh {0}'], ['env --unset VAR bash {0}'], ['env -C /tmp sh {0}'], ['env --chdir /tmp dash {0}'], ['env --unset=VAR zsh {0}']])('shell: %s skips the value of the option', (shell) => {
+      expect(messages(lint([shellStep(shell, 'N=npm\n$N dist-tag add "$p@$V" latest')]))).toMatch(/command named by a shell variable/);
+    });
+    test('an env option value is not taken for the shell, and the real shell can still be PowerShell', () => {
+      expect(lint([shellStep('env -u VAR pwsh {0}', '$N = 1\n$N x')])).toEqual([]);
     });
     test.each([['env pwsh {0}'], ['env -S python {0}'], ['env']])('shell: %s is not', (shell) => {
       expect(lint([shellStep(shell, '$N = 1\n$N x')])).toEqual([]);

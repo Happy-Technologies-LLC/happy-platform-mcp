@@ -380,8 +380,8 @@ const WRAPPERS = {
   stdbuf: { val: ['-i', '-o', '-e'] }
 };
 const baseName = (t) => t.slice(t.lastIndexOf('/') + 1);
-// A command's name as a tool is run on any OS: `C:/x/npm.cmd` and `npm.exe` are `npm`.
-const toolName = (t) => baseName(t).replace(/\.(?:cmd|exe)$/i, '');
+// A command's name as a tool is run on any OS: `C:/x/npm.cmd`, `npm.exe` and `NPM.CMD` are `npm`.
+const toolName = (t) => baseName(t).replace(/\.(?:cmd|exe)$/i, '').toLowerCase();
 const isAssignment = (w) => /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w.text);
 
 // The words that actually run: leading assignments, shell keywords and command wrappers (`env`, `sudo`, `command`,
@@ -818,7 +818,9 @@ const isBashStep = (step) => {
   let k = 0;
   if (words[0] && toolName(words[0]) === 'env') {
     k = 1;
-    while (k < words.length && (words[k].startsWith('-') || /^[A-Za-z_]\w*=/.test(words[k]))) k++;
+    while (k < words.length && (words[k].startsWith('-') || /^[A-Za-z_]\w*=/.test(words[k]))) {
+      k += ['-u', '--unset', '-C', '--chdir'].includes(words[k]) ? 2 : 1; // these options take a value
+    }
   }
   return !words.length || SHELLS.has(toolName(words[k] ?? ''));
 };
