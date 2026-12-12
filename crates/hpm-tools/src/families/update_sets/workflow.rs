@@ -11,15 +11,82 @@ use hpm_types::tool::{MutationOutcome, ToolError};
 use serde_json::{Map, Value, json};
 
 use super::common::{Done, Progress, after_failure, done, error_for, ok_text, pinned};
-use super::js_text::{or, put, text, truthy, truthy_opt};
+use super::js_text::{or, pretty, put, text, truthy, truthy_opt};
 use crate::families::FamilyDeps;
 use crate::families::common::failed_outcome;
 use crate::logic::bulk_limits::validate_workflow_spec;
 
-/// 6.2.0 handler crash after `createCompleteWorkflow` resolves: its result has
-/// no `activities` array, so `result.activities.length` throws.
-pub(super) const CREATE_WORKFLOW_CRASH: &str =
-    "Error: Cannot read properties of undefined (reading 'length')";
+/// What a finished `createCompleteWorkflow` created; the same shape the 6.2.0
+/// client returned (`workflow_sys_id`, `version_sys_id`, `activity_sys_ids`
+/// keyed by activity `id` or `activity_<index>`, `transition_sys_ids`,
+/// `published`, `start_activity`).
+struct Created {
+    workflow_sys_id: Value,
+    version_sys_id: Value,
+    /// `(key, activity name, sys_id)` in creation order.
+    activities: Vec<(String, Value, Value)>,
+    transition_sys_ids: Vec<Value>,
+    published: bool,
+    start_activity: Option<Value>,
+}
+
+impl Created {
+    fn result_json(&self) -> Value {
+        let mut activity_ids = Map::new();
+        for (key, _, id) in &self.activities {
+            activity_ids.insert(key.clone(), id.clone());
+        }
+        let mut result = Map::new();
+        result.insert("workflow_sys_id".into(), self.workflow_sys_id.clone());
+        result.insert("version_sys_id".into(), self.version_sys_id.clone());
+        result.insert("activity_sys_ids".into(), Value::Object(activity_ids));
+        result.insert(
+            "transition_sys_ids".into(),
+            Value::Array(self.transition_sys_ids.clone()),
+        );
+        result.insert("published".into(), json!(self.published));
+        if let Some(start) = &self.start_activity {
+            result.insert("start_activity".into(), start.clone());
+        }
+        Value::Object(result)
+    }
+
+    /// The success text: sys_ids of the workflow, its version, every activity
+    /// and every transition, then the full result as JSON.
+    fn describe(&self, name: Option<&Value>) -> String {
+        let activities: String = self
+            .activities
+            .iter()
+            .map(|(key, activity_name, id)| {
+                format!(
+                    "\n  - {key}: {} ({})",
+                    text(Some(activity_name)),
+                    text(Some(id))
+                )
+            })
+            .collect();
+        let transitions: String = self
+            .transition_sys_ids
+            .iter()
+            .map(|id| format!("\n  - {}", text(Some(id))))
+            .collect();
+        format!(
+            "✅ Workflow created successfully!\n\nWorkflow: {}\nWorkflow sys_id: {}\nVersion sys_id: {}\nStatus: {}\n\nActivities created: {}{activities}\n\nTransitions created: {}{transitions}\n\n{}\n\nFull result:\n{}",
+            text(name),
+            text(Some(&self.workflow_sys_id)),
+            text(Some(&self.version_sys_id)),
+            if self.published { "Published" } else { "Draft" },
+            self.activities.len(),
+            self.transition_sys_ids.len(),
+            if self.published {
+                "✅ Workflow is published and ready to use!"
+            } else {
+                "⚠️ Workflow is in draft mode. Use SN-Publish-Workflow to publish it."
+            },
+            pretty(&self.result_json())
+        )
+    }
+}
 
 /// `createActivity(activityData)` fields; `None` is `undefined`.
 #[derive(Default)]
@@ -212,10 +279,9 @@ pub(super) fn create_workflow<'a>(
             committed: 0,
         };
         match build_workflow(&mut w, &mut progress, &spec, &references).await {
-            // The 6.2.0 handler then throws on `result.activities.length`.
-            Ok(()) => done(
+            Ok(created) => done(
                 MutationOutcome::Committed,
-                Err(ToolError::Text(CREATE_WORKFLOW_CRASH.to_owned())),
+                ok_text(created.describe(spec.get("name"))),
             ),
             Err(stop) => w.stopped(stop, |m| format!("Failed to create workflow: {m}")),
         }
@@ -228,7 +294,7 @@ async fn build_workflow(
     progress: &mut Progress<'_>,
     spec: &Value,
     references: &HashMap<String, usize>,
-) -> Result<(), Stop> {
+) -> Result<Created, Stop> {
     let get = |k: &str| spec.get(k);
     progress
         .notify("Creating workflow base".into(), None, None)
@@ -267,6 +333,7 @@ async fn build_workflow(
         .unwrap_or(&empty);
     let total_activities = activities.len();
     let mut created: Vec<Value> = Vec::with_capacity(total_activities);
+    let mut activity_rows: Vec<(String, Value, Value)> = Vec::with_capacity(total_activities);
     for (i, act) in activities.iter().enumerate() {
         let field = |k: &str| act.get(k).cloned();
         progress
@@ -295,13 +362,20 @@ async fn build_workflow(
             timeout: field("timeout"),
         };
         let activity = w.create("wf_activity", &activity_body(&data)).await?;
-        created.push(sys_id_of(&activity).unwrap_or(Value::Null));
+        let sys_id = sys_id_of(&activity).unwrap_or(Value::Null);
+        let key = match act.get("id") {
+            Some(id) if truthy(id) => text(Some(id)),
+            _ => format!("activity_{i}"),
+        };
+        activity_rows.push((key, or(act.get("name"), Value::Null), sys_id.clone()));
+        created.push(sys_id);
     }
 
     let transitions = get("transitions")
         .and_then(Value::as_array)
         .unwrap_or(&empty);
     let total_transitions = transitions.len();
+    let mut transition_ids: Vec<Value> = Vec::with_capacity(total_transitions);
     for (i, trans) in transitions.iter().enumerate() {
         progress
             .notify(
@@ -329,18 +403,22 @@ async fn build_workflow(
                 .await?;
             condition_id = sys_id_of(&condition);
         }
-        w.create(
-            "wf_transition",
-            &transition_body(
-                from.as_ref(),
-                to.as_ref(),
-                condition_id.as_ref(),
-                trans.get("order"),
-            ),
-        )
-        .await?;
+        let transition = w
+            .create(
+                "wf_transition",
+                &transition_body(
+                    from.as_ref(),
+                    to.as_ref(),
+                    condition_id.as_ref(),
+                    trans.get("order"),
+                ),
+            )
+            .await?;
+        transition_ids.push(sys_id_of(&transition).unwrap_or(Value::Null));
     }
 
+    let mut published = false;
+    let mut start_activity = None;
     if truthy_opt(get("publish")) && total_activities > 0 {
         progress
             .notify("Publishing workflow".into(), None, None)
@@ -351,6 +429,8 @@ async fn build_workflow(
             &publish_body(created.first()),
         )
         .await?;
+        published = true;
+        start_activity = created.first().cloned();
     }
     progress
         .notify(
@@ -361,7 +441,14 @@ async fn build_workflow(
             None,
         )
         .await;
-    Ok(())
+    Ok(Created {
+        workflow_sys_id: sys_id_of(&workflow).unwrap_or(Value::Null),
+        version_sys_id: version_id.unwrap_or(Value::Null),
+        activities: activity_rows,
+        transition_sys_ids: transition_ids,
+        published,
+        start_activity,
+    })
 }
 
 pub(super) fn create_activity<'a>(

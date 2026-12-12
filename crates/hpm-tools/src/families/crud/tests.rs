@@ -386,33 +386,106 @@ async fn batch_create_resolves_refs_and_reports_progress() {
     assert_eq!(seen[2].1, None);
 }
 
+/// The JSON report after the rollback heading of a failed transactional batch.
+fn rollback_report(text: &str) -> Value {
+    let (_, json) = text
+        .split_once(handlers::ROLLBACK_HEADING)
+        .expect("rollback heading");
+    serde_json::from_str(json).expect("report is JSON")
+}
+
 #[tokio::test]
-async fn batch_create_transaction_stops_without_rollback_and_is_partial() {
+async fn batch_create_transaction_rolls_back_in_reverse_order() {
     let fake = Fake::new(vec![
         Ok(json!({"sys_id": ID1})),
+        Ok(json!({"sys_id": ID2})),
         Err(http(403, "403 Insert Operation Failed: ACL")),
+        Ok(json!({})),
+        Ok(json!({})),
     ]);
     let args = json!({"operations": [
-        {"table": "incident", "data": {}}, {"table": "problem", "data": {}}, {"table": "problem", "data": {}}
+        {"table": "incident", "data": {}}, {"table": "problem", "data": {}}, {"table": "task", "data": {}},
+        {"table": "task", "data": {}}
     ], "progress": false});
     let (done, seen) = batch(true, &fake, &args, false).await;
     assert!(seen.is_empty());
+    assert_eq!(
+        fake.calls()[3..],
+        [
+            format!("DELETE problem/{ID2}"),
+            format!("DELETE incident/{ID1}")
+        ]
+    );
+    // Everything created was deleted, so nothing is left committed.
+    assert_eq!(done.outcome, MutationOutcome::Failed);
+    let text = err_text(&done);
+    assert!(
+        text.starts_with(
+            "Error: Batch create failed at operation 2: 403 Insert Operation Failed: ACL\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("transactional") && !text.contains("all-or-nothing"));
+    let report = rollback_report(&text);
+    assert_eq!(report["failed_operation"]["operation_index"], 2);
+    assert_eq!(report["failed_operation"]["table"], "task");
+    let sys_ids: Vec<_> = report["rolled_back"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|e| e["sys_id"].as_str().expect("sys_id"))
+        .collect();
+    assert_eq!(sys_ids, [ID2, ID1]);
+    assert_eq!(report["rollback_failed"], json!([]));
+}
+
+#[tokio::test]
+async fn batch_create_rollback_reports_records_it_could_not_delete() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID1})),
+        Ok(json!({"sys_id": ID2})),
+        Err(http(403, "403 ACL")),
+        Err(http(403, "403 delete denied")),
+        Ok(json!({})),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {}}, {"table": "problem", "data": {}}, {"table": "task", "data": {}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    // The DELETE of ID2 failed, so that record stays: partly committed.
     assert_eq!(done.outcome, MutationOutcome::PartiallyCommitted);
     let outcomes: Vec<_> = done.ops.iter().map(|o| o.outcome).collect();
     assert_eq!(
         outcomes,
         [
-            MutationOutcome::Committed,
             MutationOutcome::Failed,
-            MutationOutcome::NotSent
+            MutationOutcome::Committed,
+            MutationOutcome::Failed
         ]
     );
-    assert_eq!(
-        err_text(&done),
-        format!(
-            "Error: Batch create failed at operation 1: 403 Insert Operation Failed: ACL\nAlready created and not rolled back: {{\"operation_0\":\"{ID1}\"}}. Do not re-run the whole batch."
-        )
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["rolled_back"][0]["sys_id"], ID1);
+    assert_eq!(report["rolled_back"].as_array().expect("array").len(), 1);
+    assert_eq!(report["rollback_failed"][0]["sys_id"], ID2);
+    assert_eq!(report["rollback_failed"][0]["table"], "problem");
+    assert!(
+        report["rollback_failed"][0]["error"]
+            .as_str()
+            .expect("error")
+            .contains("delete denied")
     );
+}
+
+#[tokio::test]
+async fn batch_create_failure_with_nothing_created_deletes_nothing() {
+    let fake = Fake::new(vec![Err(http(403, "403 ACL"))]);
+    let args = json!({"operations": [{"table": "incident", "data": {}}], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert_eq!(fake.calls().len(), 1);
+    assert_eq!(done.outcome, MutationOutcome::Failed);
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["rolled_back"], json!([]));
+    assert_eq!(report["rollback_failed"], json!([]));
 }
 
 #[tokio::test]

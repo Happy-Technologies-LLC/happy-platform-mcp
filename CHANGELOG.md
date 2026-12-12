@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (7.3.1)
+
+### Fixed
+
+- `SN-Create-Workflow` no longer ends in `Cannot read properties of undefined (reading 'length')` after it has created everything (#100). A valid call reports the sys_ids it created: the workflow, its version, every activity (by `id` or name) and every transition.
+- `SN-Batch-Create` with `transaction: true` now deletes the records the call already created, in reverse order, when an operation fails (#104). The error keeps the 6.2.0 sentence and adds a best-effort rollback report: the failed operation, the sys_ids that were rolled back, and any it could not delete. It is not a database transaction: a delete can fail, and the report says which. The `transaction` text and the batch description say so. The 7.0 "Already created and not rolled back" error is gone.
+- `SN-Set-Current-Application` now also saves the scope as the ServiceNow user preference `apps.current_app` for the session user (updated if it exists, inserted otherwise) and reads it back (#103). The picker call alone lasted only for the session, so a later session came back in the old scope. If the preference cannot be written or does not read back, the result says the change is not verified.
+- `--docs-only` now takes effect (#105): the server lists only the docs and no-instance tools (`SN-Register-Instance`, `SN-Docs-Families`, `SN-Docs-Status`, `SN-Docs-Sync`, `SN-Docs-Search`, `SN-Docs-Get`; 6 of 62), even when instance credentials are set. It also wins over `HAPPY_MCP_DOCS_ONLY=false`. 6.2.0 accepted the flag and ignored it.
+- The stdio server answers a line that is not JSON with `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}` and keeps serving later lines (#102). rmcp drops such a line silently, so the stdio transport reads stdin through a small line filter (`hpm-protocol` `serve_io`). Valid JSON of the wrong shape still gets `-32600`, as before.
+- `SN-Query-Table` rejects a missing `table_name` and a non-number `limit` with `-32602` (#101); 7.0 already did this, and the golden deviations pin it.
 ## 7.3.1-rc.1 - 2026-12-03 (GitHub prerelease only: carries HAP-3288 ML-KEM-1024 outbound TLS so downstream repos can pin a tag; npm, image and MCP registry are not published)
 
 ### Changed

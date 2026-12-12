@@ -643,6 +643,8 @@ Create a complete workflow with activities and transitions.
 }
 ```
 
+**Result:** the sys_id of the workflow and its version, the sys_id of every activity (keyed by its `id`, or by `activity_<index>`), the sys_ids of the transitions in order, and whether it was published.
+
 ---
 
 ### SN-Create-Activity
@@ -782,7 +784,7 @@ Create multiple records in a single operation: a JSON array of at most 100 expli
       }
     }
   ],
-  "transaction": true,  // Stop at the first failed create (earlier records are not rolled back)
+  "transaction": true,  // Stop at the first failed create, then delete what this call created (best effort)
   "instance": "dev"
 }
 ```
@@ -1271,7 +1273,7 @@ ServiceNow enforces rate limits on API calls:
 - `SN-Get-ATF-Test-Logs` - Read a test result's logs, optionally regex-filtered (read-only)
 
 ### Application Scope (1 tool)
-- `SN-Set-Current-Application` - Set current application scope (sys_app sys_id, or `global`), verified in the same session
+- `SN-Set-Current-Application` - Set current application scope (sys_app sys_id, or `global`), saved as the `apps.current_app` user preference and verified by reading it back
 
 ### Service Catalog AI-Submission (4 tools)
 - `SN-Catalog-Get-Categories` - List catalog categories

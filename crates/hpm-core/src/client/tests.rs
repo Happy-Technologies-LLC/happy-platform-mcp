@@ -1141,6 +1141,172 @@ async fn set_application_failure_ends_session_last() {
     assert!(last.header("Cookie").is_some());
 }
 
+const APP_A: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const USER_1: &str = "cccccccccccccccccccccccccccccccc";
+const PREF_1: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+/// A ServiceNow whose application picker works and whose `apps.current_app`
+/// preference is `pref` (`None`: no row). `drop_writes` makes the preference
+/// writes succeed without storing anything.
+fn app_pref_fake(pref: Option<&str>, drop_writes: bool) -> Arc<FakeTransport> {
+    let app = Arc::new(Mutex::new(json!("global")));
+    let pref = Arc::new(Mutex::new(pref.map(str::to_owned)));
+    FakeTransport::new(move |r| {
+        let (path, query) = r.url.trim_start_matches(URL).split_once('?').map_or(
+            (r.url.trim_start_matches(URL).to_owned(), String::new()),
+            |(p, q)| (p.to_owned(), q.to_owned()),
+        );
+        let j = |s: u16, v: Value| Ok(HttpResponse::json(s, &v));
+        let body: Value = serde_json::from_str(r.body_text()).unwrap_or_default();
+        match (r.method, path.as_str()) {
+            (Method::Get, "/") => Ok(HttpResponse::new(200, "<html></html>")
+                .with_header("set-cookie", "JSESSIONID=s1; Path=/")),
+            (Method::Get, "/api/now/ui/concoursepicker/application") => j(
+                200,
+                json!({"result": {"current": app.lock().unwrap_or_else(|e| e.into_inner()).clone(), "list": [{"sysId": "global", "name": "Global"}]}}),
+            ),
+            (Method::Get, "/api/now/table/sys_scope/global") => j(
+                200,
+                json!({"result": {"sys_id": "global", "name": "Global", "scope": "global"}}),
+            ),
+            (Method::Put, "/api/now/ui/concoursepicker/application") => {
+                *app.lock().unwrap_or_else(|e| e.into_inner()) = body["app_id"].clone();
+                j(200, json!({"result": {"app_id": body["app_id"]}}))
+            }
+            (Method::Get, p) if p == format!("/api/now/table/sys_app/{APP_A}") => j(
+                200,
+                json!({"result": {"sys_id": APP_A, "name": "My App", "scope": "x_my_app"}}),
+            ),
+            (Method::Get, "/api/now/ui/user/current_user") => {
+                j(200, json!({"result": {"user_sys_id": USER_1}}))
+            }
+            (Method::Get, "/api/now/table/sys_user_preference") => {
+                assert!(
+                    query.contains(&format!("name%3Dapps.current_app%5Euser%3D{USER_1}")),
+                    "{query}"
+                );
+                let stored = pref.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                j(
+                    200,
+                    json!({"result": stored.map(|v| json!([{"sys_id": PREF_1, "value": v}])).unwrap_or(json!([]))}),
+                )
+            }
+            (Method::Put, p) if p == format!("/api/now/table/sys_user_preference/{PREF_1}") => {
+                if !drop_writes {
+                    *pref.lock().unwrap_or_else(|e| e.into_inner()) =
+                        body["value"].as_str().map(str::to_owned);
+                }
+                j(200, json!({"result": {"sys_id": PREF_1}}))
+            }
+            (Method::Post, "/api/now/table/sys_user_preference") => {
+                if !drop_writes {
+                    *pref.lock().unwrap_or_else(|e| e.into_inner()) =
+                        body["value"].as_str().map(str::to_owned);
+                }
+                j(201, json!({"result": {"sys_id": PREF_1}}))
+            }
+            _ => j(
+                404,
+                json!({"error": {"message": format!("unhandled {path}")}}),
+            ),
+        }
+    })
+}
+
+fn pref_writes(h: &Harness) -> Vec<(Method, String, Value)> {
+    h.transport
+        .requests()
+        .into_iter()
+        .filter(|r| r.url.contains("/sys_user_preference") && r.method != Method::Get)
+        .map(|r| {
+            (
+                r.method,
+                r.url.trim_start_matches(URL).to_owned(),
+                serde_json::from_str(r.body_text()).unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// #103: the picker PUT is session-only, so the scope is also written as the
+/// user's `apps.current_app` preference (inserted when absent) and read back.
+#[tokio::test]
+async fn set_application_inserts_the_apps_current_app_preference() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake(None, false),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], true, "{r}");
+    assert_eq!(
+        r["persistence"],
+        json!({"name": "apps.current_app", "table": "sys_user_preference", "user": USER_1, "value": APP_A, "action": "created"})
+    );
+    assert_eq!(
+        pref_writes(&h),
+        [(
+            Method::Post,
+            "/api/now/table/sys_user_preference".to_owned(),
+            json!({"name": "apps.current_app", "user": USER_1, "value": APP_A, "type": "string"})
+        )]
+    );
+}
+
+#[tokio::test]
+async fn set_application_updates_an_existing_preference() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake(Some("global"), false),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], true, "{r}");
+    assert_eq!(r["persistence"]["action"], "updated");
+    assert_eq!(
+        pref_writes(&h),
+        [(
+            Method::Put,
+            format!("/api/now/table/sys_user_preference/{PREF_1}"),
+            json!({"value": APP_A})
+        )]
+    );
+}
+
+/// A preference write that does not read back is not a verified change.
+#[tokio::test]
+async fn set_application_is_unverified_when_the_preference_does_not_stick() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake(Some("global"), true),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], false, "{r}");
+    assert!(
+        r["verification_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("reads back as global"),
+        "{r}"
+    );
+}
+
 /// Review L-9 R6 (L-2): a landing page that answers non-2xx with Set-Cookie
 /// opened a UI session; its cookie must reach the logout that ends it.
 #[tokio::test]
@@ -1222,7 +1388,7 @@ async fn set_update_set_fails_when_write_is_ignored() {
 async fn set_application_global_verifies() {
     let h = harness(
         basic(Some("inert")),
-        picker_fake(false),
+        app_pref_fake(None, false),
         FakePoster::new(vec![]),
         Value::Null,
     );

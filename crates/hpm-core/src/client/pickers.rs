@@ -12,6 +12,9 @@ use super::http::{HttpRequest, Method, format_iso};
 use super::scripts::{logout_request, spawn_logout};
 use super::{RecordParams, RecordQuery, ServiceNowClient, State, UI_USER_AGENT};
 
+/// The user preference the application picker itself writes (#103).
+const PREFERENCE_TABLE: &str = "sys_user_preference";
+const PREFERENCE_NAME: &str = "apps.current_app";
 const UPDATE_SET_PICKER: &str = "/api/now/ui/concoursepicker/updateset";
 const APPLICATION_PICKER: &str = "/api/now/ui/concoursepicker/application";
 
@@ -323,6 +326,70 @@ impl ServiceNowClient {
         self.get_records("sys_update_set", query).await
     }
 
+    /// Persists the current application as the user preference
+    /// `apps.current_app` (`sys_user_preference` of the session user), so a later
+    /// session starts in it; the picker call alone is session-only (#103). The
+    /// preference is updated if it exists, inserted otherwise, then read back.
+    /// Returns what was written, or why it could not be written or confirmed.
+    async fn persist_current_application(&self, app_sys_id: &str) -> Result<Value, ClientError> {
+        let current_user = self
+            .rest(Method::Get, "/api/now/ui/user/current_user", None)
+            .await?;
+        let user = current_user
+            .pointer("/result/user_sys_id")
+            .and_then(Value::as_str)
+            .filter(|u| is_sys_id(u))
+            .ok_or_else(|| {
+                ClientError::plain("the current user's sys_id was not returned by the UI API")
+            })?
+            .to_owned();
+        let query = RecordQuery {
+            query: Some(format!("name={PREFERENCE_NAME}^user={user}")),
+            limit: Some("1".to_owned()),
+            fields: Some("sys_id,value".to_owned()),
+            ..RecordQuery::default()
+        };
+        let existing = self.get_records(PREFERENCE_TABLE, &query).await?;
+        let existing_id = existing
+            .as_array()
+            .and_then(|rows| rows.first())
+            .and_then(|row| row.get("sys_id"))
+            .and_then(Value::as_str)
+            .filter(|id| is_sys_id(id))
+            .map(str::to_owned);
+        let action = if let Some(id) = &existing_id {
+            self.update_record(PREFERENCE_TABLE, id, &json!({"value": app_sys_id}))
+                .await?;
+            "updated"
+        } else {
+            self.create_record(
+                PREFERENCE_TABLE,
+                &json!({"name": PREFERENCE_NAME, "user": user, "value": app_sys_id, "type": "string"}),
+            )
+            .await?;
+            "created"
+        };
+        let read_back = self.get_records(PREFERENCE_TABLE, &query).await?;
+        let stored = read_back
+            .as_array()
+            .and_then(|rows| rows.first())
+            .and_then(|row| row.get("value"))
+            .and_then(Value::as_str);
+        if stored != Some(app_sys_id) {
+            return Err(ClientError::plain(format!(
+                "{PREFERENCE_NAME} reads back as {} after the write, expected {app_sys_id}",
+                stored.filter(|s| !s.is_empty()).unwrap_or("empty")
+            )));
+        }
+        Ok(json!({
+            "name": PREFERENCE_NAME,
+            "table": PREFERENCE_TABLE,
+            "user": user,
+            "value": app_sys_id,
+            "action": action,
+        }))
+    }
+
     /// `setCurrentApplication`. Failures are reduced to a redacted summary.
     pub async fn set_current_application(&self, app_sys_id: &str) -> Result<Value, ClientError> {
         let start = self.now_ms();
@@ -448,6 +515,26 @@ impl ServiceNowClient {
                 Some(format!("Verification query failed: {}", e.message)),
             ),
         };
+        // The picker PUT is session-only; persist the scope for later sessions
+        // (#103) only once the session itself shows it, and count a failed
+        // write or read-back as an unverified change.
+        let (persisted, persistence, persistence_error) = if verified {
+            match self.persist_current_application(app_sys_id).await {
+                Ok(p) => (true, p, None),
+                Err(e) => (
+                    false,
+                    Value::Null,
+                    Some(format!(
+                        "Could not persist the scope as the user preference {PREFERENCE_NAME}: {}",
+                        e.message
+                    )),
+                ),
+            }
+        } else {
+            (false, Value::Null, None)
+        };
+        let verified = verified && persisted;
+        let verification_error = verification_error.or(persistence_error);
         let now = self.now_ms();
         let mut warnings = Vec::new();
         if !verified {
@@ -469,9 +556,10 @@ impl ServiceNowClient {
             "previous_scope": previous_scope,
             "verified": verified,
             "verification_error": verification_error,
+            "persistence": persistence,
             "timestamp": format_iso(now),
             "execution_time_ms": now - start,
-            "method": "ui_api",
+            "method": "ui_api+user_preference",
             "endpoint": APPLICATION_PICKER,
             "response": response,
             "warnings": warnings,

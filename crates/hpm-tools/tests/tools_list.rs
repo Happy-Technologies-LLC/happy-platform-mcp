@@ -47,8 +47,17 @@ const DEVIATIONS_FROM_6_2_0: &[(&str, &str, Option<&str>, &str)] = &[
         "SN-Batch-Create",
         "/inputSchema/properties/transaction/description",
         Some("All-or-nothing transaction (default: true)"),
-        "owner decision 11: 6.2.0 never rolls back; the 7.0 text says a mid-batch \
-         failure can leave earlier records created and that the error reports them",
+        "owner decision 11: 6.2.0 never rolls back, so the 7.0 text stopped calling it \
+         all-or-nothing; #104: it now says a failed batch makes a best-effort rollback \
+         (deletes what this call created) and the error reports what could not be deleted",
+    ),
+    (
+        "SN-Set-Current-Application",
+        "/description",
+        Some(SET_CURRENT_APPLICATION_DESC_620),
+        "#103: 6.2.0 only set the scope for the picker session, so a later session was \
+         back in `global`; 7.x also saves it as the user preference apps.current_app and \
+         verifies that",
     ),
     (
         "SN-Execute-Background-Script",
@@ -68,6 +77,7 @@ const DEVIATIONS_FROM_6_2_0: &[(&str, &str, Option<&str>, &str)] = &[
 ];
 
 const BATCH_CREATE_DESC_620: &str = "Create multiple related records in one operation with variable references and transactional support. Reports progress during execution.";
+const SET_CURRENT_APPLICATION_DESC_620: &str = "Set the current application scope using the UI picker and verify the change in the same session. Reports the previous scope; returns an error if the change cannot be verified.";
 const BATCH_UPDATE_DESC_620: &str =
     "Update multiple records efficiently in a single operation. Reports progress during execution.";
 

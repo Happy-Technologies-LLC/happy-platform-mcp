@@ -283,8 +283,20 @@ pub(super) fn set_current_application<'a>(
                     text(p.get("sys_id"))
                 )
             });
+        // #103: the picker call is session-only; the scope is also saved as the
+        // user preference `apps.current_app`, which later sessions read.
+        let persisted = result
+            .get("persistence")
+            .filter(|p| p.is_object())
+            .map_or_else(String::new, |p| {
+                format!(
+                    "\n💾 Saved as your user preference {} ({}), so later sessions start in this scope",
+                    text(p.get("name")),
+                    text(p.get("action"))
+                )
+            });
         let message = format!(
-            "{}: {}\n\n🔧 Method: UI API endpoint (/api/now/ui/concoursepicker/application)\n{verification}{previous}\n\n{}",
+            "{}: {}\n\n🔧 Method: UI API endpoint (/api/now/ui/concoursepicker/application) plus the user preference apps.current_app (sys_user_preference)\n{verification}{persisted}{previous}\n\n{}",
             if shown_verified {
                 "✅ Application set to current"
             } else {
@@ -292,7 +304,7 @@ pub(super) fn set_current_application<'a>(
             },
             text(result.get("application")),
             if shown_verified {
-                "The application scope has been set as your current application. Refresh your ServiceNow browser to see the change in the top bar."
+                "The application scope has been set as your current application and saved, so new sessions start in it. Refresh your ServiceNow browser to see the change in the top bar."
             } else {
                 "Check the application picker in the ServiceNow UI before making changes."
             }

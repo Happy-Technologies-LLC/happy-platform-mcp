@@ -904,9 +904,62 @@ fn batch_done(done: &[MutationOutcome], total: usize, result: Result<Reply, Tool
     }
 }
 
-/// `batchCreate(operations, transaction, progress)` and its tool wrapper. 6.2.0
-/// does not roll back: with `transaction` the batch stops at the first failure and
-/// earlier records stay created (reported as partially committed).
+/// A record `batch_create` created, kept so a later failure can delete it.
+struct Made {
+    op_index: usize,
+    name: String,
+    table: String,
+    sys_id: Option<String>,
+}
+
+/// Heading of the rollback report in a failed transactional batch.
+pub(super) const ROLLBACK_HEADING: &str = "\nBest-effort rollback of the records this call created (deleted in reverse order; ServiceNow has no multi-record transaction):\n";
+
+/// Deletes `made` in reverse order (#104). Returns the report entries for the
+/// records that were deleted and for those that could not be, and marks each
+/// deleted operation in `done` as no longer committed.
+async fn roll_back(
+    api: &dyn Api,
+    made: &[Made],
+    done: &mut [MutationOutcome],
+) -> (Vec<Value>, Vec<Value>) {
+    let mut rolled_back = Vec::new();
+    let mut rollback_failed = Vec::new();
+    for m in made.iter().rev() {
+        let entry = |error: Option<String>| {
+            let mut e = json!({
+                "operation_index": m.op_index,
+                "name": m.name,
+                "table": m.table,
+                "sys_id": m.sys_id,
+            });
+            if let Some(error) = error {
+                e["error"] = Value::String(error);
+            }
+            e
+        };
+        let Some(sys_id) = &m.sys_id else {
+            rollback_failed.push(entry(Some(
+                "the create response carried no sys_id, so the record cannot be deleted".into(),
+            )));
+            continue;
+        };
+        match api.delete_record(&m.table, sys_id).await {
+            Ok(_) => {
+                done[m.op_index] = MutationOutcome::Failed;
+                rolled_back.push(entry(None));
+            }
+            Err(e) => rollback_failed.push(entry(Some(message(&e)))),
+        }
+    }
+    (rolled_back, rollback_failed)
+}
+
+/// `batchCreate(operations, transaction, progress)` and its tool wrapper. With
+/// `transaction` the batch stops at the first failure and then deletes the
+/// records it already created, in reverse order (best effort: a delete can
+/// fail, and what could not be deleted is reported; #104). Without
+/// `transaction` it carries on and keeps what it created.
 pub async fn batch_create(
     api: &dyn Api,
     args: &Value,
@@ -932,6 +985,7 @@ pub async fn batch_create(
     let mut done: Vec<MutationOutcome> = Vec::with_capacity(total);
     // Names of earlier operations a `${name}` ref may point at.
     let mut earlier: Vec<String> = Vec::with_capacity(total);
+    let mut made: Vec<Made> = Vec::new();
 
     for (i, op) in ops.iter().enumerate() {
         if cancelled() {
@@ -965,6 +1019,15 @@ pub async fn batch_create(
                 if let Some(Value::String(id)) = sys_id {
                     saved.insert(key.clone(), id.clone());
                 }
+                made.push(Made {
+                    op_index: i,
+                    name: key.clone(),
+                    table: table.to_owned(),
+                    sys_id: match sys_id {
+                        Some(Value::String(id)) => Some(id.clone()),
+                        _ => None,
+                    },
+                });
                 created += 1;
                 if should_report(report, i, total) {
                     progress
@@ -993,16 +1056,18 @@ pub async fn batch_create(
                         .await;
                 }
                 if transaction {
-                    // 6.2.0 sentence, plus (owner decision M3) the records that
-                    // stay created: 6.2.0 never rolls back. Verbatim Text so it
-                    // wins over the generic partial-commit text.
+                    // The 6.2.0 sentence, then (#104) the rollback of what this
+                    // call created. Verbatim Text so it wins over the generic
+                    // partial-commit text.
                     let mut text = format!("Error: Batch create failed at operation {i}: {msg}");
-                    if created > 0 {
-                        text.push_str(&format!(
-                            "\nAlready created and not rolled back: {}. Do not re-run the whole batch.",
-                            Value::Object(sys_ids)
-                        ));
-                    }
+                    let (rolled_back, rollback_failed) = roll_back(api, &made, &mut done).await;
+                    let report = json!({
+                        "failed_operation": {"operation_index": i, "table": table, "error": msg},
+                        "rolled_back": rolled_back,
+                        "rollback_failed": rollback_failed,
+                    });
+                    text.push_str(ROLLBACK_HEADING);
+                    text.push_str(&pretty(&report));
                     return batch_done(&done, total, Err(ToolError::Text(text)));
                 }
             }

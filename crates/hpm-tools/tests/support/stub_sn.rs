@@ -113,6 +113,8 @@ pub struct State {
     pub seq: u32,
     pub picker_update_set: Option<Value>,
     pub picker_app: Option<Value>,
+    /// The `apps.current_app` row once a scenario's stub has stored it (#103).
+    pub app_preference: Option<Value>,
     pub sessions: u32,
     pub trigger_marker: Option<String>,
     requests: Vec<Described>,
