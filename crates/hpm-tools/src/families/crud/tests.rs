@@ -606,6 +606,79 @@ async fn batch_create_rollback_never_deletes_a_record_whose_id_another_op_suppli
     assert_eq!(report["rolled_back"][0]["sys_id"], ID2);
 }
 
+/// #104: ServiceNow matches sys_ids case-insensitively, so a generated id that
+/// differs from a supplied one only in case is still treated as that record.
+#[tokio::test]
+async fn batch_create_rollback_compares_supplied_ids_case_insensitively() {
+    let upper = ID1.to_ascii_uppercase();
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID1})),
+        Ok(json!({"sys_id": ID2})),
+        Err(http(403, "403 ACL")),
+        Ok(json!({})),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {}},
+        {"table": "problem", "data": {}},
+        {"table": "task", "data": {"sys_id": upper}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert_eq!(delete_calls(&fake), [format!("DELETE problem/{ID2}")]);
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["not_rolled_back"][0]["sys_id"], ID1);
+}
+
+/// #104: the other direction: the instance returns the id in upper case and the
+/// batch supplied it in lower case. It is the same record, so it is reported as
+/// left alone, not as a malformed id.
+#[tokio::test]
+async fn batch_create_rollback_matches_an_upper_case_generated_id() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID1.to_ascii_uppercase()})),
+        Err(http(403, "403 ACL")),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {}},
+        {"table": "task", "data": {"sys_id": ID1}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert!(delete_calls(&fake).is_empty(), "{:?}", fake.calls());
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["not_rolled_back"][0]["operation_index"], 0);
+    assert_eq!(report["rollback_failed"], json!([]));
+}
+
+/// #104: a supplied `sys_id` can be an object (`{"value": ...}`, with a display
+/// value); a generated id equal to any string in it is not deleted.
+#[tokio::test]
+async fn batch_create_rollback_honors_object_forms_of_a_supplied_sys_id() {
+    for supplied in [
+        json!({"value": ID1}),
+        json!({"value": "x", "display_value": ID1}),
+        json!({"value": ID1.to_ascii_uppercase(), "link": "https://x/api/now/table/incident"}),
+    ] {
+        let fake = Fake::new(vec![
+            Ok(json!({"sys_id": ID1})),
+            Ok(json!({"sys_id": ID2})),
+            Err(http(403, "403 ACL")),
+            Ok(json!({})),
+        ]);
+        let args = json!({"operations": [
+            {"table": "incident", "data": {}},
+            {"table": "problem", "data": {}},
+            {"table": "task", "data": {"sys_id": supplied}}
+        ], "progress": false});
+        let (done, _) = batch(true, &fake, &args, false).await;
+        assert_eq!(
+            delete_calls(&fake),
+            [format!("DELETE problem/{ID2}")],
+            "{supplied}"
+        );
+        let report = rollback_report(&err_text(&done));
+        assert_eq!(report["not_rolled_back"][0]["sys_id"], ID1, "{supplied}");
+    }
+}
+
 /// #104: a record the server returned twice is deleted once.
 #[tokio::test]
 async fn batch_create_rollback_deletes_a_duplicate_sys_id_once() {

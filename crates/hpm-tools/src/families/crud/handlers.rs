@@ -926,6 +926,21 @@ fn is_sys_id(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Records every string inside a supplied `sys_id` (a plain string, or an
+/// object such as `{"value": ..., "display_value": ...}`), lowercased: ServiceNow
+/// matches sys_ids case-insensitively, so a generated id that equals any
+/// supplied form may be that same record.
+fn collect_supplied_ids(value: &Value, into: &mut HashSet<String>) {
+    match value {
+        Value::String(s) => {
+            into.insert(s.to_ascii_lowercase());
+        }
+        Value::Object(map) => map.values().for_each(|v| collect_supplied_ids(v, into)),
+        Value::Array(items) => items.iter().for_each(|v| collect_supplied_ids(v, into)),
+        _ => {}
+    }
+}
+
 /// What the rollback did, as report entries.
 struct Rollback {
     rolled_back: Vec<Value>,
@@ -973,7 +988,10 @@ async fn roll_back(
                 .push(entry(Some(("reason", "caller-supplied sys_id".into()))));
             continue;
         }
-        if m.sys_id.as_ref().is_some_and(|id| supplied.contains(id)) {
+        if m.sys_id
+            .as_ref()
+            .is_some_and(|id| supplied.contains(&id.to_ascii_lowercase()))
+        {
             out.not_rolled_back.push(entry(Some((
                 "reason",
                 "its sys_id equals a sys_id supplied by an operation of this batch, so it may have existed before".into(),
@@ -1066,8 +1084,8 @@ pub async fn batch_create(
         let supplied_value = serde_json::from_str::<Value>(&resolved)
             .ok()
             .and_then(|d| d.get("sys_id").cloned());
-        if let Some(Value::String(id)) = &supplied_value {
-            supplied.insert(id.clone());
+        if let Some(value) = &supplied_value {
+            collect_supplied_ids(value, &mut supplied);
         }
         let unresolved = earlier
             .iter()

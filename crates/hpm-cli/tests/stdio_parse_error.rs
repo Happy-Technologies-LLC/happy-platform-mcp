@@ -46,6 +46,10 @@ fn handler() -> McpHandler {
 
 /// Feeds `input` to a served handler, closes stdin, and returns every stdout line.
 async fn run(input: &str) -> Vec<String> {
+    run_bytes(input.as_bytes()).await
+}
+
+async fn run_bytes(input: &[u8]) -> Vec<String> {
     let (client, server) = tokio::io::duplex(1 << 16);
     let (server_read, server_write) = tokio::io::split(server);
     let serve = tokio::spawn(hpm_protocol::stdio::serve_io(
@@ -54,15 +58,46 @@ async fn run(input: &str) -> Vec<String> {
         server_write,
     ));
     let (mut read, mut write) = tokio::io::split(client);
-    write.write_all(input.as_bytes()).await.expect("write");
+    write.write_all(input).await.expect("write");
     write.shutdown().await.expect("eof");
-    let mut out = String::new();
-    tokio::time::timeout(WITHIN, read.read_to_string(&mut out))
+    let mut out = Vec::new();
+    tokio::time::timeout(WITHIN, read.read_to_end(&mut out))
         .await
         .expect("server ends at EOF")
         .expect("read");
     serve.await.expect("join").expect("serve");
-    out.lines().map(str::to_owned).collect()
+    String::from_utf8(out)
+        .expect("utf-8 output")
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Like `run`, but the service is expected to fail to start (no `initialize`):
+/// returns every stdout line once the client side reads EOF, and whether
+/// `serve_io` returned an error. The client keeps its input open until then.
+async fn run_before_init(input: &[u8]) -> (Vec<String>, bool) {
+    let (client, server) = tokio::io::duplex(1 << 20);
+    let (server_read, server_write) = tokio::io::split(server);
+    let serve = tokio::spawn(hpm_protocol::stdio::serve_io(
+        handler(),
+        server_read,
+        server_write,
+    ));
+    let (mut read, mut write) = tokio::io::split(client);
+    write.write_all(input).await.expect("write");
+    let mut out = String::new();
+    tokio::time::timeout(WITHIN, read.read_to_string(&mut out))
+        .await
+        .expect("client output closes once serving has failed")
+        .expect("read");
+    let failed = tokio::time::timeout(WITHIN, serve)
+        .await
+        .expect("serve_io returns")
+        .expect("join")
+        .is_err();
+    drop(write);
+    (out.lines().map(str::to_owned).collect(), failed)
 }
 
 fn init() -> String {
@@ -140,4 +175,107 @@ async fn failed_initialize_ends_both_pumps_and_releases_the_client_stream() {
         .expect("client output stream is closed after the failure")
         .expect("read");
     drop(write);
+}
+
+/// A `ping` before `initialize` is answered by rmcp; when the client then closes
+/// stdin, that reply must still reach the client.
+#[tokio::test]
+async fn ping_then_eof_before_initialize_is_answered() {
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let (server_read, server_write) = tokio::io::split(server);
+    let serve = tokio::spawn(hpm_protocol::stdio::serve_io(
+        handler(),
+        server_read,
+        server_write,
+    ));
+    let (mut read, mut write) = tokio::io::split(client);
+    write
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n")
+        .await
+        .expect("write");
+    write.shutdown().await.expect("eof");
+    let mut out = String::new();
+    tokio::time::timeout(WITHIN, read.read_to_string(&mut out))
+        .await
+        .expect("ends")
+        .expect("read");
+    let _ = serve.await.expect("join");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let reply: Value = serde_json::from_str(lines[0]).expect("json");
+    assert_eq!((&reply["id"], &reply["result"]), (&json!(7), &json!({})));
+}
+
+/// Many pings, then a notification that ends the start-up: every ping reply
+/// that was produced reaches the client before the stream closes.
+#[tokio::test]
+async fn many_pings_then_a_pre_init_notification_are_all_answered() {
+    const N: u32 = 300;
+    let mut input = String::new();
+    for id in 0..N {
+        input.push_str(&format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}\n"
+        ));
+    }
+    input.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n");
+    let (lines, failed) = run_before_init(input.as_bytes()).await;
+    assert!(failed, "initialize must fail");
+    let mut ids: Vec<u64> = lines
+        .iter()
+        .map(|l| {
+            serde_json::from_str::<Value>(l).expect("json")["id"]
+                .as_u64()
+                .expect("id")
+        })
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (0..u64::from(N)).collect::<Vec<_>>());
+}
+
+/// A line rmcp's typed parser rejects must get the `-32700` reply even though a
+/// streaming syntax check would accept it; the server then serves `initialize`.
+async fn assert_parse_error_for(what: &str, mut line: Vec<u8>) {
+    line.push(b'\n');
+    line.extend_from_slice(init().as_bytes());
+    line.push(b'\n');
+    let lines = run_bytes(&line).await;
+    assert_eq!(
+        lines.first().map(String::as_str),
+        Some(PARSE_ERROR),
+        "{what}: {lines:?}"
+    );
+    assert_eq!(lines.len(), 2, "{what}: {lines:?}");
+}
+
+#[tokio::test]
+async fn invalid_utf8_in_a_string_gets_a_parse_error() {
+    assert_parse_error_for(
+        "invalid UTF-8",
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"\xff\"}".to_vec(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn lone_surrogate_escape_gets_a_parse_error() {
+    assert_parse_error_for(
+        "lone surrogate",
+        br#"{"jsonrpc":"2.0","id":1,"method":"\ud800"}"#.to_vec(),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn nesting_deeper_than_128_gets_a_parse_error() {
+    let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+    assert_parse_error_for("deep nesting", deep.into_bytes()).await;
+}
+
+#[tokio::test]
+async fn number_out_of_range_gets_a_parse_error() {
+    assert_parse_error_for(
+        "1e999999",
+        br#"{"jsonrpc":"2.0","id":1e999999,"method":"ping"}"#.to_vec(),
+    )
+    .await;
 }

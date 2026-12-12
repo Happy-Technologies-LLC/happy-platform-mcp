@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use rmcp::ServiceExt;
 use rmcp::transport::async_rw::DEFAULT_MAX_LINE_LENGTH;
-use serde::de::IgnoredAny;
 use serde_json::error::Category;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
@@ -46,10 +45,12 @@ where
     let running = match handler.serve(service_end).await {
         Ok(running) => running,
         Err(e) => {
-            // No service to talk to: neither pump may outlive this call (the
-            // input pump holds the client's output stream open).
+            // No service to talk to: the input pump must not outlive this call
+            // (it holds the client's output stream open). The reply pump ends by
+            // itself once the dropped service end reads as EOF, after it has
+            // written every reply the service already produced (a pre-init ping).
             pump_in.abort();
-            pump_out.abort();
+            let _ = pump_out.await;
             return Err(StdioError::Init(e.to_string()));
         }
     };
@@ -137,7 +138,7 @@ fn is_syntax_error(line: &[u8]) -> bool {
         return false; // blank line, skipped by rmcp
     }
     matches!(
-        serde_json::from_slice::<IgnoredAny>(body),
+        serde_json::from_slice::<serde_json::Value>(body),
         Err(e) if matches!(e.classify(), Category::Syntax | Category::Eof)
     )
 }
