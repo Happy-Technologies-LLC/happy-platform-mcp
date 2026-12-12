@@ -416,7 +416,12 @@ describe('batch create rollback (#104)', () => {
     expect(error).toBeInstanceOf(Error);
     expect(error.message).not.toMatch(/call stack/i);
     expect(f.deleted).not.toContain(GEN);
-    if (posts === 0) expect(error.message).toMatch(/operation 1/);
+    // The depth validation accepts differs by stack size: refused up front (0 writes, the
+    // error names operations[1].data) on a small stack, protected on a large one.
+    if (posts === 0) {
+      expect(error.message).toMatch(/operations\[1\]\.data/);
+      expect(f.deleted).toEqual([]);
+    }
   });
 
   test('the supplied-id walk uses no recursion: 200,000 levels and a cycle both finish', () => {
