@@ -380,6 +380,8 @@ const WRAPPERS = {
   stdbuf: { val: ['-i', '-o', '-e'] }
 };
 const baseName = (t) => t.slice(t.lastIndexOf('/') + 1);
+// A command's name as a tool is run on any OS: `C:/x/npm.cmd` and `npm.exe` are `npm`.
+const toolName = (t) => baseName(t).replace(/\.(?:cmd|exe)$/i, '');
 const isAssignment = (w) => /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w.text);
 
 // The words that actually run: leading assignments, shell keywords and command wrappers (`env`, `sudo`, `command`,
@@ -444,7 +446,7 @@ function evalCode(words) {
 function scriptsOf(cmd, pipePredecessors) {
   const argv = effective(cmd);
   if (!argv.length) return [];
-  const base = baseName(argv[0].text);
+  const base = toolName(argv[0].text);
   const args = argvText(argv.slice(1));
   if (base === 'eval') return [args.join(' ')];
   // Text printed by `echo` / `printf` and the heredocs and here-strings of the commands that feed this one.
@@ -531,7 +533,7 @@ function npmCommand(word) {
 // The npm invocation `argv` (effective words) makes, or null. `sub` is the resolved subcommand (null when none),
 // `rest` the words after it, `flags` every option word anywhere in the invocation.
 function npmCall(argv) {
-  if (!argv.length || baseName(argv[0].text) !== 'npm') return null;
+  if (!argv.length || toolName(argv[0].text) !== 'npm') return null;
   const words = argvText(argv.slice(1));
   const flags = words.filter((t) => t.startsWith('-'));
   let subAt = -1;
@@ -580,7 +582,7 @@ function npmReads(call) {
 
 // `npx|npm exec|pnpm dlx ... npm@X ... publish|dist-tag`: a different npm than the pinned one. Returns npm@X's X.
 function npxPublishVersion(argv, call) {
-  const base = argv.length ? baseName(argv[0].text) : '';
+  const base = argv.length ? toolName(argv[0].text) : '';
   const words = argvText(argv.slice(1));
   if (!(base === 'npx' || (call && call.sub === 'exec') || (base === 'pnpm' && words.includes('dlx')))) return null;
   const at = words.findIndex((t) => /^(?:--package=|-p=)?npm@./.test(t));
@@ -592,7 +594,7 @@ function npxPublishVersion(argv, call) {
 
 // `pnpm publish`, `bun publish`, `yarn publish`, `yarn npm publish`, `yarn npm tag add|rm`: another client publishing to npm.
 function pnpmYarnPublish(argv) {
-  const base = argv.length ? baseName(argv[0].text) : '';
+  const base = argv.length ? toolName(argv[0].text) : '';
   const words = argvText(argv.slice(1));
   if (base === 'pnpm' || base === 'bun') return words.includes('publish');
   if (base === 'yarn') {
@@ -612,7 +614,7 @@ const infoOf = (cmd) => {
   if (cmd.info) return cmd.info;
   const argv = coreOf(cmd);
   const call = npmCall(argv);
-  return (cmd.info = { argv, call, base: argv.length ? baseName(argv[0].text) : '' });
+  return (cmd.info = { argv, call, base: argv.length ? toolName(argv[0].text) : '' });
 };
 const isWriteCmd = (cmd) => {
   const { argv, call } = infoOf(cmd);
@@ -807,11 +809,18 @@ export function commandsOf(step) {
   return scriptsOfStep(step).flatMap((s) => scriptCommands(s.text));
 }
 const runCommandsOf = (step) => scriptsOfStep(step).filter((s) => s.run).flatMap((s) => scriptCommands(s.text));
-// Bourne-style shell steps only (bash, sh, dash, zsh, ksh, ash, also by path): a `pwsh` step's `$var = ...` is
-// PowerShell, not a shell variable used as a command.
+// Bourne-style shell steps only (bash, sh, dash, zsh, ksh, ash, also by path or behind `env`): a `pwsh` step's
+// `$var = ...` is PowerShell, not a shell variable used as a command.
 const isBashStep = (step) => {
-  const shell = step.match(/^\s*(?:-\s+)?shell:\s*["']?([\w./-]+)/m);
-  return !shell || SHELLS.has(baseName(shell[1]));
+  const m = step.match(/^\s*(?:-\s+)?shell:[ \t]*(.*)$/m);
+  if (!m) return true;
+  const words = m[1].replace(/\s#.*$/, '').replace(/["']/g, '').split(/\s+/).filter(Boolean);
+  let k = 0;
+  if (words[0] && toolName(words[0]) === 'env') {
+    k = 1;
+    while (k < words.length && (words[k].startsWith('-') || /^[A-Za-z_]\w*=/.test(words[k]))) k++;
+  }
+  return !words.length || SHELLS.has(toolName(words[k] ?? ''));
 };
 
 function environmentOf(job) {

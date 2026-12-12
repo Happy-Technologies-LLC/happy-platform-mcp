@@ -716,4 +716,22 @@ describe('shell-aware tokenizer (HAP-3514)', () => {
       expect(lint([step('alias a=b\nalias b=a\na publish\nb x')], { idToken: false, environment: null })).toEqual([]);
     });
   });
+  describe('17. Windows suffixes and env-launched shells', () => {
+    const shellStep = (shell, body) => `      - shell: ${shell}\n        run: |\n${body.split('\n').map((l) => `          ${l}`).join('\n')}\n`;
+    test.each([
+      ['npm.cmd publish'],
+      ['npm.exe dist-tag add "$p@$V" latest'],
+      ['C:/tools/npm.CMD publish'],
+      ["node -e \"require('child_process').execFileSync('npm.cmd', ['publish'])\""]
+    ])('%s is an npm write', (body) => {
+      expect(messages(lint([PIN, CHECK, step(body)], { idToken: false }))).toMatch(/publishes to npm without `id-token: write`/);
+      expect(lint([PIN, CHECK, step(body)])).toEqual([]);
+    });
+    test.each([['env zsh {0}'], ['env -S zsh -e {0}'], ['env -i FOO=1 bash {0}'], ['"env -S bash -e"'], ['/usr/bin/env sh {0}']])('shell: %s is a Bourne shell', (shell) => {
+      expect(messages(lint([shellStep(shell, 'N=npm\n$N dist-tag add "$p@$V" latest')]))).toMatch(/command named by a shell variable/);
+    });
+    test.each([['env pwsh {0}'], ['env -S python {0}'], ['env']])('shell: %s is not', (shell) => {
+      expect(lint([shellStep(shell, '$N = 1\n$N x')])).toEqual([]);
+    });
+  });
 });

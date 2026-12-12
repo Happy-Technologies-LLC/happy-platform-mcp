@@ -13,9 +13,10 @@ There is no npm token. Every npm publish and dist-tag move in CI authenticates w
 Known limits of the guard (it reads workflow text, it does not run anything):
 
 - It cannot see inside repo scripts (`bash script.sh`, `node script.mjs`, `npm run publish`, `curl ... | bash`); keep every publish and dist-tag command written out in the workflow.
-- Only bash, sh, dash, zsh, ksh and ash steps (and steps with no `shell:`) are parsed as shell scripts and checked for variable commands; `pwsh` and `python` steps are not scanned for shell commands at all.
+- Every step's `run:` text is read as shell. The variable-command rule applies only to Bourne shells. PowerShell and Python syntax isn't understood, so commands or `.npmrc` writes inside their calls and strings are missed.
 - Workflow files must keep the indentation the repo uses (jobs 2 spaces under `jobs:`, job keys 4, steps 6); a job written with another indent (for example 4-space job names) is not recognised as a job.
 - Credentials written indirectly (a path held in a variable, a file assembled at run time, `NODE_AUTH_TOKEN` taken from a file) are not tracked; only an `_auth` that appears in the text written to `.npmrc` or passed to `npm config set` is.
+- An alias chain is followed at most 16 aliases deep; a longer chain, or one that loops, is not resolved to the end.
 - A registry read-back hidden in a shell function body is only seen where the body stands, not at each call.
 - `uses:` is read only in the plain `uses: owner/action@ref` form: a flow-map (`- {uses: ...}`) or quoted key is not seen, local actions (`./.github/actions/x`) are not opened, and only the listed marketplace publish actions fail.
 - Other tools that publish (`npx semantic-release`, `npx changeset publish`, `lerna publish`) are not recognised as npm writes.
