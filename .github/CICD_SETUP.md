@@ -76,8 +76,28 @@ Evidence that a dist-tag-only entry validates without a publish: live test 2026-
 
 **Version Strategy:**
 - Automatically detects version from `package.json`
-- Creates tags: `v2.1.5`, `2.1`, `2`, `latest`
+- Always pushes the immutable tag `X.Y.Z` (and `mcp-servicenow-nodejs:X.Y.Z`)
+- Moves `X.Y`, `X` and `latest` only while this release owns npm `latest` (see below); nothing adds `latest` implicitly (`flavor: latest=false`)
 - Only publishes if version number increased
+
+**Moving Docker tags wait for npm:**
+`npm publish` returns before the registry serves the release ("may take a few minutes"), so `publish-docker` polls `dist-tags.latest` (and requires `versions` to list the release) every 20 s for up to 15 min (`scripts/release/npm-promotion.mjs wait`):
+- `latest` equals this version: promote `X.Y`, `X`, `latest` (and `mcp-servicenow-nodejs:latest`).
+- `latest` is another major (7.x) or a newer 6.x: stop waiting, push only the immutable tag (notice, job green). A 6.x patch never takes Docker `latest` from 7.x.
+- Timeout: the immutable tags are still pushed, then the job **fails** with an `::error::` so a missed promotion is visible. Recover as below.
+
+**Promote-only recovery (`promote_only`):**
+Use when `publish-docker` failed on the promotion timeout, or moving tags were otherwise missed. It builds and publishes nothing.
+
+1. Wait until npm shows the release as latest: `npm view happy-platform-mcp dist-tags.latest` equals `package.json`'s version on `main` (a 6.x).
+2. Dispatch on `main`: `gh workflow run publish.yml -f promote_only=true` (Actions UI: Run workflow, tick `promote_only`), and approve the `release` environment.
+3. `check-version` emits `should-publish=false`; `test`, `publish-npm`, `create-release` and `publish-docker` are skipped. The `promote-docker` job:
+   - fails unless npm `latest` equals `package.json`'s version with major 6;
+   - resolves the existing `:X.Y.Z` index digest of `happy-platform-mcp` and `mcp-servicenow-nodejs`, failing if either tag is missing or lacks `linux/amd64` and `linux/arm64`;
+   - runs `docker buildx imagetools create` to point `X.Y`, `X`, `latest` (new image) and `latest` (old image) at those exact digests, then re-reads every tag and fails on a mismatch.
+4. Check: `docker buildx imagetools inspect docker.io/<user>/happy-platform-mcp:X.Y --format '{{.Manifest.Digest}}'` equals the `:X.Y.Z` digest.
+
+A plain dispatch (without `promote_only`) keeps the full publish behavior.
 
 ### 2. Security Patch Workflow (`security-patch.yml`)
 
@@ -130,7 +150,7 @@ For security patches, the system auto-detects and can auto-patch:
 
 The Docker image is published with multiple tags:
 
-- `latest` - Always points to the newest version
+- `latest` - Newest 6.x release, once npm `latest` is that release (never moved by a patch after a 7.x takes npm `latest`)
 - `2.1.5` - Full semantic version
 - `2.1` - Minor version (gets updated on patches)
 - `2` - Major version (gets updated on minor/patch)
