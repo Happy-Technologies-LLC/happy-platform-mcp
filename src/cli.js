@@ -34,7 +34,7 @@ export async function dispatch(argv = process.argv.slice(2), dependencies = {}) 
   }
   if (args.length === 0 || (args.length === 1 && args[0] === '--docs-only')) {
     const { main } = await import('./stdio-server.js');
-    await main();
+    await main({ docsOnly: args[0] === '--docs-only' });
     return 0;
   }
   if (args[0] === 'instance') return runInstanceCli(args, dependencies);

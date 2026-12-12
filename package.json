@@ -1,6 +1,6 @@
 {
   "name": "happy-platform-mcp",
-  "version": "6.2.0",
+  "version": "6.2.1",
   "description": "Happy MCP Server — Model Context Protocol server for the ServiceNow platform with 60 tools that work on any table, multi-instance support, and natural language search",
   "main": "src/server.js",
   "type": "module",

@@ -51,11 +51,44 @@ import {
   UNKNOWN_OUTCOME as SCRIPT_PROCESSOR_UNKNOWN_OUTCOME
 } from './script-processor.js';
 import { createAtfToolDefinitions, handleAtfTool } from './cicd-atf.js';
+import { ToolArgumentError, validateToolArguments } from './tool-arguments.js';
 
 const INSTANCE_MANAGEMENT_TOOLS = new Set([
   'SN-Set-Instance',
   'SN-Get-Current-Instance'
 ]);
+
+const QUERY_TABLE_INPUT_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    table_name: {
+      type: 'string',
+      description: 'ServiceNow table name (e.g., "incident", "sys_user", "cmdb_ci") (required)'
+    },
+    query: {
+      type: 'string',
+      description: 'ServiceNow encoded query string (e.g., "state=1^priority=1") (optional)'
+    },
+    fields: {
+      type: 'string',
+      description: 'Comma-separated list of fields to return (optional)'
+    },
+    limit: {
+      type: 'number',
+      description: 'Maximum number of records to return (default: 25)',
+      default: 25
+    },
+    offset: {
+      type: 'number',
+      description: 'Number of records to skip for pagination (optional)'
+    },
+    order_by: {
+      type: 'string',
+      description: 'Field to sort by (e.g., "created_on" or "-priority" for descending) (optional)'
+    }
+  },
+  required: ['table_name']
+});
 
 const INSTANCE_PARAMETER_SCHEMA = Object.freeze({
   type: 'string',
@@ -235,37 +268,7 @@ export async function createMcpServer(serviceNowClient, options = {}) {
       {
         name: 'SN-Query-Table',
         description: 'Query any ServiceNow table by name with flexible filtering',
-        inputSchema: {
-          type: 'object',
-          properties: {
-            table_name: {
-              type: 'string',
-              description: 'ServiceNow table name (e.g., "incident", "sys_user", "cmdb_ci") (required)'
-            },
-            query: {
-              type: 'string',
-              description: 'ServiceNow encoded query string (e.g., "state=1^priority=1") (optional)'
-            },
-            fields: {
-              type: 'string',
-              description: 'Comma-separated list of fields to return (optional)'
-            },
-            limit: {
-              type: 'number',
-              description: 'Maximum number of records to return (default: 25)',
-              default: 25
-            },
-            offset: {
-              type: 'number',
-              description: 'Number of records to skip for pagination (optional)'
-            },
-            order_by: {
-              type: 'string',
-              description: 'Field to sort by (e.g., "created_on" or "-priority" for descending) (optional)'
-            }
-          },
-          required: ['table_name']
-        }
+        inputSchema: structuredClone(QUERY_TABLE_INPUT_SCHEMA)
       },
       {
         name: 'SN-Create-Record',
@@ -622,7 +625,7 @@ export async function createMcpServer(serviceNowClient, options = {}) {
       },
       {
         name: 'SN-Set-Current-Application',
-        description: 'Set the current application scope using the UI picker and verify the change in the same session. Reports the previous scope; returns an error if the change cannot be verified.',
+        description: 'Set the current application scope using the UI picker and verify the change in the same session. The picker alone is session-only, so this also saves the scope in the session user\'s apps.current_app user preference (sys_user_preference; updated if it exists, otherwise inserted) and reads it back. Needs write access to sys_user_preference for the session user (the saved preference is not attempted when the picker change is not verified). Reports the previous scope; returns an error if the change or the saved preference cannot be verified.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -811,7 +814,7 @@ export async function createMcpServer(serviceNowClient, options = {}) {
       },
       {
         name: 'SN-Batch-Create',
-        description: 'Create multiple related records in one operation with variable references and transactional support. Reports progress during execution.',
+        description: 'Create multiple related records in one operation with variable references. Reports progress during execution. The ServiceNow Table API has no multi-record transaction: with transaction: true (default) the first failure stops the batch and the records this call already created are deleted, newest first, as a best-effort rollback. Records whose data supplied a sys_id are never deleted (they may already have existed) and are listed under not_rolled_back. The result names the failed operation, the rolled-back sys_ids and any sys_ids that could not be deleted.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -831,7 +834,7 @@ export async function createMcpServer(serviceNowClient, options = {}) {
             },
             transaction: {
               type: 'boolean',
-              description: 'All-or-nothing transaction (default: true)',
+              description: 'Stop at the first failure and make a best-effort rollback of the records already created (default: true). Not an atomic transaction. With false, later operations still run and nothing is deleted.',
               default: true
             },
             progress: {
@@ -1628,6 +1631,7 @@ export async function createMcpServer(serviceNowClient, options = {}) {
         }
 
         case 'SN-Query-Table': {
+          validateToolArguments(QUERY_TABLE_INPUT_SCHEMA, args);
           const { table_name, query, fields, limit = 25, offset, order_by } = args;
 
           const queryParams = {
@@ -2180,12 +2184,13 @@ Sys ID: ${update_set_sys_id}
                 type: 'text',
                 text: `${result.verified ? '✅ Application set to current' : '⚠️ Application change requested but not verified'}: ${result.application}
 
-🔧 Method: UI API endpoint (/api/now/ui/concoursepicker/application)
-${result.verified ? '✅ Verification: passed' : `❌ Verification: failed${result.verification_error ? ` (${result.verification_error})` : ''}`}${result.previous_scope ? `\n↩️ Previous scope: ${result.previous_scope.name || 'unknown'} (${result.previous_scope.sys_id})` : ''}
+🔧 Method: UI API endpoint (/api/now/ui/concoursepicker/application), then the apps.current_app user preference
+${result.verified ? '✅ Verification: passed' : `❌ Verification: failed${result.verification_error ? ` (${result.verification_error})` : ''}`}
+${result.persisted ? `✅ Persisted: user preference ${result.preference.name} ${result.preference.action} and read back as ${result.preference.value}` : `❌ Persisted: no (${result.preference.error}). The scope applies to this session only.`}${result.previous_scope ? `\n↩️ Previous scope: ${result.previous_scope.name || 'unknown'} (${result.previous_scope.sys_id})` : ''}
 
-${result.verified ? 'The application scope has been set as your current application. Refresh your ServiceNow browser to see the change in the top bar.' : 'Check the application picker in the ServiceNow UI before making changes.'}`
+${result.verified && result.persisted ? 'The application scope has been set as your current application and saved for later sessions. Refresh your ServiceNow browser to see the change in the top bar.' : result.verified ? 'The scope is set for this session only. Retry, or set the apps.current_app user preference yourself, before relying on it in a new session.' : 'Check the application picker in the ServiceNow UI before making changes.'}`
               }],
-              isError: result.verified !== true
+              isError: result.verified !== true || result.persisted !== true
             };
           } catch (error) {
             console.error('❌ Failed to set current application:', error.message);
@@ -2550,7 +2555,20 @@ ${script_content.substring(0, 200)}${script_content.length > 200 ? '...' : ''}`
           const { operations, transaction = true, progress = true } = args;
 
           console.error(`📦 Batch creating ${operations.length} records (transaction: ${transaction}, progress: ${progress})`);
-          const result = await requestClient.batchCreate(operations, transaction, progress);
+          let result;
+          try {
+            result = await requestClient.batchCreate(operations, transaction, progress);
+          } catch (error) {
+            if (!error.batchResult) throw error;
+            // Failure after the batch started: report the rollback, not just the message.
+            return {
+              content: [{
+                type: 'text',
+                text: `Batch create failed (best-effort rollback made):\n${error.message}\n${JSON.stringify(error.batchResult, null, 2)}`
+              }],
+              isError: true
+            };
+          }
 
           return {
             content: [{
@@ -2639,20 +2657,26 @@ ${script_content.substring(0, 200)}${script_content.length > 200 ? '...' : ''}`
 
           const result = await requestClient.createCompleteWorkflow(workflowSpec, progress);
 
+          // createCompleteWorkflow returns sys_ids only: activity_sys_ids is a map of
+          // activity key -> sys_id, transition_sys_ids is an array, in creation order.
+          const activityEntries = Object.entries(result.activity_sys_ids || {});
+          const transitionIds = result.transition_sys_ids || [];
+
           return {
             content: [{
               type: 'text',
               text: `✅ Workflow created successfully!
 
-Workflow: ${result.workflow_name}
+Workflow: ${name}
 Workflow sys_id: ${result.workflow_sys_id}
 Version sys_id: ${result.version_sys_id}
 Status: ${result.published ? 'Published' : 'Draft'}
 
-Activities created: ${result.activities.length}
-${result.activities.map(a => `  - ${a.name} (${a.activity_sys_id})`).join('\n')}
+Activities created: ${activityEntries.length}
+${activityEntries.map(([key, sysId]) => `  - ${key} (${sysId})`).join('\n')}
 
-Transitions created: ${result.transitions.length}
+Transitions created: ${transitionIds.length}
+${transitionIds.map(sysId => `  - ${sysId}`).join('\n')}
 
 ${result.published ? '✅ Workflow is published and ready to use!' : '⚠️ Workflow is in draft mode. Use SN-Publish-Workflow to publish it.'}
 
@@ -3337,6 +3361,10 @@ The problem has been closed successfully.`
           throw new Error(`Unknown tool: ${name}`);
       }
     } catch (error) {
+      // A malformed call is a protocol error (-32602), not a failed tool run.
+      if (error instanceof ToolArgumentError) {
+        throw error;
+      }
       return {
         content: [{
           type: 'text',

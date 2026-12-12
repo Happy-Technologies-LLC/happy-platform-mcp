@@ -20,7 +20,10 @@ import {
   isSysId,
   UPDATE_SET_ID_CHUNK_SIZE,
   UPDATE_SET_QUERY_PAGE_SIZE,
+  collectBatchCreateSuppliedIds,
+  collectSuppliedSysIds,
   resolveBatchPlaceholders,
+  sysIdKeysOf,
   validateBatchCreateOperations,
   validateBatchUpdates,
   validateUpdateSetClone,
@@ -379,6 +382,18 @@ function credentialSafeErrorSummary(error, credentialSource, extraAuthorizationV
     code: typeof error?.code === 'string' ? error.code : undefined,
     status: Number.isInteger(status) ? status : undefined
   };
+}
+
+// Transport errors after which a write may or may not have reached the instance.
+// Errors that prove nothing was sent (ECONNREFUSED, ENOTFOUND, a stale-instance
+// guard) are deliberately not listed.
+const UNKNOWN_OUTCOME_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ERR_NETWORK', 'ERR_BAD_RESPONSE']);
+
+/** True when a failed write may nevertheless have been applied (5xx, 408, timeout, dropped connection). */
+export function writeOutcomeIsUnknown(error) {
+  const status = error?.response?.status ?? error?.status;
+  if (Number.isInteger(status)) return status >= 500 || status === 408;
+  return typeof error?.code === 'string' && UNKNOWN_OUTCOME_CODES.has(error.code);
 }
 
 function sanitizeServiceNowError(error, credentialSource, messageOverride) {
@@ -1317,9 +1332,11 @@ export class ServiceNowClient {
   /**
    * Open a UI session for the concourse pickers. Node's axios keeps no cookie
    * jar, so the landing-page session cookie is sent explicitly to run the
-   * read, write and read-back verification in one UI session. The chosen
-   * update set / application is stored as a user preference, so it persists
-   * into later sessions (verified on a live instance).
+   * read, write and read-back verification in one UI session. The update set
+   * picker stores its choice as a user preference, so that persists into later
+   * sessions (verified on a live instance). The application picker does NOT: its
+   * change is session-only, so setCurrentApplication also writes the
+   * `apps.current_app` user preference itself.
    */
   async _openUiPickerSession() {
     const authHeader = await this.getAuthHeader();
@@ -1393,6 +1410,66 @@ export class ServiceNowClient {
     return this.getRecords('sys_update_set', query);
   }
 
+  /**
+   * The application picker only changes the current UI session; a later session
+   * starts in global again. ServiceNow keeps the scope a user starts in in the
+   * `apps.current_app` user preference (sys_user_preference, value = app sys_id),
+   * so write it for the session user: update the row if it exists, else insert it,
+   * then read it back. Never throws: the outcome is reported to the caller.
+   */
+  async _persistCurrentApplication(session, appSysId) {
+    const name = 'apps.current_app';
+    try {
+      const current = (await session.get('/api/now/ui/user/current_user')).data?.result;
+      const userSysId = current?.user_sys_id || current?.sys_id;
+      if (!isSysId(userSysId)) {
+        throw new Error('the session user could not be determined');
+      }
+      // Newest row first: if duplicates exist, update the most recently changed one
+      // and read back that same row by sys_id.
+      const query = {
+        sysparm_query: `name=${name}^user=${userSysId}^ORDERBYDESCsys_updated_on`,
+        sysparm_fields: 'sys_id,value',
+        sysparm_limit: 1
+      };
+      const [existing] = await this.getRecords('sys_user_preference', query);
+      let action;
+      let rowSysId;
+      if (existing) {
+        if (!isSysId(existing.sys_id)) {
+          throw new Error('the existing preference row has no valid sys_id');
+        }
+        rowSysId = existing.sys_id;
+        await this.updateRecord('sys_user_preference', rowSysId, { value: appSysId });
+        action = 'updated';
+      } else {
+        const created = await this.createRecord('sys_user_preference', { name, user: userSysId, value: appSysId, type: 'string' });
+        rowSysId = created?.sys_id;
+        action = 'inserted';
+      }
+      if (!isSysId(rowSysId)) {
+        throw new Error('the preference row to read back could not be identified');
+      }
+      const stored = await this.getRecord('sys_user_preference', rowSysId, { sysparm_fields: 'sys_id,value' });
+      return {
+        name,
+        action,
+        row_sys_id: rowSysId,
+        value: stored?.value ?? null,
+        persisted: stored?.value === appSysId,
+        error: stored?.value === appSysId ? null : `Preference read back as ${stored?.value ?? 'missing'}, expected ${appSysId}`
+      };
+    } catch (error) {
+      return {
+        name,
+        action: null,
+        value: null,
+        persisted: false,
+        error: credentialSafeErrorSummary(error, this, [session.authHeader]).message
+      };
+    }
+  }
+
   async setCurrentApplication(appSysId) {
     const startTime = Date.now();
     let authHeader;
@@ -1454,6 +1531,18 @@ export class ServiceNowClient {
         verificationError = `Verification query failed: ${credentialSafeErrorSummary(verifyError, this, [authHeader]).message}`;
       }
 
+      // The picker change is session-only; make it stick for later sessions.
+      // Only when the picker change was verified: otherwise nothing is saved.
+      const preference = verified
+        ? await this._persistCurrentApplication(session, appSysId)
+        : {
+            name: 'apps.current_app',
+            action: null,
+            value: null,
+            persisted: false,
+            error: 'not attempted (picker change not verified)'
+          };
+
       const executionTime = Date.now() - startTime;
 
       const result = {
@@ -1464,6 +1553,8 @@ export class ServiceNowClient {
         previous_scope: previousScope,
         verified: verified,
         verification_error: verificationError,
+        persisted: preference.persisted,
+        preference,
         timestamp: new Date().toISOString(),
         execution_time_ms: executionTime,
         method: 'ui_api',
@@ -1478,6 +1569,9 @@ export class ServiceNowClient {
       }
       if (verificationError) {
         result.warnings.push(verificationError);
+      }
+      if (!preference.persisted) {
+        result.warnings.push(`The scope is set for this session only: the apps.current_app user preference was not saved (${preference.error})`);
       }
 
       return result;
@@ -2494,7 +2588,12 @@ export class ServiceNowClient {
   async batchCreate(operations, transaction = true, reportProgress = true) {
     // Validate the whole batch before the first write.
     const serializedData = validateBatchCreateOperations(operations);
+    // Lowercased sys_ids that operations supply themselves, collected for the whole
+    // batch before the first write (a batch that cannot be analysed is refused here).
+    const suppliedIds = collectBatchCreateSuppliedIds(serializedData);
     const savedIds = new Map();
+    // Every record this call created, in creation order, for the rollback below.
+    const createdRecords = [];
     const results = {
       success: true,
       created_count: 0,
@@ -2521,11 +2620,26 @@ export class ServiceNowClient {
           // Resolve ${name} references to IDs saved by earlier operations in one pass.
           const data = JSON.parse(resolveBatchPlaceholders(serializedData[i], savedIds));
 
+          // A sys_id supplied by the caller (directly or through a ${ref}) may name a
+          // record that already existed, so the rollback must never delete it.
+          // The key is matched case-insensitively (SYS_ID too) to stay on the safe side.
+          const sysIdKeys = sysIdKeysOf(data);
+          const callerSysId = sysIdKeys.length === 0 ? undefined : data[sysIdKeys[0]];
+          const callerSupplied = sysIdKeys.length > 0;
+          // Every form a caller can send (string, {value}, {value, display_value}, ...),
+          // lowercased: a generated id equal to any of them is not ours to delete.
+          for (const name of sysIdKeys) collectSuppliedSysIds(data[name], suppliedIds);
+
           const result = await this.createRecord(op.table, data);
+          // The instance may answer with a different sys_id than the one supplied
+          // (an existing record, or another one entirely); the response id of such
+          // an op is just as unsafe to delete, even if a later op returns it too.
+          if (callerSupplied) collectSuppliedSysIds(result?.sys_id, suppliedIds);
 
           // Save sys_id with the save_as key or operation index
           const key = op.save_as || `operation_${i}`;
           results.sys_ids[key] = result.sys_id;
+          createdRecords.push({ key, table: op.table, sys_id: result.sys_id, callerSupplied, callerSysId });
           if (typeof result.sys_id === 'string') savedIds.set(key, result.sys_id);
           results.created_count++;
 
@@ -2547,7 +2661,29 @@ export class ServiceNowClient {
 
           if (transaction) {
             results.success = false;
-            throw new Error(`Batch create failed at operation ${i}: ${error.message}`);
+            results.failed_operation = { operation_index: i, table: op.table, error: error.message };
+            if (writeOutcomeIsUnknown(error)) {
+              // A 5xx, a timeout or a dropped connection does not say whether the
+              // instance inserted the record, so the caller must check.
+              results.failed_operation.outcome = 'unknown';
+              results.failed_operation.note = 'the create may have succeeded on the instance; this record was not rolled back and may exist';
+            }
+            await this._rollBackCreatedRecords(createdRecords, results, reportProgress, suppliedIds);
+            const failure = new Error(
+              `Batch create failed at operation ${i}: ${error.message}. ` +
+              `Best-effort rollback: ${results.rolled_back.length} of ${createdRecords.length} created record(s) deleted` +
+              (results.rollback_failed.length > 0
+                ? `; could not delete: ${results.rollback_failed.map(r => `${r.table}/${r.sys_id}`).join(', ')}`
+                : '') +
+              (results.not_rolled_back.length > 0
+                ? `; left in place (caller-supplied sys_id): ${results.not_rolled_back.map(r => `${r.table}/${r.sys_id}`).join(', ')}`
+                : '') +
+              (results.failed_operation.outcome === 'unknown'
+                ? `; the failed create's outcome is unknown: that record may exist on the instance`
+                : '')
+            );
+            failure.batchResult = results;
+            throw failure;
           }
         }
       }
@@ -2568,6 +2704,60 @@ export class ServiceNowClient {
     }
 
     return results;
+  }
+
+  /**
+   * Best-effort rollback for SN-Batch-Create. The Table API has no multi-record
+   * transaction, so the records this call created are deleted one by one, newest
+   * first. A delete that fails does not stop the rest. Fills on `results`:
+   * `rolled_back` (sys_ids deleted), `rollback_failed` (sys_ids still on the
+   * instance, with the reason) and `not_rolled_back` (records left alone on
+   * purpose). `sys_ids` / `created_count` keep describing what is left.
+   *
+   * Only a sys_id the instance generated is deleted. An operation whose data
+   * supplied a sys_id (directly or via a ${ref}) may have hit an existing record,
+   * so it is never deleted (reason "caller-supplied sys_id"). A generated sys_id
+   * equal to any sys_id some operation of the batch supplied (compared
+   * case-insensitively, in any form: string, {value}, display-value object) is
+   * left alone too. A response sys_id
+   * that is not a valid sys_id never goes into a DELETE URL, and one sys_id is
+   * deleted at most once.
+   */
+  async _rollBackCreatedRecords(createdRecords, results, reportProgress, suppliedIds = new Set()) {
+    results.rolled_back = [];
+    results.rollback_failed = [];
+    results.not_rolled_back = [];
+    const handled = new Set();
+    for (let i = createdRecords.length - 1; i >= 0; i--) {
+      const { key, table, sys_id: sysId, callerSupplied: supplied } = createdRecords[i];
+      if (supplied || (typeof sysId === 'string' && suppliedIds.has(sysId.toLowerCase()))) {
+        results.not_rolled_back.push({ table, sys_id: sysId ?? null, reason: 'caller-supplied sys_id' });
+        continue;
+      }
+      if (!isSysId(sysId)) {
+        results.rollback_failed.push({ table, sys_id: sysId ?? null, error: 'the create response sys_id is missing or not a valid sys_id; nothing was deleted' });
+        continue;
+      }
+      if (handled.has(sysId)) continue;
+      handled.add(sysId);
+      try {
+        await this.deleteRecord(table, sysId);
+        results.rolled_back.push({ table, sys_id: sysId });
+        for (const record of createdRecords) {
+          if (record.sys_id === sysId && record.key in results.sys_ids) {
+            delete results.sys_ids[record.key];
+            results.created_count--;
+          }
+        }
+      } catch (error) {
+        results.rollback_failed.push({ table, sys_id: sysId, error: error.message });
+      }
+    }
+    if (reportProgress && createdRecords.length > 0) {
+      this.notifyProgress(
+        `Rollback: ${results.rolled_back.length}/${createdRecords.length} created records deleted`
+      );
+    }
   }
 
   async batchUpdate(updates, stopOnError = false, reportProgress = true) {

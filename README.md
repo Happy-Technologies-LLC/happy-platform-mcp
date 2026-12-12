@@ -456,7 +456,7 @@ docs-only server must be restarted before live ServiceNow tools are enabled.
 
 SQLite local indexing is optional and disabled by default. Vector search is also optional; enable local indexing, set `HAPPY_DOCS_ENABLE_VECTOR=true`, and use `HAPPY_DOCS_EMBEDDING_PROVIDER=local` to build a sqlite-vec index with deterministic local embeddings. See [ServiceNow Docs Search](docs/SERVICENOW_DOCS_SEARCH.md).
 
-For docs-only deployments without ServiceNow credentials, set `HAPPY_MCP_DOCS_ONLY=true`. If no config file or ServiceNow environment credentials are present, the stdio server falls back to docs-only mode automatically.
+For docs-only deployments without ServiceNow credentials, set `HAPPY_MCP_DOCS_ONLY=true` or run `happy-platform-mcp --docs-only` (the flag keeps instance tools off even when credentials are in the environment; the server lists six tools: `SN-Register-Instance` and the five `SN-Docs-*` tools). If no config file or ServiceNow environment credentials are present, the stdio server falls back to docs-only mode automatically.
 
 ### Runtime instance selection
 
