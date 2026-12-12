@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from '@jest/globals';
-import { isMainModule, lintWorkflow, lintWorkflowsDir, npmVersionOk } from '../scripts/release/lint-npm-keyless.mjs';
+import { commandsOf, isMainModule, lintWorkflow, lintWorkflowsDir, npmVersionOk } from '../scripts/release/lint-npm-keyless.mjs';
 
 const workflowsDirectory = join(fileURLToPath(new URL('..', import.meta.url)), '.github', 'workflows');
 const read = (name) => readFileSync(join(workflowsDirectory, name), 'utf8');
@@ -300,6 +300,212 @@ describe('npm keyless guard (HAP-3507)', () => {
         expect(run.stdout).toMatch(/npm keyless lint: .* ok/);
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  });
+});
+
+// HAP-3514: the guard tokenizes shell instead of matching regular expressions, so quoted text cannot hide or fake a command.
+describe('shell-aware tokenizer (HAP-3514)', () => {
+  const PIN = '      - run: npm install -g npm@11.21.0\n';
+  const CHECK = '      - run: test "$(npm --version)" = "11.21.0"\n';
+  const step = (body) => `      - run: |\n${body.split('\n').map((l) => `          ${l}`).join('\n')}\n`;
+  const workflow = (steps, { idToken = true, environment = 'release' } = {}) =>
+    [
+      'permissions:',
+      idToken ? '  id-token: write' : '  contents: read',
+      'jobs:',
+      '  a:',
+      '    runs-on: ubuntu-latest',
+      ...(environment ? [`    environment: ${environment}`] : []),
+      '    steps:',
+      ...steps.map((s) => s.replace(/\n$/, '')),
+      ''
+    ].join('\n');
+  const lint = (steps, options) => lintWorkflow('x.yml', workflow(steps, options));
+  const WRITE = 'npm dist-tag add "$p@$V" latest';
+  const messages = (errors) => errors.join('\n');
+
+  test('a well-formed publish job passes (control)', () => {
+    expect(lint([PIN, CHECK, step(WRITE)])).toEqual([]);
+    expect(lint([PIN, CHECK, step('npm publish --access public')])).toEqual([]);
+  });
+
+  describe('quote-aware command positions', () => {
+    const words = (body) => commandsOf(step(body)).map((c) => c.words.map((w) => w.text));
+
+    test('separators inside quotes do not split; unquoted ones do', () => {
+      expect(words('echo "a; b && c | d" \'e; f\'; echo g')).toEqual([['echo', 'a; b && c | d', 'e; f'], ['echo', 'g']]);
+    });
+
+    test('quotes, escapes and continuations assemble one word', () => {
+      expect(words("n'p'm \\\n  \"dist\"\\-tag $'a\\x62'")).toEqual([['npm', 'dist-tag', 'ab']]);
+    });
+
+    test('substitutions, subshells and function bodies are recursed into', () => {
+      expect(words('x=$(npm view a "$(echo b)"); (cd d && npm publish)\ndo_it() {\n  npm pack\n}')).toEqual([
+        ['x=$(npm view a "$(echo b)")'], ['npm', 'view', 'a', '$(echo b)'], ['echo', 'b'], ['cd', 'd'], ['npm', 'publish'], ['{'], ['npm', 'pack'], ['}']
+      ]);
+    });
+
+    test('a comment, and a word that only mentions a command, is not a command', () => {
+      expect(words('# npm publish\necho npm#publish # npm publish')).toEqual([['echo', 'npm#publish']]);
+    });
+  });
+
+  test('1. an echoed pin cannot fake the npm pin', () => {
+    for (const fake of ['echo "skip; npm install -g npm@11.21.0"', "echo 'npm install -g npm@11.21.0'", 'printf "%s" "x && npm install -g npm@11.21.0"']) {
+      expect(messages(lint([step(fake), CHECK, step(WRITE)]))).toMatch(/needs its own step before the publish step/);
+    }
+  });
+
+  test('2. an echoed `npm --version 11.21.0` cannot fake the version check', () => {
+    for (const fake of ['echo "npm --version 11.21.0"', 'echo npm --version; echo 11.21.0', 'npm --version', 'test 11.21.0 = 11.21.0', 'echo "$(npm --version) 11.21.0"']) {
+      expect(messages(lint([PIN, step(fake), step(WRITE)]))).toMatch(/runs `npm --version` and compares it with 11\.21\.0/);
+    }
+    expect(lint([PIN, step('v="$(npm --version)"\n[[ "$v" == 11.21.0 ]]'), step(WRITE)])).toEqual([]);
+    expect(lint([PIN, step('npm --version | grep -qx 11.21.0'), step(WRITE)])).toEqual([]);
+  });
+
+  test.each([
+    ['--loglevel info', 'npm --loglevel info dist-tag add "$p@$V" latest'],
+    ['--otp 123456', 'npm --otp 123456 dist-tag rm "$p" next'],
+    ['-g --registry=https://r.example dist-tag remove', 'npm -g --registry=https://r.example dist-tag remove "$p" next'],
+    ['--prefix dir publish', 'npm --prefix dir publish ./x.tgz'],
+    ['an unknown option with a value', 'npm --frobnicate info dist-tag add "$p@$V" latest'],
+    ['npm stage publish', 'npm --loglevel info stage publish ./x.tgz'],
+    ['an abbreviated publish', 'npm pub ./x.tgz'],
+    ['dist-tags', 'npm dist-tags add "$p@$V" latest'],
+    ['an absolute path and a wrapper', 'env FOO=1 timeout 60 /usr/bin/npm -w pkg publish']
+  ])('3. options before the subcommand do not hide a write (%s)', (_label, command) => {
+    expect(messages(lint([PIN, CHECK, step(command)], { idToken: false }))).toMatch(/publishes to npm without `id-token: write`/);
+    expect(messages(lint([PIN, CHECK, step(command)], { environment: null }))).toMatch(/without an `environment:`/);
+    expect(lint([PIN, CHECK, step(command)])).toEqual([]);
+  });
+
+  test.each([
+    ['N=npm; $N dist-tag add "$p@$V" latest', '$N'],
+    ['N=npm\n${N} publish ./x.tgz', '${N}'],
+    ['N=npm\n"$N" publish ./x.tgz', '$N'],
+    ['$(command -v npm) publish ./x.tgz', '$(command -v npm)'],
+    ['`echo npm` publish ./x.tgz', '`echo npm`'],
+    ['command $N publish', '$N'],
+    ['for t in a; do N$t=1; "${CMD}" publish; done', '${CMD}']
+  ])('4. a command named by a variable expansion fails closed (%s)', (body, shown) => {
+    const errors = lint([PIN, CHECK, step(body)]);
+    expect(errors.some((e) => e.includes('named by a shell variable') && e.includes(`\`${shown}\``))).toBe(true);
+  });
+
+  test('4b. variables as arguments, assignments and PowerShell steps are fine', () => {
+    expect(lint([PIN, CHECK, step(`out="$(npm view x@1 version)"; echo $N "\${M}" > "$F"\nN=npm\n${WRITE}`)])).toEqual([]);
+    const pwsh = '      - shell: pwsh\n        run: |\n          $ErrorActionPreference = \'Stop\'\n          $x = 1\n';
+    expect(lint([PIN, CHECK, pwsh, step(WRITE)])).toEqual([]);
+  });
+
+  test.each([
+    ["npm 'dist-tag' add \"$p@$V\" latest"],
+    ['npm "dist"-tag add "$p@$V" latest'],
+    ['npm dist\\-tag add "$p@$V" latest'],
+    ["npm 'publ'ish ./x.tgz"],
+    ["n'p'm publish ./x.tgz"],
+    ['npm \\\n  dist-tag \\\n  add "$p@$V" latest']
+  ])('5. a quoted or escaped subcommand is still a write (%s)', (command) => {
+    expect(messages(lint([PIN, CHECK, step(command)], { idToken: false }))).toMatch(/publishes to npm without `id-token: write`/);
+    expect(lint([PIN, CHECK, step(command)])).toEqual([]);
+  });
+
+  describe('6. a read-back right after a write needs a real retry loop', () => {
+    const RETRY = (view) => `for try in $(seq 1 15); do\n  [ "$(${view})" = "$V" ] && break\n  sleep 2\ndone`;
+    test.each([['npm show'], ['npm info'], ['npm v'], ['npm vi'], ['npm view'], ['npm --loglevel warn show'], ['npm dist-tag ls']])('%s', (read) => {
+      const view = `${read} "$p" dist-tags.latest`;
+      for (const oneShot of [`[ "$(${view})" = "$V" ]`, `seen="$(${view})"`, view]) {
+        expect(messages(lint([PIN, CHECK, step(WRITE), step(oneShot)]))).toMatch(/without a retry/);
+        expect(messages(lint([PIN, CHECK, step(`${WRITE}\n${oneShot}`)]))).toMatch(/without a retry/);
+      }
+      expect(lint([PIN, CHECK, step(WRITE), step(RETRY(view))])).toEqual([]);
+      expect(lint([PIN, CHECK, step(`${WRITE}\n${RETRY(view)}`)])).toEqual([]);
+    });
+
+    test('a read before the write, or in a non-npm command, is fine', () => {
+      expect(lint([PIN, CHECK, step(`npm show "$p" version\n${WRITE}\necho "npm show $p"`)])).toEqual([]);
+    });
+  });
+
+  test.each([
+    ['printf with adjacent quotes', "printf '//registry.npmjs.org/:_auth''Token=%s\\n' \"$T\" >> ~/.npmrc"],
+    ['double quotes split the word', 'echo "//registry.npmjs.org/:_a""uthToken=$T" | tee -a .npmrc'.replace('_a""uth', '_au""th')],
+    ['an escape in the word', 'echo "//r/:_au\\th" > "$HOME/.npmrc"'.replace('\\th', 'th')],
+    ['a heredoc body', 'cat > .npmrc <<EOF\n_auth=$T\nEOF'],
+    ['npm config set with a split key', 'npm config set "//r/:_au"\'thToken\' "$T"'],
+    ['npm set', 'npm set _auth="$T"'],
+    ['sed -i', 'sed -i "s/^/_auth=x/" .npmrc'],
+    ['an ANSI-C quoted key', "echo $'_a\\x75th=x' >> .npmrc"]
+  ])('7. an `_auth` write assembled from quoted pieces fails (%s)', (_label, command) => {
+    const errors = lint([PIN, CHECK, step(command), step(WRITE)]);
+    expect(messages(errors)).toMatch(/writes an npm credential/);
+  });
+
+  test('7b. other .npmrc and npm config uses are fine', () => {
+    for (const ok of ['echo "registry=https://registry.npmjs.org/" >> .npmrc', 'npm config set registry https://registry.npmjs.org/', 'npm config get _auth', 'grep -q _auth .npmrc || true', 'echo _auth > notes.txt']) {
+      expect(lint([PIN, CHECK, step(ok), step(WRITE)])).toEqual([]);
+    }
+  });
+
+  describe('8. quoted separators inside a retry loop', () => {
+    const loop = (inner) => `for try in $(seq 1 15); do\n  [ "$(npm view "$p" dist-tags.latest)" = "$V" ] && break\n${inner}\ndone`;
+    test.each([
+      ['echo "waiting; sleep 2"'],
+      ["echo 'retry; sleep 2'; true"],
+      ['echo "sleep"']
+    ])('a quoted `sleep` is not a sleep (%s)', (inner) => {
+      expect(messages(lint([PIN, CHECK, step(WRITE), step(loop(inner))]))).toMatch(/without a retry/);
+    });
+
+    test.each([['echo "waiting; done"'], ["echo 'try; do; done' >&2"], ['echo "retry; sleep 2 && done"']])('a quoted `done` does not end the loop early (%s)', (note) => {
+      expect(lint([PIN, CHECK, step(WRITE), step(loop(`  ${note}\n  sleep 2`))])).toEqual([]);
+    });
+
+    test('a quoted `;` in a loop header does not end the header', () => {
+      const until = 'until [ "$(npm view "$p" dist-tags.latest)" = "$V; do" ]; do\n  sleep 2\ndone';
+      expect(lint([PIN, CHECK, step(WRITE), step(until)])).toEqual([]);
+      const counted = 'for try in "1; do" 2 3; do\n  [ "$(npm view "$p" dist-tags.latest)" = "$V" ] && break\n  sleep 2\ndone';
+      expect(messages(lint([PIN, CHECK, step(WRITE), step(counted)]))).toMatch(/without a retry/);
+    });
+  });
+
+  describe('9. scripts passed as strings or heredocs are still scanned', () => {
+    test.each([
+      ['bash -c "npm publish"'],
+      ["sh -c 'npm dist-tag add \"$p@$V\" latest'"],
+      ['bash -ec "set -e; npm publish"'],
+      ['bash -o pipefail -c "npm publish"'],
+      ['/bin/bash -lc "npm publish"'],
+      ['eval "npm publish"'],
+      ["eval 'np''m' publish"],
+      ['eval npm dist-tag add "$p@$V" latest'],
+      ['bash <<EOF\nnpm publish\nEOF'],
+      ["bash <<'EOF'\nnpm dist-tag add \"$p@$V\" latest\nEOF"],
+      ['sh <<-EOF\n\tnpm publish\n\tEOF'],
+      ['bash -s <<EOF\nnpm publish\nEOF'],
+      ['bash <<< "npm publish"'],
+      ['echo "npm publish" | bash'],
+      ["cat <<EOF | sh\nnpm publish\nEOF"],
+      ['x=$(npm publish)'],
+      ['x=`npm publish`'],
+      ['( npm publish )'],
+      ['{ npm publish; }'],
+      ['if true; then npm publish; fi'],
+      ['xargs -n1 npm publish'],
+      ['sudo -E npm publish'],
+      ['echo ok && bash -c \'bash -c "npm publish"\'']
+    ])('%s', (body) => {
+      expect(messages(lint([PIN, CHECK, step(body)], { idToken: false }))).toMatch(/publishes to npm without `id-token: write`/);
+      expect(lint([PIN, CHECK, step(body)])).toEqual([]);
+    });
+
+    test('text that only mentions a publish is not a publish', () => {
+      for (const text of ['echo "npm publish"', "echo 'npm dist-tag add x latest'", 'cat <<EOF\nnpm publish\nEOF', '# npm publish', 'grep -r "npm publish" docs', 'bash script.sh', 'bash -c "echo npm publish"']) {
+        expect(lint([step(text)], { idToken: false, environment: null })).toEqual([]);
       }
     });
   });
