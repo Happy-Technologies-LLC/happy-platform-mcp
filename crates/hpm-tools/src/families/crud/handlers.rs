@@ -4,7 +4,7 @@
 //! implemented by the pinned client, so every step of a multi-request flow
 //! runs on the call's instance generation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use hpm_core::client::{ClientError, PinnedClient, RecordParams, RecordQuery};
@@ -938,8 +938,16 @@ struct Rollback {
 /// created it: an operation whose data supplied its own `sys_id` (directly or
 /// through a `${ref}`) is left alone and reported under `not_rolled_back`; a
 /// sys_id that is not 32 lowercase hex characters never reaches a DELETE path;
-/// and a record created twice (same table and sys_id) is deleted once.
-async fn roll_back(api: &dyn Api, made: &[Made], done: &mut [MutationOutcome]) -> Rollback {
+/// a record whose generated sys_id equals a sys_id some operation of the batch
+/// supplied itself is left alone too (it may have existed before this call), and
+/// so is that operation; and a record created twice (same table and sys_id) is
+/// deleted once.
+async fn roll_back(
+    api: &dyn Api,
+    made: &[Made],
+    supplied: &HashSet<String>,
+    done: &mut [MutationOutcome],
+) -> Rollback {
     let mut out = Rollback {
         rolled_back: Vec::new(),
         rollback_failed: Vec::new(),
@@ -963,6 +971,13 @@ async fn roll_back(api: &dyn Api, made: &[Made], done: &mut [MutationOutcome]) -
         if m.supplied_sys_id {
             out.not_rolled_back
                 .push(entry(Some(("reason", "caller-supplied sys_id".into()))));
+            continue;
+        }
+        if m.sys_id.as_ref().is_some_and(|id| supplied.contains(id)) {
+            out.not_rolled_back.push(entry(Some((
+                "reason",
+                "its sys_id equals a sys_id supplied by an operation of this batch, so it may have existed before".into(),
+            ))));
             continue;
         }
         let Some(sys_id) = &m.sys_id else {
@@ -1039,6 +1054,8 @@ pub async fn batch_create(
     // Names of earlier operations a `${name}` ref may point at.
     let mut earlier: Vec<String> = Vec::with_capacity(total);
     let mut made: Vec<Made> = Vec::new();
+    // Every `sys_id` an operation supplied itself (after `${ref}` resolution).
+    let mut supplied: HashSet<String> = HashSet::new();
 
     for (i, op) in ops.iter().enumerate() {
         if cancelled() {
@@ -1046,6 +1063,12 @@ pub async fn batch_create(
         }
         let table = op.get("table").and_then(Value::as_str).unwrap_or_default();
         let resolved = resolve_batch_placeholders(&serialized[i], &saved);
+        let supplied_value = serde_json::from_str::<Value>(&resolved)
+            .ok()
+            .and_then(|d| d.get("sys_id").cloned());
+        if let Some(Value::String(id)) = &supplied_value {
+            supplied.insert(id.clone());
+        }
         let unresolved = earlier
             .iter()
             .find(|name| resolved.contains(&format!("${{{name}}}")));
@@ -1074,10 +1097,7 @@ pub async fn batch_create(
                 }
                 made.push(Made {
                     op_index: i,
-                    supplied_sys_id: serde_json::from_str::<Value>(&resolved)
-                        .ok()
-                        .and_then(|d| d.get("sys_id").cloned())
-                        .is_some(),
+                    supplied_sys_id: supplied_value.is_some(),
                     name: key.clone(),
                     table: table.to_owned(),
                     sys_id: match sys_id {
@@ -1117,7 +1137,7 @@ pub async fn batch_create(
                     // call created. Verbatim Text so it wins over the generic
                     // partial-commit text.
                     let mut text = format!("Error: Batch create failed at operation {i}: {msg}");
-                    let rollback = roll_back(api, &made, &mut done).await;
+                    let rollback = roll_back(api, &made, &supplied, &mut done).await;
                     let mut failed_operation =
                         json!({"operation_index": i, "table": table, "error": msg});
                     if outcome == MutationOutcome::Unknown {

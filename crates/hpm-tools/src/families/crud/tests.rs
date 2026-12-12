@@ -555,14 +555,15 @@ async fn batch_create_rollback_never_deletes_a_caller_supplied_sys_id() {
     assert_eq!(done.outcome, MutationOutcome::PartiallyCommitted);
 }
 
-/// #104: a `sys_id` that arrives through a `${ref}` counts as supplied too.
+/// #104: a `sys_id` that arrives through a `${ref}` counts as supplied too. The
+/// record whose generated sys_id it equals may have existed before the call, so
+/// neither record is deleted.
 #[tokio::test]
 async fn batch_create_rollback_never_deletes_a_sys_id_supplied_through_a_ref() {
     let fake = Fake::new(vec![
         Ok(json!({"sys_id": ID1})),
         Ok(json!({"sys_id": ID2})),
         Err(http(403, "403 ACL")),
-        Ok(json!({})),
     ]);
     let args = json!({"operations": [
         {"table": "incident", "data": {}, "save_as": "a"},
@@ -570,13 +571,39 @@ async fn batch_create_rollback_never_deletes_a_sys_id_supplied_through_a_ref() {
         {"table": "task", "data": {}}
     ], "progress": false});
     let (done, _) = batch(true, &fake, &args, false).await;
-    assert_eq!(delete_calls(&fake), [format!("DELETE incident/{ID1}")]);
+    assert!(delete_calls(&fake).is_empty(), "{:?}", fake.calls());
     let report = rollback_report(&err_text(&done));
-    assert_eq!(report["not_rolled_back"][0]["operation_index"], 1);
-    assert_eq!(
-        report["not_rolled_back"][0]["reason"],
-        "caller-supplied sys_id"
-    );
+    assert_eq!(report["rolled_back"], json!([]));
+    let skipped: Vec<_> = report["not_rolled_back"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|e| e["operation_index"].as_u64().expect("index"))
+        .collect();
+    assert_eq!(skipped, [1, 0]);
+}
+
+/// #104: a record whose generated sys_id equals one a later operation supplied
+/// itself (literally) is not deleted either.
+#[tokio::test]
+async fn batch_create_rollback_never_deletes_a_record_whose_id_another_op_supplied() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID1})),
+        Ok(json!({"sys_id": ID2})),
+        Err(http(403, "403 ACL")),
+        Ok(json!({})),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {}},
+        {"table": "problem", "data": {}},
+        {"table": "task", "data": {"sys_id": ID1}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    // The failed operation's own supplied sys_id counts: ID1 stays, ID2 goes.
+    assert_eq!(delete_calls(&fake), [format!("DELETE problem/{ID2}")]);
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["not_rolled_back"][0]["sys_id"], ID1);
+    assert_eq!(report["rolled_back"][0]["sys_id"], ID2);
 }
 
 /// #104: a record the server returned twice is deleted once.
