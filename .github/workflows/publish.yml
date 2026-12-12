@@ -282,6 +282,10 @@ jobs:
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 15
+    # Same group as promote.yml (the 7.x retag), so both never move happy-platform-mcp:latest at once.
+    concurrency:
+      group: promote
+      cancel-in-progress: false
     permissions:
       contents: read
     env:
@@ -313,18 +317,23 @@ jobs:
           MAJOR="6"
           MINOR_TAG="$MAJOR.${BASH_REMATCH[1]}"
 
-          # Index digest of an existing tag; fails closed when the tag is missing or the index is not
-          # a complete linux/amd64 + linux/arm64 image.
+          # Index digest of an existing tag, taken from the sha256 of ONE raw read of the index (so the
+          # platforms checked are the platforms of the digest that gets tagged, even if the tag moves
+          # meanwhile). Fails closed when the tag is missing or the index is not a complete
+          # linux/amd64 + linux/arm64 image.
           index_digest() {
-            local ref="$1" digest platforms
-            digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
-            if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::$ref did not resolve to a digest (got: $digest)" >&2
+            local ref="$1" raw digest platforms
+            raw="$(mktemp)"
+            if ! docker buildx imagetools inspect "$ref" --raw > "$raw"; then
+              echo "::error::$ref could not be read" >&2
+              rm -f "$raw"
               return 1
             fi
-            platforms="$(docker buildx imagetools inspect "$ref" --raw | jq -r '[.manifests[]?.platform | select(. != null and .os == "linux") | .architecture] | sort | join(",")')"
+            digest="sha256:$(sha256sum "$raw" | cut -d ' ' -f 1)"
+            platforms="$(jq -r '[.manifests[]?.platform | select(. != null and .os == "linux") | .architecture] | sort | join(",")' "$raw" || true)"
+            rm -f "$raw"
             if [ "$platforms" != "amd64,arm64" ]; then
-              echo "::error::$ref has linux platforms [$platforms], expected [amd64,arm64]" >&2
+              echo "::error::$ref ($digest) has linux platforms [$platforms], expected [amd64,arm64]" >&2
               return 1
             fi
             printf '%s' "$digest"
@@ -334,6 +343,10 @@ jobs:
           old_digest="$(index_digest "docker.io/$OLD_IMAGE:$VERSION")"
           echo "$NEW_IMAGE:$VERSION = $new_digest"
           echo "$OLD_IMAGE:$VERSION = $old_digest"
+
+          # The first check ran before the Docker login and the digest reads; npm latest must still be
+          # this release immediately before any tag moves.
+          node scripts/release/npm-promotion.mjs require --version "$VERSION"
 
           docker buildx imagetools create \
             --tag "docker.io/$NEW_IMAGE:$MINOR_TAG" \

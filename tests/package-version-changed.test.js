@@ -239,6 +239,23 @@ describe('publish workflow release graph', () => {
     expect(promote.indexOf('npm-promotion.mjs require')).toBeLessThan(
       promote.indexOf('docker buildx imagetools create')
     );
+    // npm is re-checked immediately before any tag moves, not only at job start.
+    const create = promote.indexOf('docker buildx imagetools create');
+    expect(promote.lastIndexOf('npm-promotion.mjs require', create)).toBeGreaterThan(
+      promote.indexOf('index_digest()')
+    );
+    // Platforms are read from the same bytes that produce the tagged digest.
+    expect(promote).toContain('imagetools inspect "$ref" --raw > "$raw"');
+    expect(promote).toContain('sha256sum "$raw"');
+  });
+
+  test('promote-docker shares promote.yml\'s concurrency group', () => {
+    const workflow = readFileSync(workflowPath, 'utf8');
+    const promote = jobBlock(workflow, 'promote-docker');
+    const promoteWorkflow = readFileSync(join(workflowsDirectory, 'promote.yml'), 'utf8');
+
+    const group = /^concurrency:\n  group: (\S+)\n/m.exec(promoteWorkflow)[1];
+    expect(promote).toContain(`    concurrency:\n      group: ${group}\n      cancel-in-progress: false`);
   });
 
   test('a plain manual dispatch still publishes', () => {

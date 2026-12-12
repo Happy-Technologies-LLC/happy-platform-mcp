@@ -97,6 +97,8 @@ Use when `publish-docker` failed on the promotion timeout, or moving tags were o
    - runs `docker buildx imagetools create` to point `X.Y`, `X`, `latest` (new image) and `latest` (old image) at those exact digests, then re-reads every tag and fails on a mismatch.
 4. Check: `docker buildx imagetools inspect docker.io/<user>/happy-platform-mcp:X.Y --format '{{.Manifest.Digest}}'` equals the `:X.Y.Z` digest.
 
+`promote-docker` re-checks npm `latest` right before it moves any tag, and shares the `promote` concurrency group with `promote.yml` (the 7.x retag), so the two never move `happy-platform-mcp:latest` at the same time.
+
 A plain dispatch (without `promote_only`) keeps the full publish behavior.
 
 ### 2. Security Patch Workflow (`security-patch.yml`)
