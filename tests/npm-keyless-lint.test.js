@@ -509,4 +509,155 @@ describe('shell-aware tokenizer (HAP-3514)', () => {
       }
     });
   });
+  // HAP-3514 review follow-ups: scripts run through other launchers, and the gaps the first tokenizer left open.
+  describe('10. scripts run through other launchers', () => {
+    const publishes = (body) => {
+      expect(messages(lint([PIN, CHECK, step(body)], { idToken: false }))).toMatch(/publishes to npm without `id-token: write`/);
+      expect(lint([PIN, CHECK, step(body)])).toEqual([]);
+    };
+    test.each([
+      ['npx -y -c "npm publish"'],
+      ["npm exec -c 'npm dist-tag add x latest'"],
+      ['npm x --call="npm publish"'],
+      ['npx --yes -c "bash -c \'npm publish\'"'],
+      ['npm exec --package=npm@11.21.0 -c "npm publish"']
+    ])('npx / npm exec -c string: %s', publishes);
+
+    test('npm exec --package=npm@X with another npm than the pin fails, with or without -c', () => {
+      for (const body of ['npm exec --package=npm@10.9.0 -c "npm publish"', 'npx --package=npm@10.9.0 -c "npm dist-tag add x latest"', 'npm exec --package=npm@10.9.0 -- npm publish', 'npx -p npm@latest -c "npm publish"']) {
+        expect(messages(lint([PIN, CHECK, step(body)]))).toMatch(/through npx\/npm exec, not the pinned npm 11\.21\.0/);
+      }
+      expect(lint([PIN, CHECK, step('npm exec --package=npm@11.21.0 -- npm publish')])).toEqual([]);
+    });
+
+    test.each([
+      ['find . -name package.json -exec npm publish \\;'],
+      ['find . -execdir npm dist-tag add x latest +'],
+      ["find . -exec bash -c 'npm publish' \\;"],
+      ['find . -type d -ok npm publish {} \\;']
+    ])('find -exec: %s', publishes);
+
+    test('find -exec of a harmless command is fine', () => {
+      for (const text of ['find . -exec echo npm publish \\;', 'find . -name x -exec ls {} \\; -exec npm pack {} +', 'find . -name "npm publish"']) {
+        expect(lint([step(text)], { idToken: false, environment: null })).toEqual([]);
+      }
+    });
+
+    test.each([
+      ["source <(echo 'npm publish')"],
+      ["bash <(echo 'npm dist-tag add x latest')"],
+      ['. <(printf "npm publish\\n")'],
+      ["bash < <(echo 'npm publish')"],
+      ["source /dev/stdin < <(echo 'npm publish')"]
+    ])('process substitution fed to a shell: %s', publishes);
+
+    test('a sourced process substitution that prints no publish is fine', () => {
+      expect(lint([step("source <(echo 'echo hi')")], { idToken: false, environment: null })).toEqual([]);
+    });
+
+    test.each([
+      ['node -e "require(\'child_process\').execSync(\'npm publish\')"'],
+      ['node --eval "execFileSync(\'npm\', [\'dist-tag\', \'add\', \'x\', \'latest\'])"'],
+      ["node -p \"spawnSync('npm', ['publish']).status\""],
+      ['node --eval="execSync(`npm publish`)"']
+    ])('node -e code: %s', publishes);
+
+    test('node -e code counts only writes: a read-back string is not a read', () => {
+      const read = `node -e "console.log(require('child_process').execSync('npm view x version').toString())"`;
+      expect(lint([PIN, CHECK, step(WRITE), step(read)])).toEqual([]);
+      expect(lint([step('node -e "console.log(1)"')], { idToken: false, environment: null })).toEqual([]);
+    });
+  });
+
+  describe('11. a pin that installs nothing does not count', () => {
+    test.each([['--dry-run'], ['--help'], ['-h'], ['--dry-run=true']])('npm install -g npm@11.21.0 %s', (flag) => {
+      const noop = `      - run: npm install -g npm@11.21.0 ${flag}\n`;
+      expect(messages(lint([noop, CHECK, step(WRITE)]))).toMatch(/needs its own step before the publish step/);
+      expect(lint([noop, PIN, CHECK, step(WRITE)])).toEqual([]);
+    });
+    test('--dry-run=false still installs', () => {
+      expect(lint(['      - run: npm install -g npm@11.21.0 --dry-run=false\n', CHECK, step(WRITE)])).toEqual([]);
+    });
+  });
+
+  describe('12. only bash and sh steps are checked for variable commands', () => {
+    const shellStep = (shell, body) => `      - shell: ${shell}\n        run: |\n${body.split('\n').map((l) => `          ${l}`).join('\n')}\n`;
+    test.each([['bash'], ['sh'], ['bash -e {0}'], ['"bash"']])('shell: %s', (shell) => {
+      expect(messages(lint([shellStep(shell, 'N=npm\n$N dist-tag add "$p@$V" latest')]))).toMatch(/command named by a shell variable/);
+    });
+    test('pwsh and python steps hold other languages', () => {
+      expect(lint([shellStep('pwsh', "$ErrorActionPreference = 'Stop'\n$x = 1")])).toEqual([]);
+    });
+  });
+
+  describe('13. aliases and functions that wrap npm', () => {
+    const publishes = (body) => {
+      expect(messages(lint([PIN, CHECK, step(body)], { idToken: false }))).toMatch(/publishes to npm without `id-token: write`/);
+      expect(lint([PIN, CHECK, step(body)])).toEqual([]);
+    };
+    test.each([
+      ['alias n=npm\nn dist-tag add "$p@$V" latest'],
+      ["alias pub='npm publish'\npub"],
+      ["alias n='npm --loglevel info'\nn publish"],
+      ['f() { npm "$@"; }\nf publish'],
+      ['f() {\n  npm "$@"\n}\nf dist-tag add x latest'],
+      ['function f { npm "$@"; }\nf publish'],
+      ['function f() { npm "$1" "$2"; }\nf dist-tag add'],
+      ['f() ( npm "$@" )\nf publish'],
+      ['f() { g "$@"; }\ng() { npm "$@"; }\nf publish']
+    ])('%s', publishes);
+
+    test('a function that runs its first argument is a variable command', () => {
+      expect(messages(lint([step('f() { "$1" publish; }\nf npm')]))).toMatch(/command named by a shell variable/);
+    });
+
+    test('wrappers that run no write are fine', () => {
+      for (const text of ["alias ll='ls -l'\nll", 'f() { npm pack "$@"; }\nf --silent', 'f() { f "$@"; }\nf x', 'f() { echo "$@"; }\nf npm publish']) {
+        expect(lint([step(text)], { idToken: false, environment: null })).toEqual([]);
+      }
+    });
+  });
+
+  describe('14. other npm clients and publish actions', () => {
+    test.each([['bun publish'], ['pnpm publish --no-git-checks'], ['yarn npm publish'], ['yarn publish'], ['yarn npm tag add x@1 latest'], ['bun publish --access public']])('%s is a write', (body) => {
+      expect(messages(lint([PIN, CHECK, step(body)], { idToken: false }))).toMatch(/publishes to npm without `id-token: write`/);
+      expect(lint([PIN, CHECK, step(body)])).toEqual([]);
+      expect(messages(lint([PIN, CHECK, step(body), step('npm view "$p" dist-tags.latest')]))).toMatch(/without a retry/);
+    });
+    test('reads and installs through those clients are not writes', () => {
+      for (const text of ['bun install', 'pnpm install --frozen-lockfile', 'yarn install', 'yarn npm info x']) {
+        expect(lint([step(text)], { idToken: false, environment: null })).toEqual([]);
+      }
+    });
+    test.each([['JS-DevTools/npm-publish@v3'], ['mikeal/merge-release@master'], ['cycjimmy/semantic-release-action@v4'], ['changesets/action@v1']])('uses: %s fails', (action) => {
+      const text = workflow(['      - name: Publish\n        uses: ' + action + '\n']);
+      expect(messages(lintWorkflow('x.yml', text))).toMatch(/publishes to npm with its own npm/);
+    });
+    test('other actions are fine', () => {
+      expect(lint(['      - uses: actions/setup-node@v4\n', '      - uses: actions/checkout@v4\n'])).toEqual([]);
+    });
+  });
+
+  describe('15. the version check compares the output of npm --version', () => {
+    const failsCheck = (check) => expect(messages(lint([PIN, step(check), step(WRITE)]))).toMatch(/needs a step after the npm pin and before publishing/);
+    const passesCheck = (check) => expect(lint([PIN, step(check), step(WRITE)])).toEqual([]);
+    test.each([
+      ['npm --version; test 11.21.0 = 11.21.0'],
+      ['npm --version\ntest 11.21.0 = 11.21.0'],
+      ['echo "$(npm --version)"\n[ x = 11.21.0 ]'],
+      ['v=$(npm --version)\ntest 11.21.0 = 11.21.0'],
+      ['npm --version >/dev/null\ngrep -q 11.21.0 notes.txt'],
+      ['npm --version | cat\ntest 11.21.0 = 11.21.0']
+    ])('%s fails', failsCheck);
+    test.each([
+      ['[ "$(npm --version)" = "11.21.0" ]'],
+      ['test "$(npm -v)" = 11.21.0'],
+      ['v=$(npm --version)\ntest "$v" = 11.21.0'],
+      ['v="$(npm --version)"\n[[ "${v}" == 11.21.0 ]]'],
+      ['export v="$(npm --version)"\n[ "$v" = 11.21.0 ]'],
+      ['npm --version | grep -qx 11.21.0'],
+      ['npm -v > v.txt\ngrep -qx 11.21.0 v.txt'],
+      ['grep -qx 11.21.0 <<<"$(npm --version)"']
+    ])('%s passes', passesCheck);
+  });
 });

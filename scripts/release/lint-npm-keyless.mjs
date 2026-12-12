@@ -18,6 +18,10 @@
 //   4. calls publish-npm.yml from a job without `id-token: write`;
 //   5. reads the registry (`npm view|show|info|v`, `npm dist-tag ls`) after a write without a real retry loop;
 //   6. runs a command named by a shell variable (`N=npm; $N dist-tag add ...`): the lint cannot see what runs.
+//   7. uses a marketplace action that publishes to npm itself (`JS-DevTools/npm-publish`, `changesets/action`, ...).
+//
+// Writes are also found behind `npx|npm exec -c`, `find -exec`, `source <(...)`, `node -e` strings (writes only), aliases and
+// shell functions (called with their arguments); `bun|pnpm|yarn publish` count as writes.
 //
 // Shell text is tokenized (quotes, escapes, continuations, separators, substitutions, heredocs) rather than matched
 // with regular expressions, so quoted text can neither hide nor fake a command.
@@ -43,7 +47,8 @@ const SOFT_FAIL_RE = /\|\|\s*(?:true\b|:(?=\s|$)|exit\s+0\b)|;\s*true\b|^\s*(?:-
 // a substitution right after the command that holds it.
 // ---------------------------------------------------------------------------------------------------------------
 let pipeSeq = 0;
-const newCmd = () => ({ words: [], redirs: [], heredocs: [], herestrings: [], nested: [], pipe: 0 });
+const newCmd = () => ({ words: [], redirs: [], heredocs: [], herestrings: [], nested: [], procsubs: [], pipe: 0 });
+const PROCSUB = '/dev/fd/PROCSUB';
 const WORD_END = new Set([' ', '\t', '\n', ';', '&', '|', '<', '>', ')']);
 const REDIR_RE = /^(\d*)(<<<|<<-|<<|<>|<&|<|>>|>&|>\||>|&>>|&>)/;
 const ANSI_ESC = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"' };
@@ -196,7 +201,7 @@ function parseList(src, start, closer) {
   let pipe = ++pipeSeq;
   const pending = [];
   const flush = (sep) => {
-    if (cur.words.length || cur.redirs.length) { cur.pipe = pipe; cmds.push(cur); }
+    if (cur.words.length || cur.redirs.length || cur.fnDef) { cur.pipe = pipe; cmds.push(cur); }
     cmds.push(...cur.nested);
     cur = newCmd();
     if (sep !== '|') pipe = ++pipeSeq;
@@ -237,6 +242,7 @@ function parseList(src, start, closer) {
         cur.words.push({ text: src.slice(i, end), expands: false, subs: [] });
         i = end;
       } else if (cur.words.length && /^\s*\)/.test(src.slice(i + 1))) { // function definition `name()`
+        cur.fnDef = cur.words[cur.words.length - 1].text;
         cur.words = [];
         i = src.indexOf(')', i) + 1;
       } else {
@@ -252,7 +258,8 @@ function parseList(src, start, closer) {
       if ((c === '<' || c === '>') && src[i + 1] === '(') { // process substitution
         const r = parseList(src, i + 2, ')');
         cur.nested.push(...r.cmds);
-        cur.words.push({ text: '/dev/fd/PROCSUB', expands: false, subs: [] });
+        cur.procsubs.push(...r.cmds);
+        cur.words.push({ text: PROCSUB, expands: false, subs: [] });
         i = r.end + 1;
         continue;
       }
@@ -276,12 +283,73 @@ function parseList(src, start, closer) {
   return { cmds, end: i };
 }
 
+// The commands of a shell script, in order, plus those of every script hidden in them (`bash -c`, `eval`, heredocs,
+// `find -exec`, `npx -c`, `node -e` strings), of every call to an alias or a function defined earlier in the script
+// (a function body is run with the call's arguments in place of `$@` / `$1`).
 export function parseScript(src) {
-  const cmds = parseList(src, 0, null).cmds;
+  return expandCmds(parseList(src, 0, null).cmds, { aliases: new Map(), funcs: new Map() }, new Set());
+}
+
+// The commands of the body of the function that `cmds[idx]` defines.
+const opensGroup = (c) => c.words[0]?.text === '{' || (c.words[0]?.text === 'function' && c.words[2]?.text === '{');
+function functionBody(cmds, idx) {
+  const def = cmds[idx];
+  if (!opensGroup(def)) return def.nested; // `name() ( ... )`
+  const body = [];
+  let open = 0;
+  for (let j = idx; j < cmds.length; j++) {
+    if (opensGroup(cmds[j])) open++;
+    else if (cmds[j].words[0]?.text === '}') open--;
+    body.push(cmds[j]);
+    if (open <= 0) break;
+  }
+  return body;
+}
+const functionName = (c) => c.fnDef ?? (c.words[0]?.text === 'function' && c.words[2]?.text === '{' ? c.words[1].text : null);
+
+// `cmd` as a call to a function with `args`: `$@`, `$*` and `$1`..`$9` take the call's words.
+function instantiate(cmd, args) {
+  const words = cmd.words.flatMap((w) => {
+    if (w.text === '$@' || w.text === '$*') return args;
+    const m = /^\$\{?(\d)\}?$/.exec(w.text);
+    if (m) return args[Number(m[1]) - 1] ? [args[Number(m[1]) - 1]] : [];
+    if (/\$\{?\d/.test(w.text)) return [{ ...w, text: w.text.replace(/\$\{?(\d)\}?/g, (_, d) => args[Number(d) - 1]?.text ?? '') }];
+    return [w];
+  });
+  return { ...cmd, words, eff: undefined, info: undefined };
+}
+
+function expandCmds(cmds, scope, active) {
   const out = [];
-  cmds.forEach((c, idx) => {
+  cmds.forEach((original, idx) => {
+    let c = original;
+    let head = effective(c)[0]?.text;
+    if (head && scope.aliases.has(head)) {
+      c = { ...c, words: [...scope.aliases.get(head), ...effective(c).slice(1)], eff: undefined, info: undefined };
+      head = effective(c)[0]?.text;
+    }
     out.push(c);
-    for (const s of scriptsOf(c, c.pipe ? cmds.slice(0, idx).filter((p) => p.pipe === c.pipe) : [])) out.push(...parseScript(s));
+    const fn = head && !active.has(head) ? scope.funcs.get(head) : null;
+    if (fn) {
+      // Only the commands the call's arguments change are new; the others already ran, in order, where the body stands.
+      const text = (x) => x.words.map((w) => w.text).join('\0');
+      const calls = fn.map((b) => [b, instantiate(b, effective(c).slice(1))]).filter(([b, i]) => text(b) !== text(i)).map(([, i]) => i);
+      out.push(...expandCmds(calls, scope, new Set([...active, head])));
+    }
+    if (head === 'alias') {
+      for (const a of argvText(effective(c).slice(1))) {
+        const m = /^([^=]+)=([\s\S]*)$/.exec(a);
+        const first = m && parseList(m[2], 0, null).cmds[0];
+        if (first) scope.aliases.set(m[1], first.words);
+      }
+    }
+    const name = functionName(original);
+    if (name) scope.funcs.set(name, functionBody(cmds, idx));
+    const preds = c.pipe ? cmds.slice(0, idx).filter((p) => p.pipe === c.pipe) : [];
+    for (const s of scriptsOf(c, preds)) {
+      if (typeof s === 'string') out.push(...parseScript(s));
+      else out.push(...parseScript(s.text).filter(isWriteCmd)); // a string inside `node -e` code: only writes count
+    }
   });
   return out;
 }
@@ -305,7 +373,7 @@ const isAssignment = (w) => /^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w.text);
 export function effectiveWords(words) {
   let i = 0;
   for (;;) {
-    while (i < words.length && (KEYWORDS.has(words[i].text) || isAssignment(words[i]))) i++;
+    while (i < words.length && (KEYWORDS.has(words[i].text) || isAssignment(words[i]))) i += words[i].text === 'function' ? 2 : 1; // `function NAME`
     if (i >= words.length) return [];
     const base = baseName(words[i].text);
     const wrap = Object.hasOwn(WRAPPERS, base) ? WRAPPERS[base] : null;
@@ -330,23 +398,66 @@ const argvText = (argv) => argv.map((w) => w.text);
 
 // ---- scripts hidden in command arguments: bash -c, eval, heredocs and piped text fed to a shell -----------------
 const SHELLS = new Set(['bash', 'sh', 'dash', 'zsh', 'ksh', 'ash']);
+const shellQuote = (t) => (/^[\w@%+=:,./-]+$/.test(t) ? t : `'${t.replaceAll("'", "'\\''")}'`);
+const JS_STRING_RE = /'((?:\\[\s\S]|[^'\\])*)'|"((?:\\[\s\S]|[^"\\])*)"|`((?:\\[\s\S]|[^`\\])*)`/g;
+// The shell commands a piece of JavaScript may run: each string literal that holds a space, and all literals joined
+// (`execFileSync('npm', ['publish'])`).
+function jsCommandTexts(js) {
+  const literals = [...js.matchAll(JS_STRING_RE)].map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\\([\s\S])/g, '$1'));
+  return [...literals.filter((l) => /\s/.test(l)), literals.join(' ')];
+}
+// The `-c` / `--call` strings of `npx` and `npm exec` words (they run as a shell script).
+function execScripts(words) {
+  const scripts = [];
+  for (let k = 0; k < words.length && words[k] !== '--'; k++) {
+    const m = /^(?:-[A-Za-z]*c|--call)=([\s\S]*)$/.exec(words[k]);
+    if (m) scripts.push(m[1]);
+    else if (/^(?:-[A-Za-z]*c|--call)$/.test(words[k]) && k + 1 < words.length) scripts.push(words[++k]);
+  }
+  return scripts;
+}
+// The code strings of `node -e CODE`, `node --eval=CODE`, `node -p CODE`.
+function evalCode(words) {
+  const code = [];
+  for (let k = 0; k < words.length; k++) {
+    const m = /^--(?:eval|print)=([\s\S]*)$/.exec(words[k]);
+    if (m) code.push(m[1]);
+    else if (/^(?:--eval|--print|-[ep]{1,2})$/.test(words[k]) && k + 1 < words.length) code.push(words[++k]);
+  }
+  return code;
+}
 function scriptsOf(cmd, pipePredecessors) {
   const argv = effective(cmd);
   if (!argv.length) return [];
   const base = baseName(argv[0].text);
   const args = argvText(argv.slice(1));
   if (base === 'eval') return [args.join(' ')];
-  const stdin = () => {
-    const texts = [...cmd.heredocs, ...cmd.herestrings];
-    for (const p of pipePredecessors) {
+  // Text printed by `echo` / `printf` and the heredocs and here-strings of the commands that feed this one.
+  const fed = (producers) => {
+    const texts = [];
+    for (const p of producers) {
       const pargv = effective(p);
       const pbase = pargv.length ? baseName(pargv[0].text) : '';
-      if (pbase === 'echo' || pbase === 'printf') texts.push(argvText(pargv.slice(1)).join(' '));
+      if (pbase === 'echo' || pbase === 'printf') texts.push(argvText(pargv.slice(1)).join(' ').replaceAll('\\n', '\n'));
       texts.push(...p.heredocs, ...p.herestrings);
     }
     return texts;
   };
-  if (base === 'source' || base === '.') return args[0] === '/dev/stdin' ? stdin() : [];
+  const stdin = () => [...cmd.heredocs, ...cmd.herestrings, ...fed(pipePredecessors), ...fed(cmd.procsubs)];
+  if (base === 'source' || base === '.') return args[0] === '/dev/stdin' || args[0] === PROCSUB ? stdin() : [];
+  if (base === 'find') {
+    const scripts = [];
+    for (let k = 0; k < args.length; k++) {
+      if (!/^-(?:exec|execdir|ok|okdir)$/.test(args[k])) continue;
+      let end = k + 1;
+      while (end < args.length && args[end] !== ';' && args[end] !== '+') end++;
+      scripts.push(args.slice(k + 1, end).map(shellQuote).join(' '));
+      k = end;
+    }
+    return scripts;
+  }
+  if (base === 'npx' || npmCall(argv)?.sub === 'exec') return execScripts(args);
+  if (/^(?:node|nodejs|bun)$/.test(base)) return evalCode(args).flatMap((code) => jsCommandTexts(code).map((text) => ({ text })));
   if (!SHELLS.has(base)) return [];
   let k = 0;
   let cflag = false;
@@ -360,7 +471,7 @@ function scriptsOf(cmd, pipePredecessors) {
     if (/^[-+][A-Za-z]*[oO]$/.test(t)) k++; // -o / -O take an option name
   }
   if (cflag) return k < args.length ? [args[k]] : [];
-  if (k < args.length && args[k] !== '-' && !sflag) return []; // runs a script file
+  if (k < args.length && args[k] !== '-' && !sflag) return args[k] === PROCSUB ? stdin() : []; // runs a script file
   return stdin();
 }
 
@@ -457,17 +568,23 @@ function npxPublishVersion(argv, call) {
   const base = argv.length ? baseName(argv[0].text) : '';
   const words = argvText(argv.slice(1));
   if (!(base === 'npx' || (call && call.sub === 'exec') || (base === 'pnpm' && words.includes('dlx')))) return null;
-  const at = words.findIndex((t) => /^(?:--package=)?npm@./.test(t));
+  const at = words.findIndex((t) => /^(?:--package=|-p=)?npm@./.test(t));
   if (at < 0) return null;
-  const publishes = words.slice(at + 1).some((t) => t === 'publish' || t === 'dist-tag' || t === 'dist-tags' || t === 'stage');
-  return publishes ? words[at].replace(/^(?:--package=)?npm@/, '') : null;
+  // `-c 'npm publish'` hands the publish to the shell as one word.
+  const publishes = words.some((t) => t.split(/\s+/).some((x) => x === 'publish' || x === 'dist-tag' || x === 'dist-tags' || x === 'stage'));
+  return publishes ? words[at].replace(/^(?:--package=|-p=)?npm@/, '') : null;
 }
 
+// `pnpm publish`, `bun publish`, `yarn publish`, `yarn npm publish`, `yarn npm tag add|rm`: another client publishing to npm.
 function pnpmYarnPublish(argv) {
   const base = argv.length ? baseName(argv[0].text) : '';
   const words = argvText(argv.slice(1));
-  if (base === 'pnpm') return words.includes('publish');
-  if (base === 'yarn') { const at = words.indexOf('npm'); return at >= 0 && words[at + 1] === 'publish'; }
+  if (base === 'pnpm' || base === 'bun') return words.includes('publish');
+  if (base === 'yarn') {
+    const at = words.indexOf('npm');
+    if (at < 0) return words[0] === 'publish';
+    return words[at + 1] === 'publish' || (words[at + 1] === 'tag' && (words[at + 2] === 'add' || words[at + 2] === 'remove' || words[at + 2] === 'rm'));
+  }
   return false;
 }
 
@@ -499,6 +616,8 @@ const isLoopClose = (cmd) => loopHead(cmd) === 'done';
 function npmPinOf(cmd) {
   const { call } = infoOf(cmd);
   if (!call || call.sub !== 'install' || !call.flags.some((f) => f === '-g' || f === '--global')) return null;
+  // `--dry-run` and `--help` install nothing.
+  if (call.flags.some((f) => /^--(?:dry-run|help)(?:=(?!false$|0$).*)?$/.test(f) || f === '-h' || f === '-?')) return null;
   return positionals(call.rest)[0]?.match(/^npm@(\d+)\.(\d+)\.(\d+)$/) ?? null;
 }
 // `npm --version` / `npm -v` as a real command.
@@ -507,16 +626,36 @@ function isNpmVersionCmd(cmd) {
   return Boolean(call && call.sub === null && call.flags.some((f) => f === '--version' || f === '-v'));
 }
 const COMPARATORS = new Set(['test', '[', '[[', 'grep', 'egrep', 'fgrep']);
-// A step verifies the pin when it really runs `npm --version` and a comparison command (`test`, `[`, `[[`, `grep`)
-// holds the pinned version as one of its words; text inside `echo "npm --version 11.21.0"` proves nothing.
+// A step verifies the pin when a comparison command (`test`, `[`, `[[`, `grep`) holds the pinned version as one of its
+// words AND compares the output of a real `npm --version`: through a substitution (`[ "$(npm --version)" = V ]`), a
+// pipe (`npm --version | grep -qx V`), a variable assigned from one, or a file it was redirected to. Text inside
+// `echo "npm --version 11.21.0"`, or a comparison next to an unrelated `npm --version`, proves nothing.
 function verifiesVersion(cmds, version) {
-  return (
-    cmds.some(isNpmVersionCmd) &&
-    cmds.some((c) => {
-      const { argv, base } = infoOf(c);
-      return COMPARATORS.has(base) && argv.slice(1).some((w) => w.text.replaceAll('\\', '').includes(version));
-    })
-  );
+  const versionCmds = cmds.filter(isNpmVersionCmd);
+  if (!versionCmds.length) return false;
+  const holdsVersionOutput = (w) => w.subs.some(isNpmVersionCmd);
+  const variables = new Set();
+  for (const c of cmds) {
+    const first = effective(c)[0]?.text;
+    const declares = c.words.length && (isAssignment(c.words[0]) || /^(?:export|local|declare|readonly|typeset)$/.test(first ?? ''));
+    if (!declares) continue;
+    for (const w of c.words) {
+      const m = isAssignment(w) && /^([A-Za-z_][A-Za-z0-9_]*)\+?=/.exec(w.text);
+      if (m && holdsVersionOutput(w)) variables.add(m[1]);
+    }
+  }
+  const outputFiles = versionCmds.flatMap((c) => c.redirs.filter((r) => /^(?:>>?|>\||&>>?)$/.test(r.op) && r.target).map((r) => r.target.text));
+  return cmds.some((c) => {
+    const { argv, base } = infoOf(c);
+    if (!COMPARATORS.has(base) || !argv.slice(1).some((w) => w.text.replaceAll('\\', '').includes(version))) return false;
+    const operands = [...argv.slice(1), ...c.redirs.map((r) => r.target).filter(Boolean)];
+    return (
+      operands.some(holdsVersionOutput) ||
+      operands.some((w) => [...variables].some((v) => new RegExp(`\\$(?:${v}\\b|\\{${v}[^}]*\\})`).test(w.text))) ||
+      operands.some((w) => outputFiles.includes(w.text)) ||
+      (c.pipe && versionCmds.some((v) => v.pipe === c.pipe))
+    );
+  });
 }
 
 // A number of tries a `for` header iterates: null when it is not a counted loop, NaN when the count is a variable.
@@ -733,12 +872,19 @@ function parseWorkflow(text) {
 }
 
 
+// Marketplace actions that run `npm publish` / `semantic-release` themselves, with an npm the guard cannot pin.
+const NPM_PUBLISH_ACTIONS = /^(?:JS-DevTools\/npm-publish|mikeal\/merge-release|cycjimmy\/semantic-release-action|codfish\/semantic-release-action|changesets\/action|rxfork\/npm-publish|actions-js\/npm-publish)$/i;
+
 export function lintWorkflow(name, text) {
   const errors = [];
   const code = text.split('\n').map((l) => (/^\s*#/.test(l) ? '' : l));
   code.forEach((line, n) => {
     if (/\bNPM_TOKEN\b/.test(line)) {
       errors.push(`${name}:${n + 1}: NPM_TOKEN is gone; npm publishes through trusted publishing (OIDC)`);
+    }
+    const action = line.match(/^\s*(?:-\s+)?uses:\s*['"]?([^\s'"@]+)/);
+    if (action && NPM_PUBLISH_ACTIONS.test(action[1])) {
+      errors.push(`${name}:${n + 1}: \`uses: ${action[1]}\` publishes to npm with its own npm; publish from a \`run:\` step with the pinned npm and trusted publishing (OIDC)`);
     }
     if (/NODE_AUTH_TOKEN['"]?\s*[:=].*\$\{\{/.test(line)) {
       errors.push(`${name}:${n + 1}: npm auth token set from an expression; use trusted publishing (OIDC)`);
