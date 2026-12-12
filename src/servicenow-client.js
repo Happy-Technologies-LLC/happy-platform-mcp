@@ -386,12 +386,13 @@ function credentialSafeErrorSummary(error, credentialSource, extraAuthorizationV
 // guard) are deliberately not listed.
 const UNKNOWN_OUTCOME_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ERR_NETWORK', 'ERR_BAD_RESPONSE']);
 
-/** Adds every string inside a caller-supplied sys_id value (string, {value, display_value}, arrays) to `into`, lowercased. */
-function collectSuppliedSysIds(value, into, depth = 0) {
+/** Adds every string at any depth inside a caller-supplied sys_id value (string, {value, display_value}, arrays) to `into`, lowercased. */
+function collectSuppliedSysIds(value, into, seen = new WeakSet()) {
   if (typeof value === 'string') {
     if (value !== '') into.add(value.toLowerCase());
-  } else if (depth < 4 && value && typeof value === 'object') {
-    for (const inner of Object.values(value)) collectSuppliedSysIds(inner, into, depth + 1);
+  } else if (value && typeof value === 'object' && !seen.has(value)) {
+    seen.add(value);
+    for (const inner of Object.values(value)) collectSuppliedSysIds(inner, into, seen);
   }
 }
 
@@ -2628,14 +2629,18 @@ export class ServiceNowClient {
           // A sys_id supplied by the caller (directly or through a ${ref}) may name a
           // record that already existed, so the rollback must never delete it.
           // The key is matched case-insensitively (SYS_ID too) to stay on the safe side.
-          const sysIdKey = Object.keys(data).find((name) => name.toLowerCase() === 'sys_id');
-          const callerSysId = sysIdKey === undefined ? undefined : data[sysIdKey];
-          const callerSupplied = sysIdKey !== undefined;
+          const sysIdKeys = Object.keys(data).filter((name) => name.toLowerCase() === 'sys_id');
+          const callerSysId = sysIdKeys.length === 0 ? undefined : data[sysIdKeys[0]];
+          const callerSupplied = sysIdKeys.length > 0;
           // Every form a caller can send (string, {value}, {value, display_value}, ...),
           // lowercased: a generated id equal to any of them is not ours to delete.
-          if (callerSupplied) collectSuppliedSysIds(callerSysId, suppliedIds);
+          for (const name of sysIdKeys) collectSuppliedSysIds(data[name], suppliedIds);
 
           const result = await this.createRecord(op.table, data);
+          // The instance may answer with a different sys_id than the one supplied
+          // (an existing record, or another one entirely); the response id of such
+          // an op is just as unsafe to delete, even if a later op returns it too.
+          if (callerSupplied) collectSuppliedSysIds(result?.sys_id, suppliedIds);
 
           // Save sys_id with the save_as key or operation index
           const key = op.save_as || `operation_${i}`;

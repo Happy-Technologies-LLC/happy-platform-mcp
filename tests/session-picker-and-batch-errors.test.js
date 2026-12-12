@@ -384,6 +384,26 @@ describe('batch create rollback (#104)', () => {
     expect(error.batchResult.not_rolled_back).toEqual([{ table: 'incident', sys_id: GEN, reason: 'caller-supplied sys_id' }]);
   });
 
+  test('an id the instance returned for an op that supplied its own sys_id is kept even when a later op returns it too', async () => {
+    const SUPPLIED = 'e'.repeat(32);
+    const RETURNED = 'f'.repeat(32);
+    const f = await fake({ batchFailAt: 3, createIds: (n) => (n <= 2 ? RETURNED : id(n)) });
+    const operations = [{ table: 'incident', data: { sys_id: SUPPLIED } }, ...ops(2)];
+    const error = await f.client.batchCreate(operations, true, false).catch((e) => e);
+    expect(f.deleted).toEqual([]);
+    expect(error.batchResult.rolled_back).toEqual([]);
+    expect(error.batchResult.not_rolled_back.map((r) => r.sys_id)).toEqual([RETURNED, RETURNED]);
+  });
+
+  test('a supplied sys_id nested six levels deep is still protected', async () => {
+    const f = await fake({ batchFailAt: 2, createIds: (n) => (n === 1 ? GEN : id(n)) });
+    const deep = { a: { b: { c: { d: { e: { value: GEN.toUpperCase() } } } } } };
+    const operations = [...ops(1), { table: 'incident', data: { sys_id: deep } }];
+    const error = await f.client.batchCreate(operations, true, false).catch((e) => e);
+    expect(f.deleted).toEqual([]);
+    expect(error.batchResult.not_rolled_back.map((r) => r.sys_id)).toEqual([GEN]);
+  });
+
   test('an unrelated generated id is still rolled back next to a supplied one', async () => {
     const f = await fake({ batchFailAt: 3, createIds: (n) => (n === 1 ? GEN : id(n)) });
     const operations = [...ops(1), { table: 'incident', data: { sys_id: { value: id(9) } } }, ...ops(1)];
