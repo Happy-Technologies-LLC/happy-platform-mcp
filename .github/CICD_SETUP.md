@@ -13,9 +13,14 @@ There is no npm token. Every npm publish and dist-tag move in CI authenticates w
 Known limits of the guard (it reads workflow text, it does not run anything):
 
 - It cannot see inside repo scripts (`bash script.sh`, `node script.mjs`, `npm run publish`, `curl ... | bash`); keep every publish and dist-tag command written out in the workflow.
-- Steps with `shell: pwsh` or `python`, and other shells, are not parsed as bash: PowerShell and Python text is only scanned for npm commands line by line, and other shells are read as bash.
+- Only bash, sh, dash, zsh, ksh and ash steps (and steps with no `shell:`) are parsed as shell scripts and checked for variable commands; `pwsh` and `python` steps are not scanned for shell commands at all.
 - Workflow files must keep the indentation the repo uses (jobs 2 spaces under `jobs:`, job keys 4, steps 6); a job written with another indent (for example 4-space job names) is not recognised as a job.
 - Credentials written indirectly (a path held in a variable, a file assembled at run time, `NODE_AUTH_TOKEN` taken from a file) are not tracked; only an `_auth` that appears in the text written to `.npmrc` or passed to `npm config set` is.
+- A registry read-back hidden in a shell function body is only seen where the body stands, not at each call.
+- `uses:` is read only in the plain `uses: owner/action@ref` form: a flow-map (`- {uses: ...}`) or quoted key is not seen, local actions (`./.github/actions/x`) are not opened, and only the listed marketplace publish actions fail.
+- Other tools that publish (`npx semantic-release`, `npx changeset publish`, `lerna publish`) are not recognised as npm writes.
+- The version check needs the pinned version text next to a real `npm --version` output; it does not prove the comparison can fail the step, and `sort -V`/`>=` style comparisons are not evaluated.
+- `node -e` code is read through its string literals, so strings built at run time (`'np' + 'm'`, `String.fromCharCode`) are not seen; Python and other runtimes are not read at all.
 
 npm checks the **top-level (calling) workflow file**, not a reusable workflow, and trusted-publisher entries are **per package** (up to 10 each). Six packages are touched: `happy-platform-mcp` and `@happy-technologies/happy-platform-mcp-{darwin-arm64,darwin-x64,linux-x64-gnu,linux-arm64-gnu,win32-x64}`. Entries (Organization `Happy-Technologies-LLC`, Repository `happy-platform-mcp`):
 

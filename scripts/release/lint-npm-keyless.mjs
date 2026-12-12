@@ -293,11 +293,13 @@ export function parseScript(src) {
 // The commands of the body of the function that `cmds[idx]` defines.
 const opensGroup = (c) => c.words[0]?.text === '{' || (c.words[0]?.text === 'function' && c.words[2]?.text === '{');
 function functionBody(cmds, idx) {
-  const def = cmds[idx];
+  let start = idx;
+  if (!opensGroup(cmds[idx]) && !cmds[idx].nested.length && cmds[idx + 1] && opensGroup(cmds[idx + 1])) start = idx + 1; // `{` on the next line
+  const def = cmds[start];
   if (!opensGroup(def)) return def.nested; // `name() ( ... )`
   const body = [];
   let open = 0;
-  for (let j = idx; j < cmds.length; j++) {
+  for (let j = start; j < cmds.length; j++) {
     if (opensGroup(cmds[j])) open++;
     else if (cmds[j].words[0]?.text === '}') open--;
     body.push(cmds[j]);
@@ -305,14 +307,24 @@ function functionBody(cmds, idx) {
   }
   return body;
 }
-const functionName = (c) => c.fnDef ?? (c.words[0]?.text === 'function' && c.words[2]?.text === '{' ? c.words[1].text : null);
+const functionName = (c, next) =>
+  c.fnDef ?? (c.words[0]?.text === 'function' && (c.words[2]?.text === '{' || (c.words.length === 2 && next && opensGroup(next))) ? c.words[1].text : null);
 
 // `cmd` as a call to a function with `args`: `$@`, `$*` and `$1`..`$9` take the call's words.
 function instantiate(cmd, args) {
   const words = cmd.words.flatMap((w) => {
     if (w.text === '$@' || w.text === '$*') return args;
-    const m = /^\$\{?(\d)\}?$/.exec(w.text);
-    if (m) return args[Number(m[1]) - 1] ? [args[Number(m[1]) - 1]] : [];
+    const all = /^\$\{[@*](?::(\d+)(?::(\d+))?)?\}$/.exec(w.text); // ${@} ${*} ${@:2} ${@:1:2}
+    if (all) {
+      const from = Math.max(Number(all[1] ?? 1) - 1, 0);
+      return args.slice(from, all[2] === undefined ? undefined : from + Number(all[2]));
+    }
+    const m = /^\$\{?(\d)(?::?[-=+?][^}]*)?\}?$/.exec(w.text); // $1 ${1} ${1:-default}
+    if (m) {
+      if (args[Number(m[1]) - 1]) return [args[Number(m[1]) - 1]];
+      const fallback = /^\$\{\d:?-([^}]*)\}$/.exec(w.text);
+      return fallback ? [{ ...w, text: fallback[1], expands: false, subs: [] }] : [];
+    }
     if (/\$\{?\d/.test(w.text)) return [{ ...w, text: w.text.replace(/\$\{?(\d)\}?/g, (_, d) => args[Number(d) - 1]?.text ?? '') }];
     return [w];
   });
@@ -324,7 +336,9 @@ function expandCmds(cmds, scope, active) {
   cmds.forEach((original, idx) => {
     let c = original;
     let head = effective(c)[0]?.text;
-    if (head && scope.aliases.has(head)) {
+    // An alias may name another alias: resolve to a fixed point (each alias once, so a cycle ends).
+    for (const seen = new Set(); head && scope.aliases.has(head) && !seen.has(head) && seen.size < 16; ) {
+      seen.add(head);
       c = { ...c, words: [...scope.aliases.get(head), ...effective(c).slice(1)], eff: undefined, info: undefined };
       head = effective(c)[0]?.text;
     }
@@ -343,7 +357,7 @@ function expandCmds(cmds, scope, active) {
         if (first) scope.aliases.set(m[1], first.words);
       }
     }
-    const name = functionName(original);
+    const name = functionName(original, cmds[idx + 1]);
     if (name) scope.funcs.set(name, functionBody(cmds, idx));
     const preds = c.pipe ? cmds.slice(0, idx).filter((p) => p.pipe === c.pipe) : [];
     for (const s of scriptsOf(c, preds)) {
@@ -400,11 +414,12 @@ const argvText = (argv) => argv.map((w) => w.text);
 const SHELLS = new Set(['bash', 'sh', 'dash', 'zsh', 'ksh', 'ash']);
 const shellQuote = (t) => (/^[\w@%+=:,./-]+$/.test(t) ? t : `'${t.replaceAll("'", "'\\''")}'`);
 const JS_STRING_RE = /'((?:\\[\s\S]|[^'\\])*)'|"((?:\\[\s\S]|[^"\\])*)"|`((?:\\[\s\S]|[^`\\])*)`/g;
-// The shell commands a piece of JavaScript may run: each string literal that holds a space, and all literals joined
-// (`execFileSync('npm', ['publish'])`).
+// The shell commands a piece of JavaScript may run: each string literal that holds a space, and, for every literal
+// naming a package manager, that literal with the ones after it joined (`execFileSync('npm', ['publish'])`).
 function jsCommandTexts(js) {
   const literals = [...js.matchAll(JS_STRING_RE)].map((m) => (m[1] ?? m[2] ?? m[3]).replace(/\\([\s\S])/g, '$1'));
-  return [...literals.filter((l) => /\s/.test(l)), literals.join(' ')];
+  const argvForms = literals.flatMap((l, k) => (/^(?:.*\/)?(?:npm|npx|pnpm|yarn|bun)(?:\.cmd)?$/.test(l) ? [literals.slice(k).join(' ')] : []));
+  return [...literals.filter((l) => /\s/.test(l)), ...argvForms];
 }
 // The `-c` / `--call` strings of `npx` and `npm exec` words (they run as a shell script).
 function execScripts(words) {
@@ -792,10 +807,11 @@ export function commandsOf(step) {
   return scriptsOfStep(step).flatMap((s) => scriptCommands(s.text));
 }
 const runCommandsOf = (step) => scriptsOfStep(step).filter((s) => s.run).flatMap((s) => scriptCommands(s.text));
-// bash/sh steps only: a `pwsh` step's `$var = ...` is PowerShell, not a shell variable used as a command.
+// Bourne-style shell steps only (bash, sh, dash, zsh, ksh, ash, also by path): a `pwsh` step's `$var = ...` is
+// PowerShell, not a shell variable used as a command.
 const isBashStep = (step) => {
-  const shell = step.match(/^\s*(?:-\s+)?shell:\s*["']?([\w.-]+)/m);
-  return !shell || /^(?:bash|sh)$/.test(shell[1]);
+  const shell = step.match(/^\s*(?:-\s+)?shell:\s*["']?([\w./-]+)/m);
+  return !shell || SHELLS.has(baseName(shell[1]));
 };
 
 function environmentOf(job) {

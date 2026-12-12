@@ -660,4 +660,60 @@ describe('shell-aware tokenizer (HAP-3514)', () => {
       ['grep -qx 11.21.0 <<<"$(npm --version)"']
     ])('%s passes', passesCheck);
   });
+  describe('16. review follow-ups: shells, argv form, function layouts, alias chains', () => {
+    const publishes = (body) => {
+      expect(messages(lint([PIN, CHECK, step(body)], { idToken: false }))).toMatch(/publishes to npm without `id-token: write`/);
+      expect(lint([PIN, CHECK, step(body)])).toEqual([]);
+    };
+    const shellStep = (shell, body) => `      - shell: ${shell}\n        run: |\n${body.split('\n').map((l) => `          ${l}`).join('\n')}\n`;
+
+    test.each([['zsh'], ['ksh'], ['dash'], ['ash'], ['/bin/bash'], ['bash --noprofile --norc -eo pipefail {0}'], ['sh -e {0}']])('shell: %s is checked for variable commands', (shell) => {
+      expect(messages(lint([shellStep(shell, 'N=npm\n$N dist-tag add "$p@$V" latest')]))).toMatch(/command named by a shell variable/);
+    });
+    test.each([['pwsh'], ['python'], ['cmd']])('shell: %s is not', (shell) => {
+      expect(lint([shellStep(shell, '$N = 1\n$N x')])).toEqual([]);
+    });
+
+    test.each([
+      ["node -e \"const { execFileSync } = require('child_process'); execFileSync('npm', ['publish'])\""],
+      ["node -e \"require('child_process').spawnSync('npm', ['dist-tag', 'add', 'x', 'latest'], { stdio: 'inherit' })\""],
+      ["node --eval \"require('node:child_process').execFileSync('/usr/bin/npm', ['publish', '--access', 'public'])\""],
+      ["node -e \"require('child_process').execFileSync('pnpm', ['publish'])\""]
+    ])('argv-form child process in node -e: %s', publishes);
+
+    test('node -e literals before the npm literal and unrelated ones after do not hide or invent a write', () => {
+      expect(lint([step("node -e \"require('child_process').execFileSync('npm', ['pack'])\"")], { idToken: false, environment: null })).toEqual([]);
+      expect(lint([step("node -e \"require('fs').writeFileSync('notes.txt', 'publish')\"")], { idToken: false, environment: null })).toEqual([]);
+    });
+
+    test.each([
+      ['f()\n{\n  npm "$@"\n}\nf publish'],
+      ['function f\n{\n  npm "$@"\n}\nf dist-tag add x latest'],
+      ['function f()\n{\n  npm "$1"\n}\nf publish'],
+      ['f() { npm "${@}"; }\nf publish'],
+      ['f() { npm "${*}"; }\nf publish'],
+      ['f() { npm "${@:1}"; }\nf publish'],
+      ['f() { npm "${@:2}"; }\nf ignored publish'],
+      ['f() { npm ${1} "${2}"; }\nf dist-tag add'],
+      ['f() { npm "${1:-publish}"; }\nf'],
+      ['f() { npm "${1:-pack}"; }\nf publish']
+    ])('function layouts and argument forms: %s', publishes);
+
+    test('argument forms that do not reach npm as a write are fine', () => {
+      for (const text of ['f()\n{\n  npm pack "$@"\n}\nf --silent', 'f() { npm pack "${@:2}"; }\nf x --silent', 'f() { npm "${1:-pack}"; }\nf', 'f() { npm "${@:1:1}"; }\nf pack publish']) {
+        expect(lint([step(text)], { idToken: false, environment: null })).toEqual([]);
+      }
+    });
+
+    test.each([
+      ['alias a=b\nalias b=n\nalias n=npm\na publish'],
+      ["alias a=b\nalias b='npm --loglevel info'\na dist-tag add x latest"],
+      ["alias npm='npm --loglevel info'\nnpm publish"],
+      ['alias n=npm\nalias a=n\nalias b=a\nb publish']
+    ])('alias chains resolve to a fixed point: %s', publishes);
+
+    test('an alias cycle ends and runs nothing', () => {
+      expect(lint([step('alias a=b\nalias b=a\na publish\nb x')], { idToken: false, environment: null })).toEqual([]);
+    });
+  });
 });
