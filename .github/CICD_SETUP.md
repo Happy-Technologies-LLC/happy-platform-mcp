@@ -20,6 +20,16 @@ npm checks the **top-level (calling) workflow file**, not a reusable workflow, a
 
 That is 12 new entries. New entries default to stage-publish only, so tick the allowed action explicitly on every one: **npm publish** on each `release.yml` entry, **Allow npm dist-tag** (not publish) on each `promote.yml` entry. Check all 6 packages on the first keyless release and the first promotion.
 
+#### Rollout runbook (when to create the entries)
+
+A new entry that has not completed a first successful use within **2 days** expires and must be deleted and recreated, so the entries are NOT created when this change merges:
+
+1. **Just before pushing the release tag:** create the 6 `release.yml` entries (environment `release`, tick **npm publish** only). The release's publish validates each one.
+2. **Just before the first promotion:** create the 6 `promote.yml` entries (environment `release`, tick only **Allow npm dist-tag**). The first promote's `npm dist-tag add` validates each entry; later promotions need no new entries. The 2-day limit applies only until that first use, so if a `promote.yml` entry expired before the promote ran, delete and recreate it.
+3. Check all 6 packages after the first release and after the first promotion.
+
+Evidence that a dist-tag-only entry validates without a publish: live test 2026-12-12, run [48979396048](https://github.com/Happy-Technologies-LLC/happy-platform-mcp/actions/runs/48979396048) on a temporary `promote.yml` branch against `@happy-technologies/happy-platform-mcp-win32-x64`. With an entry limited to `promote.yml`, dist-tag only, no environment, `npm dist-tag add ... oidc-probe` over OIDC succeeded and `dist-tag rm` succeeded; the entry went from "Pending validation" to Valid after the dist-tag. When checking a tag after `npm dist-tag rm`, retry: `npm view` can show the removed tag for about a second (CDN cache).
+
 ### Docker Hub Publishing
 1. **DOCKERHUB_USERNAME**
    - Your Docker Hub username
