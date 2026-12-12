@@ -4,7 +4,7 @@
 //! implemented by the pinned client, so every step of a multi-request flow
 //! runs on the call's instance generation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use hpm_core::client::{ClientError, PinnedClient, RecordParams, RecordQuery};
@@ -904,9 +904,148 @@ fn batch_done(done: &[MutationOutcome], total: usize, result: Result<Reply, Tool
     }
 }
 
-/// `batchCreate(operations, transaction, progress)` and its tool wrapper. 6.2.0
-/// does not roll back: with `transaction` the batch stops at the first failure and
-/// earlier records stay created (reported as partially committed).
+/// A record `batch_create` created, kept so a later failure can delete it.
+struct Made {
+    op_index: usize,
+    name: String,
+    table: String,
+    sys_id: Option<String>,
+    /// The operation's resolved data carried a `sys_id` of its own, so the
+    /// record may have existed before this call: it is never deleted.
+    supplied_sys_id: bool,
+}
+
+/// Heading of the rollback report in a failed transactional batch.
+pub(super) const ROLLBACK_HEADING: &str = "\nBest-effort rollback of the records this call created (deleted in reverse order; ServiceNow has no multi-record transaction):\n";
+
+/// 32 lowercase hex characters, the only form that may go into a DELETE path.
+fn is_sys_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Records every string inside a supplied `sys_id` (a plain string, or an
+/// object such as `{"value": ..., "display_value": ...}`), lowercased: ServiceNow
+/// matches sys_ids case-insensitively, so a generated id that equals any
+/// supplied form may be that same record.
+fn collect_supplied_ids(value: &Value, into: &mut HashSet<String>) {
+    match value {
+        Value::String(s) => {
+            into.insert(s.to_ascii_lowercase());
+        }
+        Value::Object(map) => map.values().for_each(|v| collect_supplied_ids(v, into)),
+        Value::Array(items) => items.iter().for_each(|v| collect_supplied_ids(v, into)),
+        _ => {}
+    }
+}
+
+/// What the rollback did, as report entries.
+struct Rollback {
+    rolled_back: Vec<Value>,
+    rollback_failed: Vec<Value>,
+    not_rolled_back: Vec<Value>,
+}
+
+/// Deletes `made` in reverse order (#104) and marks each deleted operation in
+/// `done` as no longer committed. A record is deleted only when this call
+/// created it: an operation whose data supplied its own `sys_id` (directly or
+/// through a `${ref}`) is left alone and reported under `not_rolled_back`; a
+/// sys_id that is not 32 lowercase hex characters never reaches a DELETE path;
+/// a record whose generated sys_id equals a sys_id some operation of the batch
+/// supplied itself is left alone too (it may have existed before this call), and
+/// so is that operation; and a record created twice (same table and sys_id) is
+/// deleted once.
+async fn roll_back(
+    api: &dyn Api,
+    made: &[Made],
+    supplied: &HashSet<String>,
+    done: &mut [MutationOutcome],
+) -> Rollback {
+    let mut out = Rollback {
+        rolled_back: Vec::new(),
+        rollback_failed: Vec::new(),
+        not_rolled_back: Vec::new(),
+    };
+    // (table, sys_id) -> op_index of the delete that already handled it.
+    let mut handled: HashMap<(&str, &str), usize> = HashMap::new();
+    for m in made.iter().rev() {
+        let entry = |note: Option<(&str, String)>| {
+            let mut e = json!({
+                "operation_index": m.op_index,
+                "name": m.name,
+                "table": m.table,
+                "sys_id": m.sys_id,
+            });
+            if let Some((key, value)) = note {
+                e[key] = Value::String(value);
+            }
+            e
+        };
+        if m.supplied_sys_id {
+            out.not_rolled_back
+                .push(entry(Some(("reason", "caller-supplied sys_id".into()))));
+            continue;
+        }
+        if m.sys_id
+            .as_ref()
+            .is_some_and(|id| supplied.contains(&id.to_ascii_lowercase()))
+        {
+            out.not_rolled_back.push(entry(Some((
+                "reason",
+                "its sys_id equals a sys_id supplied by an operation of this batch, so it may have existed before".into(),
+            ))));
+            continue;
+        }
+        let Some(sys_id) = &m.sys_id else {
+            out.rollback_failed.push(entry(Some((
+                "error",
+                "the create response carried no sys_id, so the record cannot be deleted".into(),
+            ))));
+            continue;
+        };
+        if !is_sys_id(sys_id) {
+            out.rollback_failed.push(entry(Some((
+                "error",
+                "the create response sys_id is not 32 lowercase hex characters, so it was not used in a delete".into(),
+            ))));
+            continue;
+        }
+        if let Some(first) = handled.get(&(m.table.as_str(), sys_id.as_str())) {
+            // Same record as an operation already handled (reverse order): the
+            // outcome of that delete stands, and nothing is deleted twice.
+            done[m.op_index] = done[*first];
+            let note = Some((
+                "note",
+                format!("same record as operation {first}; deleted only once"),
+            ));
+            if done[m.op_index] == MutationOutcome::Failed {
+                out.rolled_back.push(entry(note));
+            } else {
+                out.rollback_failed.push(entry(note));
+            }
+            continue;
+        }
+        handled.insert((m.table.as_str(), sys_id.as_str()), m.op_index);
+        match api.delete_record(&m.table, sys_id).await {
+            Ok(_) => {
+                done[m.op_index] = MutationOutcome::Failed;
+                out.rolled_back.push(entry(None));
+            }
+            Err(e) => out
+                .rollback_failed
+                .push(entry(Some(("error", message(&e))))),
+        }
+    }
+    out
+}
+
+/// `batchCreate(operations, transaction, progress)` and its tool wrapper. With
+/// `transaction` the batch stops at the first failure and then deletes the
+/// records it already created, in reverse order (best effort: a delete can
+/// fail, and what could not be deleted is reported; #104). Without
+/// `transaction` it carries on and keeps what it created.
 pub async fn batch_create(
     api: &dyn Api,
     args: &Value,
@@ -932,6 +1071,9 @@ pub async fn batch_create(
     let mut done: Vec<MutationOutcome> = Vec::with_capacity(total);
     // Names of earlier operations a `${name}` ref may point at.
     let mut earlier: Vec<String> = Vec::with_capacity(total);
+    let mut made: Vec<Made> = Vec::new();
+    // Every `sys_id` an operation supplied itself (after `${ref}` resolution).
+    let mut supplied: HashSet<String> = HashSet::new();
 
     for (i, op) in ops.iter().enumerate() {
         if cancelled() {
@@ -939,6 +1081,12 @@ pub async fn batch_create(
         }
         let table = op.get("table").and_then(Value::as_str).unwrap_or_default();
         let resolved = resolve_batch_placeholders(&serialized[i], &saved);
+        let supplied_value = serde_json::from_str::<Value>(&resolved)
+            .ok()
+            .and_then(|d| d.get("sys_id").cloned());
+        if let Some(value) = &supplied_value {
+            collect_supplied_ids(value, &mut supplied);
+        }
         let unresolved = earlier
             .iter()
             .find(|name| resolved.contains(&format!("${{{name}}}")));
@@ -965,6 +1113,16 @@ pub async fn batch_create(
                 if let Some(Value::String(id)) = sys_id {
                     saved.insert(key.clone(), id.clone());
                 }
+                made.push(Made {
+                    op_index: i,
+                    supplied_sys_id: supplied_value.is_some(),
+                    name: key.clone(),
+                    table: table.to_owned(),
+                    sys_id: match sys_id {
+                        Some(Value::String(id)) => Some(id.clone()),
+                        _ => None,
+                    },
+                });
                 created += 1;
                 if should_report(report, i, total) {
                     progress
@@ -993,16 +1151,29 @@ pub async fn batch_create(
                         .await;
                 }
                 if transaction {
-                    // 6.2.0 sentence, plus (owner decision M3) the records that
-                    // stay created: 6.2.0 never rolls back. Verbatim Text so it
-                    // wins over the generic partial-commit text.
+                    // The 6.2.0 sentence, then (#104) the rollback of what this
+                    // call created. Verbatim Text so it wins over the generic
+                    // partial-commit text.
                     let mut text = format!("Error: Batch create failed at operation {i}: {msg}");
-                    if created > 0 {
-                        text.push_str(&format!(
-                            "\nAlready created and not rolled back: {}. Do not re-run the whole batch.",
-                            Value::Object(sys_ids)
-                        ));
+                    let rollback = roll_back(api, &made, &supplied, &mut done).await;
+                    let mut failed_operation =
+                        json!({"operation_index": i, "table": table, "error": msg});
+                    if outcome == MutationOutcome::Unknown {
+                        // A 5xx or timeout does not say whether ServiceNow
+                        // inserted the record, so the caller must check.
+                        failed_operation["outcome"] = json!("unknown");
+                        failed_operation["note"] = json!(
+                            "the create may have succeeded on the instance; this record was not rolled back and may exist"
+                        );
                     }
+                    let report = json!({
+                        "failed_operation": failed_operation,
+                        "rolled_back": rollback.rolled_back,
+                        "rollback_failed": rollback.rollback_failed,
+                        "not_rolled_back": rollback.not_rolled_back,
+                    });
+                    text.push_str(ROLLBACK_HEADING);
+                    text.push_str(&pretty(&report));
                     return batch_done(&done, total, Err(ToolError::Text(text)));
                 }
             }

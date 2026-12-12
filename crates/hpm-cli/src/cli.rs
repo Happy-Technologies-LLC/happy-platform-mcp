@@ -15,8 +15,8 @@ use crate::instance_cli::{
 /// What `dispatch` decided.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Dispatch {
-    /// Run the stdio MCP server.
-    Serve,
+    /// Run the stdio MCP server; `docs_only` is the `--docs-only` flag.
+    Serve { docs_only: bool },
     /// `instance …` subcommand.
     Instance,
     /// Finished with this exit code.
@@ -29,10 +29,14 @@ pub fn route(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) ->
         let _ = writeln!(stderr, "{SECRET_ARGUMENT_ERROR}");
         return Dispatch::Exit(2);
     }
-    // `src/cli.js:34`: `--docs-only` only routes to the server; the mode itself is
-    // decided from env and config (`crate::stdio_docs_only`, `src/stdio-server.js:47-100`).
-    if args.is_empty() || (args.len() == 1 && args[0] == "--docs-only") {
-        return Dispatch::Serve;
+    // `--docs-only` is accepted only as the sole argument, as in 6.2.0, but (unlike
+    // 6.2.0, where it was a no-op, #105) it forces docs-only mode; without it the
+    // mode is decided from env and config (`crate::stdio_mode`).
+    if args.is_empty() {
+        return Dispatch::Serve { docs_only: false };
+    }
+    if args.len() == 1 && args[0] == "--docs-only" {
+        return Dispatch::Serve { docs_only: true };
     }
     if args[0] == "instance" {
         return Dispatch::Instance;
@@ -64,10 +68,10 @@ pub fn main(args: &[String]) -> ExitCode {
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
     match route(args, &mut stdout, &mut stderr) {
-        Dispatch::Serve => {
+        Dispatch::Serve { docs_only } => {
             // A-6: like 6.2.0, only the servers read `.env`, not `instance …`/help.
             crate::http::load_dotenv();
-            crate::serve_stdio()
+            crate::serve_stdio(docs_only)
         }
         Dispatch::Exit(code) => exit(code),
         Dispatch::Instance => {

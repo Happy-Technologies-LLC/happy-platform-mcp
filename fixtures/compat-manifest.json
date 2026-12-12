@@ -1,9 +1,9 @@
 {
   "manifestVersion": 1,
-  "description": "Compatibility manifest of happy-platform-mcp Node baseline 6.2.0 (plan §7.1). The Rust replatform must preserve every entry unless the owner records a deviation. Machine-checked by scripts/compat/check-manifest.mjs; every entry carries `source` file:line from the Node tree.",
+  "description": "Compatibility manifest of happy-platform-mcp Node baseline 6.2.1 (plan §7.1; 6.2.1 is 6.2.0 plus the HAP-3509 fixes #100-#105, so the SN-Batch-Create and SN-Set-Current-Application hashes below follow 6.2.1 while the golden captures stay 6.2.0). The Rust replatform must preserve every entry unless the owner records a deviation. Machine-checked by scripts/compat/check-manifest.mjs; every entry carries `source` file:line from the Node tree.",
   "baseline": {
     "package": "happy-platform-mcp",
-    "version": "6.2.0",
+    "version": "6.2.1",
     "mcpSdk": "1.32.2",
     "nodeEngines": ">=20",
     "packageMain": "src/server.js",
@@ -496,7 +496,7 @@
         "name": "SN-Set-Current-Application",
         "docsOnly": false,
         "inputSchemaSha256": "39cae9068650bdb2cdfeaffb08a784c5eab820f352891ea245f3a3db9f60555a",
-        "descriptionSha256": "cf2f82ac278c68689e64efb49199afbf2c62b902d8505e5d028155c2e3edba94",
+        "descriptionSha256": "75d6e2217417670a2f0d28dafd84c8c683297a368e274de187b60b75c6563fa9",
         "source": "src/mcp-server-consolidated.js:624",
         "sourceContains": "name: 'SN-Set-Current-Application'"
       },
@@ -583,8 +583,8 @@
       {
         "name": "SN-Batch-Create",
         "docsOnly": false,
-        "inputSchemaSha256": "d8eac66b9eb74e6729a946a07adecedffbc025b7b10c39d0cc9c7c427c6074c1",
-        "descriptionSha256": "1f1db8b2e8fb171ac406047e806bbf4d3d182338e25087aa167e54ec59cc076a",
+        "inputSchemaSha256": "f18ccc72f7d36cc4305a8aaf8fa961167f51b15416b6ca89d925e1adc8645850",
+        "descriptionSha256": "3ccdb4b1bac28703829169c649566d4e16bffa59195e62780fc464df9606fb67",
         "source": "src/mcp-server-consolidated.js:813",
         "sourceContains": "name: 'SN-Batch-Create'"
       },
@@ -833,7 +833,7 @@
   "protocol": {
     "serverInfo": {
       "name": "happy-platform-mcp",
-      "version": "6.2.0"
+      "version": "6.2.1"
     },
     "serverInfoSource": "src/mcp-server-consolidated.js:94-97; src/package-info.js:5-6",
     "capabilities": {
@@ -1811,7 +1811,7 @@
   "tools70": {
     "fixture": {
       "path": "fixtures/tools-list-7.0.json",
-      "sha256": "416e398fa172d507665dbf42bff746188a53c359f4c5197b3791d1881765da12",
+      "sha256": "1c1165d40a96421cc2793467a45f495a8de77040b704f51d6aa9f2d6aff44bf8",
       "origin": "generated from the Rust registry: HPM_WRITE_TOOLS_LIST=1 cargo test -p hpm-tools --test tools_list (Q1 re-capture, plan W3 §6 item 1)"
     },
     "relation": "Registration order (tools.items); names, descriptions and inputSchemas equal to tools.fixture except deviations; plus D-05 annotation_hints (crates/hpm-types/data/tool-classification.json) as `annotations`. Enforced by crates/hpm-tools/tests/tools_list.rs.",

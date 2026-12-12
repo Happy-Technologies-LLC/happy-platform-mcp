@@ -232,9 +232,11 @@ fn field(instance: &hpm_core::config::Object, key: &str) -> String {
 /// `HAPPY_MCP_DOCS_ONLY=false` (any case) or env credentials are set. Any other
 /// resolution error aborts startup with exit 1 — including `REGISTRY_EMPTY` for a
 /// registry file with zero instances, which 6.2.0 also refuses (parity, not docs-only).
-/// `--docs-only` itself is not read (`src/cli.js:34` only routes it to `main()`), so
-/// it serves docs-only only through this fallback. Prints the pre-connect stderr lines.
-fn stdio_mode(config: &ConfigManager) -> Result<StdioMode, String> {
+/// The `--docs-only` flag (`force_docs_only`) forces docs-only mode like
+/// `HAPPY_MCP_DOCS_ONLY=true`, whatever credentials are configured, and wins over
+/// `HAPPY_MCP_DOCS_ONLY=false`. 6.2.0 only routed the flag to `main()` and ignored it
+/// (#105). Prints the pre-connect stderr lines.
+fn stdio_mode(config: &ConfigManager, force_docs_only: bool) -> Result<StdioMode, String> {
     let env = config.env();
     let flag = env.get("HAPPY_MCP_DOCS_ONLY");
     let docs_only = || {
@@ -242,7 +244,7 @@ fn stdio_mode(config: &ConfigManager) -> Result<StdioMode, String> {
         eprintln!("📚 Starting Happy MCP in docs-only mode");
         Ok(StdioMode::DocsOnly)
     };
-    if boolean_env(flag.as_deref()) {
+    if force_docs_only || boolean_env(flag.as_deref()) {
         return docs_only();
     }
     let instance = env.get("SERVICENOW_INSTANCE");
@@ -317,8 +319,8 @@ pub fn run() -> ExitCode {
     cli::main(&args)
 }
 
-/// Serve MCP over stdio (no arguments, or `--docs-only`).
-pub fn serve_stdio() -> ExitCode {
+/// Serve MCP over stdio (no arguments, or `--docs-only`, which is `docs_only`).
+pub fn serve_stdio(docs_only_flag: bool) -> ExitCode {
     let runtime = match multi_thread_runtime() {
         Ok(rt) => rt,
         Err(e) => {
@@ -329,7 +331,7 @@ pub fn serve_stdio() -> ExitCode {
     let config = Arc::new(ConfigManager::from_process_env());
     let usage = UsageTracker::from_env(config.env());
     usage.set_transport("stdio");
-    let mode = match stdio_mode(&config) {
+    let mode = match stdio_mode(&config, docs_only_flag) {
         Ok(m) => m,
         Err(e) => {
             eprintln!("{NAME}: {e}");

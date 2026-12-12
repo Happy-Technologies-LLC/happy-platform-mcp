@@ -654,7 +654,7 @@
     },
     {
       "name": "SN-Set-Current-Application",
-      "description": "Set the current application scope using the UI picker and verify the change in the same session. Reports the previous scope; returns an error if the change cannot be verified.",
+      "description": "Set the current application scope using the UI picker, then save it as your apps.current_app user preference (sys_user_preference) so later sessions start in it, and verify both. The preference is only written once the picker change is verified, and it needs write access to sys_user_preference for your own user. Reports the previous scope; returns an error if the change cannot be verified.",
       "inputSchema": {
         "properties": {
           "app_sys_id": {
@@ -1177,7 +1177,7 @@
     },
     {
       "name": "SN-Batch-Create",
-      "description": "Create multiple records in one call from a JSON array of at most 100 explicit operations (table + data), with variable references (${save_as_name}) between them. Prefer this over SN-Execute-Background-Script for creating records. Stops at the first failed operation by default (not all-or-nothing). Reports progress during execution.",
+      "description": "Create multiple records in one call from a JSON array of at most 100 explicit operations (table + data), with variable references (${save_as_name}) between them. Prefer this over SN-Execute-Background-Script for creating records. Stops at the first failed operation by default and then makes a best-effort rollback: it deletes the records this call already created, in reverse order, and reports the failed operation, the rolled-back sys_ids and any it could not delete. Reports progress during execution.",
       "inputSchema": {
         "properties": {
           "instance": {
@@ -1219,7 +1219,7 @@
           },
           "transaction": {
             "default": true,
-            "description": "Stop at the first failed operation (default: true). Not all-or-nothing: a mid-batch failure can leave records created by earlier operations in place; the error reports them.",
+            "description": "Stop at the first failed operation (default: true) and make a best-effort rollback: delete the records this call already created, in reverse order. Not all-or-nothing: a delete can fail, so the error reports the failed operation, the rolled-back sys_ids and any records that could not be deleted. With false, every operation is tried and nothing is deleted.",
             "type": "boolean"
           }
         },
