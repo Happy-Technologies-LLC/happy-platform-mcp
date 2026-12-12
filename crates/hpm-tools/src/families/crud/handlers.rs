@@ -941,6 +941,19 @@ fn collect_supplied_ids(value: &Value, into: &mut HashSet<String>) {
     }
 }
 
+/// The values of every key spelled `sys_id` in any letter case in one
+/// operation's data (JSON text), as in Node. Empty when the data is not an object.
+fn supplied_sys_id_values(data: &str) -> Vec<Value> {
+    match serde_json::from_str::<Value>(data) {
+        Ok(Value::Object(map)) => map
+            .into_iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("sys_id"))
+            .map(|(_, v)| v)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// What the rollback did, as report entries.
 struct Rollback {
     rolled_back: Vec<Value>,
@@ -1074,6 +1087,14 @@ pub async fn batch_create(
     let mut made: Vec<Made> = Vec::new();
     // Every `sys_id` an operation supplied itself (after `${ref}` resolution).
     let mut supplied: HashSet<String> = HashSet::new();
+    // Like Node, collect every operation's literal supplied ids before the first
+    // POST: an operation that has not run yet may still name a record an earlier
+    // operation generates, and that record is not this call's to delete.
+    for text in &serialized {
+        for value in &supplied_sys_id_values(text) {
+            collect_supplied_ids(value, &mut supplied);
+        }
+    }
 
     for (i, op) in ops.iter().enumerate() {
         if cancelled() {
@@ -1081,10 +1102,9 @@ pub async fn batch_create(
         }
         let table = op.get("table").and_then(Value::as_str).unwrap_or_default();
         let resolved = resolve_batch_placeholders(&serialized[i], &saved);
-        let supplied_value = serde_json::from_str::<Value>(&resolved)
-            .ok()
-            .and_then(|d| d.get("sys_id").cloned());
-        if let Some(value) = &supplied_value {
+        // Literal ids were collected up front; this adds the `${ref}`-resolved ones.
+        let supplied_here = supplied_sys_id_values(&resolved);
+        for value in &supplied_here {
             collect_supplied_ids(value, &mut supplied);
         }
         let unresolved = earlier
@@ -1113,9 +1133,16 @@ pub async fn batch_create(
                 if let Some(Value::String(id)) = sys_id {
                     saved.insert(key.clone(), id.clone());
                 }
+                if let (false, Some(response)) = (supplied_here.is_empty(), sys_id) {
+                    // The record this op created or updated is the caller's
+                    // (the server may answer with a different id than the one
+                    // supplied, in any form), so no other op's record with that
+                    // id is this call's to delete.
+                    collect_supplied_ids(response, &mut supplied);
+                }
                 made.push(Made {
                     op_index: i,
-                    supplied_sys_id: supplied_value.is_some(),
+                    supplied_sys_id: !supplied_here.is_empty(),
                     name: key.clone(),
                     table: table.to_owned(),
                     sys_id: match sys_id {
