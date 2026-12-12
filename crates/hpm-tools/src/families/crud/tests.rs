@@ -677,6 +677,74 @@ async fn batch_create_rollback_protects_the_response_id_of_a_supplied_sys_id_op(
     assert_eq!(skipped, [1, 0]);
 }
 
+/// #104 follow-up: Node counts a key spelled `SYS_ID` (any case) as supplied.
+#[tokio::test]
+async fn batch_create_rollback_treats_a_differently_cased_sys_id_key_as_supplied() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": ID1})),
+        Ok(json!({"sys_id": ID2})),
+        Err(http(403, "403 ACL")),
+        Ok(json!({})),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {}},
+        {"table": "problem", "data": {}},
+        {"table": "task", "data": {"SYS_ID": ID1}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert_eq!(delete_calls(&fake), [format!("DELETE problem/{ID2}")]);
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["not_rolled_back"][0]["sys_id"], ID1);
+}
+
+/// A supplying op (`Sys_Id`) whose response id is not a valid sys_id, then a
+/// plain op that returns the supplied id: that record is not deleted, and the
+/// supplying op itself is left alone.
+#[tokio::test]
+async fn batch_create_rollback_protects_a_supplied_id_when_the_supplying_response_is_invalid() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": "not-a-sys-id"})),
+        Ok(json!({"sys_id": ID1})),
+        Err(http(403, "403 ACL")),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {"Sys_Id": ID1}},
+        {"table": "problem", "data": {}},
+        {"table": "task", "data": {}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert!(delete_calls(&fake).is_empty(), "{:?}", fake.calls());
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["rolled_back"], json!([]));
+    let skipped: Vec<_> = report["not_rolled_back"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|e| e["operation_index"].as_u64().expect("index"))
+        .collect();
+    assert_eq!(skipped, [1, 0]);
+}
+
+/// A supplying op whose response `sys_id` is an object (`{"value": T}`) protects
+/// T too: a plain op that returns T is not deleted.
+#[tokio::test]
+async fn batch_create_rollback_protects_an_object_form_response_id_of_a_supplied_op() {
+    let fake = Fake::new(vec![
+        Ok(json!({"sys_id": {"value": ID2}})),
+        Ok(json!({"sys_id": ID2})),
+        Err(http(403, "403 ACL")),
+    ]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {"sys_id": ID1}},
+        {"table": "problem", "data": {}},
+        {"table": "task", "data": {}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert!(delete_calls(&fake).is_empty(), "{:?}", fake.calls());
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["not_rolled_back"][0]["operation_index"], 1);
+}
+
 /// #104: a supplied `sys_id` can be an object (`{"value": ...}`, with a display
 /// value); a generated id equal to any string in it is not deleted.
 #[tokio::test]

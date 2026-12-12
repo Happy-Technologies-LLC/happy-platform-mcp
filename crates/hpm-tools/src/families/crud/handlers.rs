@@ -1081,10 +1081,21 @@ pub async fn batch_create(
         }
         let table = op.get("table").and_then(Value::as_str).unwrap_or_default();
         let resolved = resolve_batch_placeholders(&serialized[i], &saved);
-        let supplied_value = serde_json::from_str::<Value>(&resolved)
+        // Every key spelled `sys_id` in any case counts as supplied, as in Node.
+        let supplied_here = serde_json::from_str::<Value>(&resolved)
             .ok()
-            .and_then(|d| d.get("sys_id").cloned());
-        if let Some(value) = &supplied_value {
+            .and_then(|d| match d {
+                Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .map(|map| {
+                map.into_iter()
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("sys_id"))
+                    .map(|(_, v)| v)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for value in &supplied_here {
             collect_supplied_ids(value, &mut supplied);
         }
         let unresolved = earlier
@@ -1112,17 +1123,17 @@ pub async fn batch_create(
                 set(&mut sys_ids, &key, sys_id);
                 if let Some(Value::String(id)) = sys_id {
                     saved.insert(key.clone(), id.clone());
-                    if supplied_value.is_some() {
-                        // The record this op created or updated is the caller's
-                        // (the server may answer with a different id than the
-                        // one supplied), so no other op's record with that id
-                        // is this call's to delete.
-                        supplied.insert(id.to_ascii_lowercase());
-                    }
+                }
+                if let (false, Some(response)) = (supplied_here.is_empty(), sys_id) {
+                    // The record this op created or updated is the caller's
+                    // (the server may answer with a different id than the one
+                    // supplied, in any form), so no other op's record with that
+                    // id is this call's to delete.
+                    collect_supplied_ids(response, &mut supplied);
                 }
                 made.push(Made {
                     op_index: i,
-                    supplied_sys_id: supplied_value.is_some(),
+                    supplied_sys_id: !supplied_here.is_empty(),
                     name: key.clone(),
                     table: table.to_owned(),
                     sys_id: match sys_id {
