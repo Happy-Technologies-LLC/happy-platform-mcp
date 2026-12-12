@@ -231,6 +231,58 @@ describe('npm keyless guard (HAP-3507)', () => {
       expect(lintWorkflow('promote.yml', mutated)).toEqual([]);
     });
 
+    test('a one-line per-package read-back fails; a one-line real retry passes', () => {
+      failsWith(
+        promoteWith('          for pkg in $NPM_PLATFORM_PACKAGES "$NPM_WRAPPER"; do [ "$(npm view "$pkg" dist-tags.latest)" = "$VERSION" ] || exit 1; done\n'),
+        /without a retry/,
+        'promote.yml'
+      );
+      const oneLineRetry = '          for try in $(seq 1 15); do [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ] && break; sleep 2; done\n';
+      expect(lintWorkflow('promote.yml', promoteWith(oneLineRetry))).toEqual([]);
+    });
+
+    test('a harmless one-line loop does not hide a later single-shot read', () => {
+      const body =
+        '          for x in a b; do echo "$x"; done\n          [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ]\n';
+      failsWith(promoteWith(body), /without a retry/, 'promote.yml');
+    });
+
+    test.each([
+      ['seq 1 1', '$(seq 1 1)'],
+      ['seq 1', '$(seq 1)'],
+      ['{1..1}', '{1..1}'],
+      ['a literal single value', '1']
+    ])('a retry loop with a single attempt fails (%s)', (_label, list) => {
+      const body = `          for try in ${list}; do\n            [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ] && break\n            sleep 2\n          done\n`;
+      failsWith(promoteWith(body), /without a retry/, 'promote.yml');
+    });
+
+    test.each([['$(seq 1 2)'], ['{1..3}'], ['1 2 3'], ['$(seq 1 "$TRIES")']])('a retry loop over %s passes', (list) => {
+      const body = `          for try in ${list}; do\n            [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ] && break\n            sleep 2\n          done\n`;
+      expect(lintWorkflow('promote.yml', promoteWith(body))).toEqual([]);
+    });
+
+    test('the write carries to every later step of the job, not only the next one', () => {
+      const unrelated = NEXT_STEP('          echo unrelated\n') + NEXT_STEP('          [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ]\n');
+      failsWith(promoteWith('').replace('\n  promote-image:', unrelated + '\n  promote-image:'), /without a retry/, 'promote.yml');
+    });
+
+    test('npx / npm exec split over a backslash continuation is caught', () => {
+      const original = read('promote.yml');
+      const split = original.replace('npm dist-tag add "$pkg@$VERSION" latest', 'npx -y \\\n              npm@10 \\\n              dist-tag add "$pkg@$VERSION" latest');
+      expect(split).not.toBe(original);
+      failsWith(split, /`npm@10` through npx\/npm exec/, 'promote.yml');
+      const splitExec = original.replace('npm dist-tag add "$pkg@$VERSION" latest', 'npm exec --package=npm@11.20.0 \\\n              -- npm dist-tag add "$pkg@$VERSION" latest');
+      failsWith(splitExec, /`npm@11\.20\.0`/, 'promote.yml');
+    });
+
+    test('a publish split over a backslash continuation is still a publish site', () => {
+      const text = ['jobs:', '  a:', '    runs-on: ubuntu-latest', '    steps:', '      - run: npx -y \\', '          npm@11.21.0 publish', ''].join('\n');
+      const errors = lintWorkflow('x.yml', text);
+      expect(errors.some((e) => /without `id-token: write`/.test(e))).toBe(true);
+      expect(errors.some((e) => /without an `environment:`/.test(e))).toBe(true);
+    });
+
     test('a read before the publish in the same step is fine', () => {
       expect(lintWorkflow('publish-npm.yml', read('publish-npm.yml'))).toEqual([]);
     });

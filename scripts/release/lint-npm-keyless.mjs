@@ -26,32 +26,84 @@ const PUBLISH_RE =
 const NPX_PUBLISH_RE = /\b(?:npx|npm\s+exec|pnpm\s+dlx)\b[^\n]*\bnpm@\S+[^\n]*\b(?:publish|dist-tag)\b/;
 const SOFT_FAIL_RE = /\|\|\s*(?:true\b|:(?=\s|$)|exit\s+0\b)|;\s*true\b|^\s*(?:-\s+)?if:|^\s*continue-on-error:\s*true/m;
 // Must sit at command position (line start after `run:` / `- `, or after `&&` / `;`), not inside a string.
-const NPM_PIN_RE = /(?:^|&&\s*|;\s*)npm\s+(?:install|i)\s+(?:-g|--global)\s+['"]?npm@(\d+)\.(\d+)\.(\d+)['"]?(?:\s|$)/m;
+const NPM_PIN_RE = /^npm\s+(?:install|i)\s+(?:-g|--global)\s+['"]?npm@(\d+)\.(\d+)\.(\d+)['"]?(?:\s|$)/;
 // A registry read-back (`npm view`) right after a write can be served stale (about 0.2 s after a dist-tag add in
 // the 2026-12-12 probe), so after a publish/dist-tag in the same step it must sit inside a retry loop.
 const WRITE_RE = /\bnpm\s+(?:(?:stage\s+)?publish|dist-tag\s+(?:add|rm|remove))\b/;
-const LOOP_OPEN_RE = /^\s*(?:for|while|until)\b/;
-const LOOP_CLOSE_RE = /^\s*done\b/;
-// A loop is a real retry when it is a while/until, or a `for` over a count (`seq`, `{1..N}`, literal numbers),
-// and it sleeps between tries. A loop that does one `npm view` per package is not.
-const COUNTED_FOR_RE = /^\s*for\s+\w+\s+in\s+(?:\$\(\s*seq\b|\{\d+\.\.\d+\}|(?:\d+\s+)+\d+\b)/;
-const isRetryLoop = (header) => /^\s*(?:while|until)\b/.test(header) || COUNTED_FOR_RE.test(header);
-const stepLines = (step) => step.split('\n').map((raw) => raw.replace(RUN_PREFIX_RE, '')).filter((l) => !/^\s*#/.test(l));
-const stepWrites = (step) => stepLines(step).some((l) => WRITE_RE.test(l) || NPX_PUBLISH_RE.test(l));
-// True when an `npm view` read-back after a write (earlier in this step, or `wrote` from the previous step) is not
-// inside a retry loop (innermost loop is a count/while/until that sleeps).
+const LOOP_OPEN_RE = /^(?:for|while|until)\b/;
+const LOOP_CLOSE_RE = /^done\b/;
+
+// Normalizes a step's shell into logical commands: comment lines dropped, backslash continuations joined, then split
+// on newlines, `;`, `&&` and `||`; a leading `do` is dropped so `for x in a; do cmd; done`
+// becomes `for x in a`, `cmd`, `done`. Every rule below works on these commands, never on raw lines.
+export function commandsOf(step) {
+  const lines = step
+    .split('\n')
+    .map((raw) => raw.replace(RUN_PREFIX_RE, ''))
+    .filter((l) => !/^\s*#/.test(l));
+  const logical = [];
+  let buffer = '';
+  for (const line of lines) {
+    if (/\\\s*$/.test(line)) {
+      buffer += line.replace(/\\\s*$/, ' ');
+      continue;
+    }
+    logical.push(buffer + line);
+    buffer = '';
+  }
+  if (buffer) logical.push(buffer);
+  const commands = [];
+  for (const line of logical) {
+    for (const part of line.split(/;|&&|\|\|/)) {
+      let c = part.replace(/\s+/g, ' ').trim();
+      if (c === 'do') continue;
+      c = c.replace(/^do\s+/, '');
+      if (c) commands.push(c);
+    }
+  }
+  return commands;
+}
+
+// Number of tries a `for` header iterates: null when it is not a counted loop, NaN when the count is a variable.
+function attemptsOf(header) {
+  const m = header.match(/^for\s+\w+\s+in\s+(.*)$/);
+  if (!m) return null;
+  const list = m[1].trim();
+  const seq = list.match(/^(?:\$\(|`)\s*seq\s+([^)`]*?)\s*(?:\)|`)$/);
+  if (seq) {
+    const nums = seq[1].split(/\s+/).map((x) => (/^-?\d+$/.test(x) ? Number(x) : NaN));
+    if (nums.some(Number.isNaN)) return NaN;
+    const [first, step, last] = nums.length === 1 ? [1, 1, nums[0]] : nums.length === 2 ? [nums[0], 1, nums[1]] : nums;
+    return step > 0 ? Math.max(0, Math.floor((last - first) / step) + 1) : NaN;
+  }
+  const range = list.match(/^\{(\d+)\.\.(\d+)\}$/);
+  if (range) return Math.abs(Number(range[2]) - Number(range[1])) + 1;
+  const words = list.split(/\s+/);
+  return words.every((w) => /^\d+$/.test(w)) ? words.length : null;
+}
+// A loop is a real retry when it is a while/until, or a `for` over a count of MORE THAN ONE attempt, and it sleeps
+// between tries. A loop that does one `npm view` per package, or one attempt, is not.
+function isRetryLoop(header) {
+  if (/^(?:while|until)\b/.test(header)) return true;
+  const n = attemptsOf(header);
+  return n !== null && (Number.isNaN(n) || n > 1);
+}
+const isWrite = (c) => WRITE_RE.test(c) || NPX_PUBLISH_RE.test(c);
+const stepWrites = (step) => commandsOf(step).some(isWrite);
+// True when an `npm view` read-back after a write (earlier in this step, or `wrote` from an earlier step of the job)
+// is not inside a retry loop (innermost loop is a counted/while/until loop that sleeps).
 function badReadBack(step, wrote = false) {
   const stack = [];
   let bad = false;
-  for (const line of stepLines(step)) {
-    if (LOOP_OPEN_RE.test(line)) stack.push({ retry: isRetryLoop(line), sleep: false, views: 0 });
-    if (stack.length && /\bsleep\b/.test(line)) stack[stack.length - 1].sleep = true;
-    if (wrote && /\bnpm\s+view\b/.test(line)) {
+  for (const c of commandsOf(step)) {
+    if (LOOP_OPEN_RE.test(c)) stack.push({ retry: isRetryLoop(c), sleep: false, views: 0 });
+    if (stack.length && /\bsleep\b/.test(c)) stack[stack.length - 1].sleep = true;
+    if (wrote && /\bnpm\s+view\b/.test(c)) {
       if (stack.length) stack[stack.length - 1].views++;
       else bad = true;
     }
-    if (WRITE_RE.test(line) || NPX_PUBLISH_RE.test(line)) wrote = true;
-    if (LOOP_CLOSE_RE.test(line) && stack.length) {
+    if (isWrite(c)) wrote = true;
+    if (LOOP_CLOSE_RE.test(c) && stack.length) {
       const loop = stack.pop();
       if (loop.views && !(loop.retry && loop.sleep)) bad = true;
     }
@@ -177,10 +229,10 @@ export function lintWorkflow(name, text) {
       errors.push(`${name}: job ${job.name} calls publish-npm.yml without \`id-token: write\``);
     }
     const steps = stepsOf(job);
-    const publishAt = steps.findIndex((t) => PUBLISH_RE.test(t) || NPX_PUBLISH_RE.test(t));
+    const publishAt = steps.findIndex((t) => commandsOf(t).some((c) => PUBLISH_RE.test(c) || NPX_PUBLISH_RE.test(c)));
     if (publishAt < 0) continue;
     steps.forEach((t, i) => {
-      if (badReadBack(t, i > 0 && stepWrites(steps[i - 1]))) {
+      if (badReadBack(t, steps.slice(0, i).some(stepWrites))) {
         errors.push(`${name}: job ${job.name} reads the registry with \`npm view\` right after an npm write without a retry (reads can be stale for seconds); wrap it in a counted \`for\`/\`while\`/\`until\` loop that sleeps between tries and fail only after the last try`);
       }
     });
@@ -192,12 +244,12 @@ export function lintWorkflow(name, text) {
     let pinAt = -1;
     let pin = null;
     for (let k = 0; k < publishAt; k++) {
-      const m = steps[k].split('\n').map((l) => l.replace(RUN_PREFIX_RE, '').match(NPM_PIN_RE)).find(Boolean);
+      const m = commandsOf(steps[k]).map((c) => c.match(NPM_PIN_RE)).find(Boolean);
       if (m) { pinAt = k; pin = m; }
     }
     const pinned = pin ? `${pin[1]}.${pin[2]}.${pin[3]}` : null;
     for (const t of steps) {
-      for (const line of stepLines(t)) {
+      for (const line of commandsOf(t)) {
         const m = NPX_PUBLISH_RE.test(line) && line.match(/\bnpm@([^\s'"]+)/);
         if (m && m[1] !== pinned) {
           errors.push(`${name}: job ${job.name} publishes with \`npm@${m[1]}\` through npx/npm exec, not the pinned npm ${pinned ?? '(none)'}`);
