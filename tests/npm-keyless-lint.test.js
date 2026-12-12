@@ -173,6 +173,18 @@ describe('npm keyless guard (HAP-3507)', () => {
       }
     });
 
+    test('a single-shot read-back right after a dist-tag write fails; the polling loop passes', () => {
+      const poll = read('promote.yml');
+      expect(lintWorkflow('promote.yml', poll)).toEqual([]);
+      const mutated = poll.replace(/          # Read-back:[\s\S]*?\n          done\n(?=\n  promote-image:)/, '          [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ]\n');
+      expect(mutated).not.toBe(poll);
+      failsWith(mutated, /outside a retry loop/, 'promote.yml');
+    });
+
+    test('a read before the publish in the same step is fine', () => {
+      expect(lintWorkflow('publish-npm.yml', read('publish-npm.yml'))).toEqual([]);
+    });
+
     test('the main-module check follows symlinks', () => {
       const dir = mkdtempSync(join(tmpdir(), 'keyless-lint-'));
       try {

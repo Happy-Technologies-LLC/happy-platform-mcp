@@ -342,7 +342,18 @@ jobs:
           for pkg in $NPM_PLATFORM_PACKAGES "$NPM_WRAPPER"; do
             npm dist-tag add "$pkg@$VERSION" latest
           done
-          [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ]
+          # Read-back: registry reads can serve the old tag for a moment after a write, so poll (15 x 2 s) and
+          # fail only after the last try, naming the package, expected and seen value.
+          for pkg in $NPM_PLATFORM_PACKAGES "$NPM_WRAPPER"; do
+            seen=""
+            for try in $(seq 1 15); do
+              seen="$(npm view "$pkg" dist-tags.latest || true)"
+              [ "$seen" = "$VERSION" ] && break
+              echo "waiting for $pkg latest=$VERSION on the registry (try $try, saw '$seen')"
+              sleep 2
+            done
+            [ "$seen" = "$VERSION" ] || { echo "::error::$pkg dist-tag latest is '$seen', expected '$VERSION'"; exit 1; }
+          done
 
   promote-image:
     name: Image latest/major/minor -> digest

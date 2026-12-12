@@ -27,6 +27,24 @@ const NPX_PUBLISH_RE = /\b(?:npx|npm\s+exec|pnpm\s+dlx)\b[^\n]*\bnpm@\S+[^\n]*\b
 const SOFT_FAIL_RE = /\|\|\s*(?:true\b|:(?=\s|$)|exit\s+0\b)|;\s*true\b|^\s*(?:-\s+)?if:|^\s*continue-on-error:\s*true/m;
 // Must sit at command position (line start after `run:` / `- `, or after `&&` / `;`), not inside a string.
 const NPM_PIN_RE = /(?:^|&&\s*|;\s*)npm\s+(?:install|i)\s+(?:-g|--global)\s+['"]?npm@(\d+)\.(\d+)\.(\d+)['"]?(?:\s|$)/m;
+// A registry read-back (`npm view`) right after a write can be served stale (about 0.2 s after a dist-tag add in
+// the 2026-12-12 probe), so after a publish/dist-tag in the same step it must sit inside a retry loop.
+const WRITE_RE = /\bnpm\s+(?:(?:stage\s+)?publish|dist-tag\s+(?:add|rm|remove))\b/;
+const LOOP_OPEN_RE = /^\s*(?:for|while|until)\b/;
+const LOOP_CLOSE_RE = /^\s*done\b/;
+function singleShotReadBack(step) {
+  let wrote = false;
+  let depth = 0;
+  for (const raw of step.split('\n')) {
+    const line = raw.replace(RUN_PREFIX_RE, '');
+    if (/^\s*#/.test(line)) continue;
+    if (LOOP_OPEN_RE.test(line)) depth++;
+    if (wrote && depth === 0 && /\bnpm\s+view\b/.test(line)) return true;
+    if (WRITE_RE.test(line)) wrote = true;
+    if (LOOP_CLOSE_RE.test(line)) depth = Math.max(0, depth - 1);
+  }
+  return false;
+}
 const RUN_PREFIX_RE = /^\s*(?:-\s+)?(?:run:\s*(?:[|>][-+]?\s*)?)?/;
 
 const indentOf = (line) => line.length - line.trimStart().length;
@@ -148,6 +166,11 @@ export function lintWorkflow(name, text) {
     const steps = stepsOf(job);
     const publishAt = steps.findIndex((t) => PUBLISH_RE.test(t) || NPX_PUBLISH_RE.test(t));
     if (publishAt < 0) continue;
+    for (const t of steps) {
+      if (singleShotReadBack(t)) {
+        errors.push(`${name}: job ${job.name} reads the registry with \`npm view\` right after an npm write outside a retry loop (reads can be stale for seconds); poll with \`for\`/\`while\` and fail only after the last try`);
+      }
+    }
     if (!idTokenWrite) errors.push(`${name}: job ${job.name} publishes to npm without \`id-token: write\``);
     const env = environmentOf(job);
     if (env === undefined) errors.push(`${name}: job ${job.name} publishes to npm without an \`environment:\``);
