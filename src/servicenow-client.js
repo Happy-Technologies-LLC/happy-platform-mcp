@@ -20,7 +20,10 @@ import {
   isSysId,
   UPDATE_SET_ID_CHUNK_SIZE,
   UPDATE_SET_QUERY_PAGE_SIZE,
+  collectBatchCreateSuppliedIds,
+  collectSuppliedSysIds,
   resolveBatchPlaceholders,
+  sysIdKeysOf,
   validateBatchCreateOperations,
   validateBatchUpdates,
   validateUpdateSetClone,
@@ -385,16 +388,6 @@ function credentialSafeErrorSummary(error, credentialSource, extraAuthorizationV
 // Errors that prove nothing was sent (ECONNREFUSED, ENOTFOUND, a stale-instance
 // guard) are deliberately not listed.
 const UNKNOWN_OUTCOME_CODES = new Set(['ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ERR_NETWORK', 'ERR_BAD_RESPONSE']);
-
-/** Adds every string at any depth inside a caller-supplied sys_id value (string, {value, display_value}, arrays) to `into`, lowercased. */
-function collectSuppliedSysIds(value, into, seen = new WeakSet()) {
-  if (typeof value === 'string') {
-    if (value !== '') into.add(value.toLowerCase());
-  } else if (value && typeof value === 'object' && !seen.has(value)) {
-    seen.add(value);
-    for (const inner of Object.values(value)) collectSuppliedSysIds(inner, into, seen);
-  }
-}
 
 /** True when a failed write may nevertheless have been applied (5xx, 408, timeout, dropped connection). */
 export function writeOutcomeIsUnknown(error) {
@@ -2595,11 +2588,12 @@ export class ServiceNowClient {
   async batchCreate(operations, transaction = true, reportProgress = true) {
     // Validate the whole batch before the first write.
     const serializedData = validateBatchCreateOperations(operations);
+    // Lowercased sys_ids that operations supply themselves, collected for the whole
+    // batch before the first write (a batch that cannot be analysed is refused here).
+    const suppliedIds = collectBatchCreateSuppliedIds(serializedData);
     const savedIds = new Map();
     // Every record this call created, in creation order, for the rollback below.
     const createdRecords = [];
-    // Lowercased sys_ids that operations supplied themselves, the failed one included.
-    const suppliedIds = new Set();
     const results = {
       success: true,
       created_count: 0,
@@ -2629,7 +2623,7 @@ export class ServiceNowClient {
           // A sys_id supplied by the caller (directly or through a ${ref}) may name a
           // record that already existed, so the rollback must never delete it.
           // The key is matched case-insensitively (SYS_ID too) to stay on the safe side.
-          const sysIdKeys = Object.keys(data).filter((name) => name.toLowerCase() === 'sys_id');
+          const sysIdKeys = sysIdKeysOf(data);
           const callerSysId = sysIdKeys.length === 0 ? undefined : data[sysIdKeys[0]];
           const callerSupplied = sysIdKeys.length > 0;
           // Every form a caller can send (string, {value}, {value, display_value}, ...),

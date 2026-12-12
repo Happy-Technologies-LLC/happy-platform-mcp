@@ -7,6 +7,7 @@ import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ServiceNowClient } from '../src/servicenow-client.js';
+import { collectBatchCreateSuppliedIds, collectSuppliedSysIds } from '../src/bulk-limits.js';
 import { createMcpServer } from '../src/mcp-server-consolidated.js';
 
 const SET_A = 'a'.repeat(32);
@@ -402,6 +403,39 @@ describe('batch create rollback (#104)', () => {
     const error = await f.client.batchCreate(operations, true, false).catch((e) => e);
     expect(f.deleted).toEqual([]);
     expect(error.batchResult.not_rolled_back.map((r) => r.sys_id)).toEqual([GEN]);
+  });
+
+  test('a supplied sys_id nested 5,000 deep neither overflows the stack nor lets the rollback delete the protected record', async () => {
+    const f = await fake({ batchFailAt: 3, createIds: (n) => (n === 1 ? GEN : id(n)) });
+    let deep = GEN.toUpperCase();
+    for (let i = 0; i < 5000; i++) deep = [deep];
+    const operations = [...ops(1), { table: 'incident', data: { sys_id: deep } }, ...ops(1)];
+    const error = await f.client.batchCreate(operations, true, false).catch((e) => e);
+    const posts = f.requests.filter((r) => r.method === 'POST' && r.path === '/api/now/table/incident').length;
+    // Either the whole batch is refused before any write, or the record is protected.
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).not.toMatch(/call stack/i);
+    expect(f.deleted).not.toContain(GEN);
+    if (posts === 0) expect(error.message).toMatch(/operation 1/);
+  });
+
+  test('the supplied-id walk uses no recursion: 200,000 levels and a cycle both finish', () => {
+    const found = new Set();
+    let deep = 'AB'.repeat(16);
+    for (let i = 0; i < 200000; i++) deep = [deep];
+    collectSuppliedSysIds(deep, found);
+    const cyclic = { value: 'CD'.repeat(16) };
+    cyclic.self = cyclic;
+    collectSuppliedSysIds(cyclic, found);
+    expect([...found].sort()).toEqual(['ab'.repeat(16), 'cd'.repeat(16)]);
+  });
+
+  test('the pre-pass collects every operation\'s supplied ids before any write', () => {
+    const found = collectBatchCreateSuppliedIds([
+      JSON.stringify({ short_description: 'plain' }),
+      JSON.stringify({ SYS_ID: { value: 'EF'.repeat(16), display_value: 'INC1' } })
+    ]);
+    expect([...found].sort()).toEqual(['INC1'.toLowerCase(), 'ef'.repeat(16)].sort());
   });
 
   test('an unrelated generated id is still rolled back next to a supplied one', async () => {
