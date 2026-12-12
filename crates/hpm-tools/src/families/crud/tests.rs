@@ -745,6 +745,25 @@ async fn batch_create_rollback_protects_an_object_form_response_id_of_a_supplied
     assert_eq!(report["not_rolled_back"][0]["operation_index"], 1);
 }
 
+/// #104 follow-up (C7): op 0 generates G, op 1 fails, and op 2, which never
+/// runs, supplies G. The supplied ids are collected before the first request, so
+/// G is not deleted.
+#[tokio::test]
+async fn batch_create_rollback_protects_an_id_supplied_by_an_op_that_never_ran() {
+    let fake = Fake::new(vec![Ok(json!({"sys_id": ID1})), Err(http(403, "403 ACL"))]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {}},
+        {"table": "problem", "data": {}},
+        {"table": "task", "data": {"sys_id": ID1}}
+    ], "progress": false});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert!(delete_calls(&fake).is_empty(), "{:?}", fake.calls());
+    assert_eq!(fake.calls().len(), 2, "op 2 never runs");
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["rolled_back"], json!([]));
+    assert_eq!(report["not_rolled_back"][0]["operation_index"], 0);
+}
+
 /// #104: a supplied `sys_id` can be an object (`{"value": ...}`, with a display
 /// value); a generated id equal to any string in it is not deleted.
 #[tokio::test]

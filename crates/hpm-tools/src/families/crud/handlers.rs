@@ -941,6 +941,19 @@ fn collect_supplied_ids(value: &Value, into: &mut HashSet<String>) {
     }
 }
 
+/// The values of every key spelled `sys_id` in any letter case in one
+/// operation's data (JSON text), as in Node. Empty when the data is not an object.
+fn supplied_sys_id_values(data: &str) -> Vec<Value> {
+    match serde_json::from_str::<Value>(data) {
+        Ok(Value::Object(map)) => map
+            .into_iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("sys_id"))
+            .map(|(_, v)| v)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// What the rollback did, as report entries.
 struct Rollback {
     rolled_back: Vec<Value>,
@@ -1074,6 +1087,14 @@ pub async fn batch_create(
     let mut made: Vec<Made> = Vec::new();
     // Every `sys_id` an operation supplied itself (after `${ref}` resolution).
     let mut supplied: HashSet<String> = HashSet::new();
+    // Like Node, collect every operation's literal supplied ids before the first
+    // POST: an operation that has not run yet may still name a record an earlier
+    // operation generates, and that record is not this call's to delete.
+    for text in &serialized {
+        for value in &supplied_sys_id_values(text) {
+            collect_supplied_ids(value, &mut supplied);
+        }
+    }
 
     for (i, op) in ops.iter().enumerate() {
         if cancelled() {
@@ -1081,20 +1102,8 @@ pub async fn batch_create(
         }
         let table = op.get("table").and_then(Value::as_str).unwrap_or_default();
         let resolved = resolve_batch_placeholders(&serialized[i], &saved);
-        // Every key spelled `sys_id` in any case counts as supplied, as in Node.
-        let supplied_here = serde_json::from_str::<Value>(&resolved)
-            .ok()
-            .and_then(|d| match d {
-                Value::Object(map) => Some(map),
-                _ => None,
-            })
-            .map(|map| {
-                map.into_iter()
-                    .filter(|(k, _)| k.eq_ignore_ascii_case("sys_id"))
-                    .map(|(_, v)| v)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        // Literal ids were collected up front; this adds the `${ref}`-resolved ones.
+        let supplied_here = supplied_sys_id_values(&resolved);
         for value in &supplied_here {
             collect_supplied_ids(value, &mut supplied);
         }
