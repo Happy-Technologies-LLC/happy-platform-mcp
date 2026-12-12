@@ -178,7 +178,57 @@ describe('npm keyless guard (HAP-3507)', () => {
       expect(lintWorkflow('promote.yml', poll)).toEqual([]);
       const mutated = poll.replace(/          # Read-back:[\s\S]*?\n          done\n(?=\n  promote-image:)/, '          [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ]\n');
       expect(mutated).not.toBe(poll);
-      failsWith(mutated, /outside a retry loop/, 'promote.yml');
+      failsWith(mutated, /without a retry/, 'promote.yml');
+    });
+
+    const READ_BACK = /          # Read-back:[\s\S]*?\n          done\n(?=\n  promote-image:)/;
+    const promoteWith = (replacement) => {
+      const poll = read('promote.yml');
+      expect(poll).toMatch(READ_BACK);
+      return poll.replace(READ_BACK, replacement);
+    };
+    const NEXT_STEP = (body) => `      - name: Read back\n        run: |\n${body}`;
+
+    test.each([
+      ['per-package loop, one view, no retry', '          for pkg in $NPM_PLATFORM_PACKAGES "$NPM_WRAPPER"; do\n            [ "$(npm view "$pkg" dist-tags.latest)" = "$VERSION" ] || exit 1\n          done\n'],
+      ['per-package loop with a sleep but no retry', '          for pkg in $NPM_PLATFORM_PACKAGES "$NPM_WRAPPER"; do\n            [ "$(npm view "$pkg" dist-tags.latest)" = "$VERSION" ] || exit 1\n            sleep 2\n          done\n'],
+      ['counted retry loop without a sleep', '          for try in $(seq 1 15); do\n            [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ] && break\n          done\n']
+    ])('a read-back that is not a real retry fails (%s)', (_label, body) => {
+      failsWith(promoteWith(body), /without a retry/, 'promote.yml');
+    });
+
+    test('a per-package loop with an inner counted retry that sleeps passes', () => {
+      expect(lintWorkflow('promote.yml', read('promote.yml'))).toEqual([]);
+      const until = '          until [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ]; do\n            sleep 2\n          done\n';
+      expect(lintWorkflow('promote.yml', promoteWith(until))).toEqual([]);
+    });
+
+    test('a single-shot npm view in the step right after a write step fails', () => {
+      const oneShot = promoteWith('').replace('\n  promote-image:', NEXT_STEP('          [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ]\n') + '\n  promote-image:');
+      failsWith(oneShot, /without a retry/, 'promote.yml');
+      const retried = promoteWith('').replace(
+        '\n  promote-image:',
+        NEXT_STEP('          for try in $(seq 1 15); do\n            [ "$(npm view "$NPM_WRAPPER" dist-tags.latest)" = "$VERSION" ] && break\n            sleep 2\n          done\n') + '\n  promote-image:'
+      );
+      expect(lintWorkflow('promote.yml', retried)).toEqual([]);
+    });
+
+    test.each([
+      ['npx -y npm@10 dist-tag add "$pkg@$VERSION" latest', /`npm@10` through npx\/npm exec, not the pinned npm 11\.21\.0/],
+      ['npx --yes npm@latest dist-tag add "$pkg@$VERSION" latest', /`npm@latest`/],
+      ['npm exec --package=npm@12.0.0 -- npm dist-tag add "$pkg@$VERSION" latest', /`npm@12\.0\.0`/],
+      ['npx -y npm@11.20.0 dist-tag add "$pkg@$VERSION" latest', /`npm@11\.20\.0`/]
+    ])('npx / npm exec with an npm other than the pinned one fails (%s)', (command, pattern) => {
+      const original = read('promote.yml');
+      const mutated = original.replace('npm dist-tag add "$pkg@$VERSION" latest', command);
+      expect(mutated).not.toBe(original);
+      failsWith(mutated, pattern, 'promote.yml');
+    });
+
+    test('npx / npm exec with exactly the pinned npm is allowed', () => {
+      const original = read('promote.yml');
+      const mutated = original.replace('npm dist-tag add "$pkg@$VERSION" latest', 'npx -y npm@11.21.0 dist-tag add "$pkg@$VERSION" latest');
+      expect(lintWorkflow('promote.yml', mutated)).toEqual([]);
     });
 
     test('a read before the publish in the same step is fine', () => {

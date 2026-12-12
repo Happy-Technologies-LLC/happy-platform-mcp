@@ -32,18 +32,31 @@ const NPM_PIN_RE = /(?:^|&&\s*|;\s*)npm\s+(?:install|i)\s+(?:-g|--global)\s+['"]
 const WRITE_RE = /\bnpm\s+(?:(?:stage\s+)?publish|dist-tag\s+(?:add|rm|remove))\b/;
 const LOOP_OPEN_RE = /^\s*(?:for|while|until)\b/;
 const LOOP_CLOSE_RE = /^\s*done\b/;
-function singleShotReadBack(step) {
-  let wrote = false;
-  let depth = 0;
-  for (const raw of step.split('\n')) {
-    const line = raw.replace(RUN_PREFIX_RE, '');
-    if (/^\s*#/.test(line)) continue;
-    if (LOOP_OPEN_RE.test(line)) depth++;
-    if (wrote && depth === 0 && /\bnpm\s+view\b/.test(line)) return true;
-    if (WRITE_RE.test(line)) wrote = true;
-    if (LOOP_CLOSE_RE.test(line)) depth = Math.max(0, depth - 1);
+// A loop is a real retry when it is a while/until, or a `for` over a count (`seq`, `{1..N}`, literal numbers),
+// and it sleeps between tries. A loop that does one `npm view` per package is not.
+const COUNTED_FOR_RE = /^\s*for\s+\w+\s+in\s+(?:\$\(\s*seq\b|\{\d+\.\.\d+\}|(?:\d+\s+)+\d+\b)/;
+const isRetryLoop = (header) => /^\s*(?:while|until)\b/.test(header) || COUNTED_FOR_RE.test(header);
+const stepLines = (step) => step.split('\n').map((raw) => raw.replace(RUN_PREFIX_RE, '')).filter((l) => !/^\s*#/.test(l));
+const stepWrites = (step) => stepLines(step).some((l) => WRITE_RE.test(l) || NPX_PUBLISH_RE.test(l));
+// True when an `npm view` read-back after a write (earlier in this step, or `wrote` from the previous step) is not
+// inside a retry loop (innermost loop is a count/while/until that sleeps).
+function badReadBack(step, wrote = false) {
+  const stack = [];
+  let bad = false;
+  for (const line of stepLines(step)) {
+    if (LOOP_OPEN_RE.test(line)) stack.push({ retry: isRetryLoop(line), sleep: false, views: 0 });
+    if (stack.length && /\bsleep\b/.test(line)) stack[stack.length - 1].sleep = true;
+    if (wrote && /\bnpm\s+view\b/.test(line)) {
+      if (stack.length) stack[stack.length - 1].views++;
+      else bad = true;
+    }
+    if (WRITE_RE.test(line) || NPX_PUBLISH_RE.test(line)) wrote = true;
+    if (LOOP_CLOSE_RE.test(line) && stack.length) {
+      const loop = stack.pop();
+      if (loop.views && !(loop.retry && loop.sleep)) bad = true;
+    }
   }
-  return false;
+  return bad;
 }
 const RUN_PREFIX_RE = /^\s*(?:-\s+)?(?:run:\s*(?:[|>][-+]?\s*)?)?/;
 
@@ -166,11 +179,11 @@ export function lintWorkflow(name, text) {
     const steps = stepsOf(job);
     const publishAt = steps.findIndex((t) => PUBLISH_RE.test(t) || NPX_PUBLISH_RE.test(t));
     if (publishAt < 0) continue;
-    for (const t of steps) {
-      if (singleShotReadBack(t)) {
-        errors.push(`${name}: job ${job.name} reads the registry with \`npm view\` right after an npm write outside a retry loop (reads can be stale for seconds); poll with \`for\`/\`while\` and fail only after the last try`);
+    steps.forEach((t, i) => {
+      if (badReadBack(t, i > 0 && stepWrites(steps[i - 1]))) {
+        errors.push(`${name}: job ${job.name} reads the registry with \`npm view\` right after an npm write without a retry (reads can be stale for seconds); wrap it in a counted \`for\`/\`while\`/\`until\` loop that sleeps between tries and fail only after the last try`);
       }
-    }
+    });
     if (!idTokenWrite) errors.push(`${name}: job ${job.name} publishes to npm without \`id-token: write\``);
     const env = environmentOf(job);
     if (env === undefined) errors.push(`${name}: job ${job.name} publishes to npm without an \`environment:\``);
@@ -181,6 +194,15 @@ export function lintWorkflow(name, text) {
     for (let k = 0; k < publishAt; k++) {
       const m = steps[k].split('\n').map((l) => l.replace(RUN_PREFIX_RE, '').match(NPM_PIN_RE)).find(Boolean);
       if (m) { pinAt = k; pin = m; }
+    }
+    const pinned = pin ? `${pin[1]}.${pin[2]}.${pin[3]}` : null;
+    for (const t of steps) {
+      for (const line of stepLines(t)) {
+        const m = NPX_PUBLISH_RE.test(line) && line.match(/\bnpm@([^\s'"]+)/);
+        if (m && m[1] !== pinned) {
+          errors.push(`${name}: job ${job.name} publishes with \`npm@${m[1]}\` through npx/npm exec, not the pinned npm ${pinned ?? '(none)'}`);
+        }
+      }
     }
     if (!pin || !npmVersionOk(Number(pin[1]), Number(pin[2])) || SOFT_FAIL_RE.test(steps[pinAt])) {
       errors.push(
