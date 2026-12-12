@@ -8,21 +8,17 @@ Configure the following secrets in your GitHub repository settings:
 
 ### npm Publishing
 
-Preferred setup: configure npm Trusted Publishing for this package. Trusted Publishing lets GitHub Actions publish with OIDC instead of a long-lived token, so CI does not need an npm one-time password.
+There is no npm token. Every npm publish and dist-tag move in CI authenticates with npm Trusted Publishing (OIDC): the job needs `id-token: write`, runs in the `release` environment and uses npm 11.21.0 or later (the workflows pin it). `scripts/release/lint-npm-keyless.mjs` (run by `release-lint.yml` and `tests/npm-keyless-lint.test.js`) fails CI if a workflow references `NPM_TOKEN`, sets `NODE_AUTH_TOKEN` from an expression, or has a publishing job without OIDC, an environment or the npm pin.
 
-Configure the package on npmjs.com with this trusted publisher:
+npm checks the **top-level (calling) workflow file**, not a reusable workflow, so each package needs a trusted publisher entry per workflow file that publishes it (a package can have up to 10). On each package's npmjs.com settings, add GitHub Actions publishers with Organization `Happy-Technologies-LLC`, Repository `happy-platform-mcp`, Environment `release`:
 
-- Provider: GitHub Actions
-- Organization: `Happy-Technologies-LLC`
-- Repository: `happy-platform-mcp`
-- Workflow filename: `publish.yml`
-
-Fallback setup: keep **NPM_TOKEN** configured for manual workflow runs that explicitly select token publishing.
-
-1. **NPM_TOKEN**
-   - Go to https://www.npmjs.com/settings/YOUR_USERNAME/tokens
-   - Create a granular automation token with publish access for `happy-platform-mcp`
-   - Copy the token and add it to GitHub Secrets as `NPM_TOKEN`
+| Package | Workflow filename | Allowed actions |
+| --- | --- | --- |
+| `happy-platform-mcp` (6.x line) | `publish.yml` | `npm publish` |
+| `happy-platform-mcp` (7.x wrapper) | `release.yml` (calls `publish-npm.yml`) | `npm publish` |
+| `happy-platform-mcp` | `promote.yml` | `npm dist-tag` |
+| each `@happy-technologies/happy-platform-mcp-{darwin-arm64,darwin-x64,linux-x64-gnu,linux-arm64-gnu,win32-x64}` | `release.yml` | `npm publish` |
+| each of those five platform packages | `promote.yml` | `npm dist-tag` |
 
 ### Docker Hub Publishing
 1. **DOCKERHUB_USERNAME**
@@ -50,7 +46,6 @@ Fallback setup: keep **NPM_TOKEN** configured for manual workflow runs that expl
 - Runs tests before publishing
 - Performs security audit
 - Publishes to npm through Trusted Publishing by default
-- Supports a manual token fallback through `workflow_dispatch`
 - Publishes to Docker Hub (multi-platform: amd64, arm64)
 - Creates GitHub Release with tag
 - Updates Docker Hub repository description
@@ -137,9 +132,6 @@ docker pull USERNAME/mcp-servicenow-nodejs:2.1
 
 ### Via GitHub CLI
 ```bash
-# Set npm token
-gh secret set NPM_TOKEN
-
 # Set Docker Hub credentials
 gh secret set DOCKERHUB_USERNAME
 gh secret set DOCKERHUB_TOKEN
@@ -162,13 +154,13 @@ gh run watch
 ## Troubleshooting
 
 ### npm Publish Fails
-- For default trusted publishing, verify the npm package has a trusted publisher configured for `Happy-Technologies-LLC/happy-platform-mcp` and workflow `publish.yml`
-- Confirm the workflow runs on a GitHub-hosted runner and has `id-token: write`
-- For manual token fallback, verify `NPM_TOKEN` is set, valid, and is a granular automation token that can publish without OTP
+- Verify the npm package has a trusted publisher for `Happy-Technologies-LLC/happy-platform-mcp`, environment `release` and the workflow file that started the run (`publish.yml`, `release.yml` or `promote.yml`; see the table above). A mismatch fails with an OIDC / `E404` / `ENEEDAUTH` error
+- Confirm the job runs on a GitHub-hosted runner, has `id-token: write` and `environment: release`, and that npm is 11.21.0 or later
+- `npm dist-tag` in `promote.yml` also needs **Allow npm dist-tag** on that package's `promote.yml` publisher
 - Ensure version number increased
 - Check package name is available on npm
 - Verify you have publish permissions
-- `EOTP` means npm is asking for an interactive one-time password; use Trusted Publishing or replace the secret with an automation token that is allowed to publish without OTP
+- `EOTP` means npm fell back to interactive authentication instead of OIDC; check the items above
 
 ### Docker Push Fails
 - Verify `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are set
@@ -188,12 +180,10 @@ gh run watch
 
 ## Security Best Practices
 
-1. **Prefer Trusted Publishing**: Use npm Trusted Publishing for CI releases so GitHub Actions publishes with short-lived OIDC credentials.
-2. **Limit Token Use**: Keep `NPM_TOKEN` only as a fallback, and use a granular automation token if needed.
-3. **Rotate Tokens**: Rotate fallback tokens every 90 days.
-4. **Minimal Permissions**: Grant only necessary permissions.
-5. **Monitor Runs**: Regularly check workflow run logs.
-6. **Security Scanning**: Workflows include automated security audits.
+1. **Keyless npm**: CI publishes with npm Trusted Publishing (short-lived OIDC credentials); no npm token is stored anywhere.
+2. **Minimal Permissions**: Grant only necessary permissions.
+3. **Monitor Runs**: Regularly check workflow run logs.
+4. **Security Scanning**: Workflows include automated security audits.
 
 ## Multi-Platform Docker Builds
 

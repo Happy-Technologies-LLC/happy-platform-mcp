@@ -9,15 +9,6 @@ on:
       - 'src/**'
       - 'Dockerfile'
   workflow_dispatch:
-    inputs:
-      npm_publish_mode:
-        description: 'npm publish authentication mode'
-        required: true
-        default: trusted
-        type: choice
-        options:
-          - trusted
-          - token
 
 concurrency:
   group: publish-${{ github.repository }}
@@ -32,7 +23,6 @@ jobs:
     outputs:
       version: ${{ steps.package-version.outputs.version }}
       should-publish: ${{ steps.check.outputs.should-publish }}
-      npm_publish_mode: ${{ steps.publish-mode.outputs.mode }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -60,15 +50,6 @@ jobs:
               echo "Unexpected version comparison result: $changed" >&2
               exit 1
             fi
-          fi
-
-      - name: Select npm publish mode
-        id: publish-mode
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "mode=${{ inputs.npm_publish_mode }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "mode=trusted" >> "$GITHUB_OUTPUT"
           fi
 
   test:
@@ -113,18 +94,13 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
 
+      # Trusted publishing (OIDC) needs npm >= 11.5.1; 11.21.0 is the pin the lint guard accepts.
       - name: Use npm with trusted publishing support
-        if: needs.check-version.outputs.npm_publish_mode == 'trusted'
-        run: npm install -g 'npm@^11.5.1'
+        run: npm install -g npm@11.21.0
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify npm token authentication
-        if: needs.check-version.outputs.npm_publish_mode == 'token'
-        run: npm whoami
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=low
 
@@ -150,15 +126,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Publish to npm with trusted publishing
-        if: needs.check-version.outputs.npm_publish_mode == 'trusted'
         run: npm publish --access public --tag "${{ steps.npm-tag.outputs.tag }}"
-
-      - name: Publish to npm with token fallback
-        if: needs.check-version.outputs.npm_publish_mode == 'token'
-        run: npm publish --access public --tag "${{ steps.npm-tag.outputs.tag }}"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
 
   create-release:
     needs: [check-version, publish-npm]

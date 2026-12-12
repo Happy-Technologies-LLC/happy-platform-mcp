@@ -322,14 +322,18 @@ jobs:
     if: ${{ !cancelled() && needs.smoke.result == 'success' }}
     runs-on: ubuntu-latest
     environment: release
+    permissions:
+      contents: read
+      id-token: write   # npm trusted publishing (OIDC) authorises `npm dist-tag`
     steps:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      # dist-tag over OIDC needs npm 11.21.0+ and "Allow npm dist-tag" on the trusted publisher.
+      - name: Use npm with trusted publishing support
+        run: npm install -g npm@11.21.0
       - name: Move dist-tag latest
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           # Platform packages first so the wrapper's pinned optionalDependencies resolve.

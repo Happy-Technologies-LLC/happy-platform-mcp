@@ -12,9 +12,6 @@ on:
         description: dist plan JSON (announcement_tag, ...)
         required: true
         type: string
-    secrets:
-      NPM_TOKEN:
-        required: true
 
 permissions:
   contents: read
@@ -43,6 +40,12 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+
+      # Trusted publishing (OIDC) needs npm >= 11.5.1; 11.21.0 is the pin the lint guard accepts.
+      # npm checks the TOP-LEVEL (caller) workflow file, so the npm trusted publisher of every
+      # package published here must name release.yml (this file is only called from it).
+      - name: Use npm with trusted publishing support
+        run: npm install -g npm@11.21.0
 
       - name: Resolve version from the dist plan (tag must equal app_version)
         id: version
@@ -77,7 +80,6 @@ jobs:
       - name: Publish platform packages, then the wrapper (tag next)
         env:
           V: ${{ steps.version.outputs.version }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p packs
