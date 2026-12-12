@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from '@jest/globals';
-import { lintWorkflow, lintWorkflowsDir } from '../scripts/release/lint-npm-keyless.mjs';
+import { isMainModule, lintWorkflow, lintWorkflowsDir, npmVersionOk } from '../scripts/release/lint-npm-keyless.mjs';
 
 const workflowsDirectory = join(fileURLToPath(new URL('..', import.meta.url)), '.github', 'workflows');
 const read = (name) => readFileSync(join(workflowsDirectory, name), 'utf8');
@@ -36,7 +38,7 @@ describe('npm keyless guard (HAP-3507)', () => {
   test.each([
     ['publish.yml', '      id-token: write\n', '', /without `id-token: write`/],
     ['publish.yml', '    environment: release\n    outputs:\n      npm_tag', '    outputs:\n      npm_tag', /without an `environment:`/],
-    ['publish.yml', 'npm install -g npm@11.21.0', 'npm install -g npm@10.9.0', /pinned `npm install -g npm@<version>`/],
+    ['publish.yml', 'npm install -g npm@11.21.0', 'npm install -g npm@10.9.0', /needs its own step before the publish step/],
     ['promote.yml', '      id-token: write   # npm trusted publishing (OIDC) authorises `npm dist-tag`\n', '', /promote-npm publishes to npm without `id-token: write`/]
   ])('%s without a required publish property fails', (file, from, to, expected) => {
     const original = read(file);
@@ -54,5 +56,137 @@ describe('npm keyless guard (HAP-3507)', () => {
     const mutated = original.slice(0, at) + original.slice(at).replace('"id-token": "write"\n', '"id-token": "none"\n');
     expect(mutated).not.toBe(original);
     expect(lintWorkflow('release.yml', mutated).some((e) => /calls publish-npm.yml/.test(e))).toBe(true);
+  });
+
+  describe('hardening cases', () => {
+    const PUBLISH_STEP = '      - name: Publish platform packages, then the wrapper (tag next)\n';
+    const PIN = '      - name: Use npm with trusted publishing support\n        run: npm install -g npm@11.21.0\n';
+    const CHECK = '      - name: Check npm is 11.21.0\n        run: test "$(npm --version)" = "11.21.0"\n';
+    const mutate = (from, to, file = 'publish-npm.yml') => {
+      const original = read(file);
+      expect(original).toContain(from);
+      return original.replace(from, to);
+    };
+    const failsWith = (mutated, pattern, file = 'publish-npm.yml') => {
+      const errors = lintWorkflow(file, mutated);
+      expect(errors.some((e) => pattern.test(e))).toBe(true);
+    };
+
+    test.each([
+      ['npm config set', '          npm config set //registry.npmjs.org/:_authToken "$X"\n'],
+      ['echo >> .npmrc', '          echo "//registry.npmjs.org/:_authToken=abc" >> .npmrc\n'],
+      ['echo >> ~/.npmrc', '          printf "%s" "_authToken=abc" >> ~/.npmrc\n']
+    ])('any _authToken write fails (%s)', (_label, line) => {
+      const mutated = mutate('          set -euo pipefail\n          mkdir -p packs\n', `          set -euo pipefail\n${line}          mkdir -p packs\n`);
+      failsWith(mutated, /_authToken written/);
+    });
+
+    test.each([
+      ['staging', /in environment 'staging', not 'release'/],
+      ['"${{ inputs.env }}"', /not 'release'/]
+    ])('environment %s instead of release fails', (value, pattern) => {
+      failsWith(mutate('    environment: release\n', `    environment: ${value}\n`), pattern);
+    });
+
+    test('environment given as a mapping must still be release', () => {
+      failsWith(mutate('    environment: release\n', '    environment:\n      name: staging\n'), /in environment 'staging'/);
+      expect(lintWorkflow('publish-npm.yml', mutate('    environment: release\n', '    environment:\n      name: release\n'))).toEqual([]);
+    });
+
+    test('the npm pin in a comment does not count', () => {
+      const mutated = mutate(PIN, '      # npm install -g npm@11.21.0\n      - name: other\n        run: echo hi # npm install -g npm@11.21.0\n');
+      failsWith(mutated, /needs its own step before the publish step/);
+    });
+
+    test('the npm pin inside a quoted string does not count', () => {
+      failsWith(mutate(PIN, '      - name: Use npm with trusted publishing support\n        run: echo "npm install -g npm@11.21.0"\n'), /needs its own step before the publish step/);
+    });
+
+    test('the npm pin after the publish step does not count', () => {
+      const mutated = mutate(PIN + CHECK, '').replace(
+        '          publish npm-out/happy-platform-mcp\n',
+        '          publish npm-out/happy-platform-mcp\n' + PIN.replace('      - name', '      - name').replace(/^/, '')
+      );
+      failsWith(mutated, /needs its own step before the publish step/);
+    });
+
+    test.each([
+      ['|| true', '        run: npm install -g npm@11.21.0 || true\n'],
+      ['|| :', '        run: npm install -g npm@11.21.0 || :\n'],
+      ['continue-on-error', '        continue-on-error: true\n        run: npm install -g npm@11.21.0\n'],
+      ['if', '        if: always()\n        run: npm install -g npm@11.21.0\n']
+    ])('a soft-failing pin step fails (%s)', (_label, body) => {
+      const mutated = mutate(PIN, '      - name: Use npm with trusted publishing support\n' + body);
+      failsWith(mutated, /without `\|\| true`/);
+    });
+
+    test('the pin must be inside the publish job, as its own step', () => {
+      const mutated = mutate(PIN, '').replace(
+        '          set -euo pipefail\n          mkdir -p packs\n',
+        '          set -euo pipefail\n          npm install -g npm@11.21.0\n          mkdir -p packs\n'
+      );
+      // Same step as the publish: not "before" it.
+      failsWith(mutated, /needs its own step before the publish step/);
+    });
+
+    test('a step that checks npm --version must follow the pin', () => {
+      failsWith(mutate(CHECK, ''), /runs `npm --version` and compares it with 11\.21\.0/);
+      failsWith(mutate(CHECK, '      - name: Check npm is 11.21.0\n        run: test "$(npm --version)" = "11.21.0" || true\n'), /runs `npm --version`/);
+      failsWith(mutate(CHECK, '      - name: Check\n        run: npm --version\n'), /runs `npm --version`/);
+    });
+
+    test.each([
+      ['npx -y npm@11.21.0 publish ./x.tgz', 'publish'],
+      ['npx --yes npm@latest dist-tag add pkg@1.0.0 latest', 'dist-tag'],
+      ['npm exec --package=npm@11.21.0 -- npm publish', 'exec']
+    ])('npx / npm exec publish site is detected (%s)', (command) => {
+      const text = [
+        'jobs:',
+        '  a:',
+        '    runs-on: ubuntu-latest',
+        '    steps:',
+        '      - run: ' + command,
+        ''
+      ].join('\n');
+      const errors = lintWorkflow('x.yml', text);
+      expect(errors.some((e) => /publishes to npm without `id-token: write`/.test(e))).toBe(true);
+      expect(errors.some((e) => /without an `environment:`/.test(e))).toBe(true);
+    });
+
+    test.each([
+      [11, 5, false],
+      [11, 20, false],
+      [11, 21, true],
+      [11, 30, true],
+      [12, 1, false],
+      [12, 2, true],
+      [13, 0, true],
+      [10, 99, false]
+    ])('npm %i.%i trusted-publishing version check is %s', (major, minor, ok) => {
+      expect(npmVersionOk(major, minor)).toBe(ok);
+    });
+
+    test('a pin below 11.21.0 in a workflow fails (11.5.1, 11.20.0)', () => {
+      for (const v of ['11.5.1', '11.20.0']) {
+        const mutated = mutate(PIN, PIN.replace('11.21.0', v)).replace('"11.21.0"', `"${v}"`);
+        failsWith(mutated, /with 11\.21\.0\+ \/ 12\.2\.0\+/);
+      }
+    });
+
+    test('the main-module check follows symlinks', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'keyless-lint-'));
+      try {
+        const script = fileURLToPath(new URL('../scripts/release/lint-npm-keyless.mjs', import.meta.url));
+        const link = join(dir, 'linked-lint.mjs');
+        symlinkSync(script, link);
+        expect(isMainModule(link, new URL(`file://${script}`).href)).toBe(true);
+        expect(isMainModule(join(dir, 'missing.mjs'), new URL(`file://${script}`).href)).toBe(false);
+        const run = spawnSync(process.execPath, [link, workflowsDirectory], { encoding: 'utf8' });
+        expect(run.status).toBe(0);
+        expect(run.stdout).toMatch(/npm keyless lint: .* ok/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });

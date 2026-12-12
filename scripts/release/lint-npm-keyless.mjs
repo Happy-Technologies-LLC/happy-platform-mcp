@@ -2,28 +2,64 @@
 // Keyless npm guard (HAP-3507). Every npm publish path must authenticate with npm trusted
 // publishing (OIDC); no npm token exists any more. Fails when a workflow file:
 //   1. mentions NPM_TOKEN (secret reference, workflow_call secret declaration, passed secret);
-//   2. sets NODE_AUTH_TOKEN (or an `_authToken` .npmrc line) from a `${{ ... }}` expression;
-//   3. has a job that runs `npm publish` / `npm stage publish` / `npm dist-tag add|rm` without
-//      `id-token: write` (job level, else workflow level) and an `environment:`;
-//   4. has such a job without a pinned `npm install -g npm@<version>` new enough for trusted
-//      publishing (11.21.0 or later 11.x, or 12.2.0 or later; dist-tag over OIDC needs these);
-//   5. calls ./.github/workflows/publish-npm.yml from a job without `id-token: write`
-//      (a reusable workflow cannot raise its caller's permissions).
+//   2. sets NODE_AUTH_TOKEN from a `${{ ... }}` expression, or writes an `_authToken` in any
+//      form (`npm config set //host/:_authToken ...`, `echo ... >> .npmrc` / `~/.npmrc`);
+//   3. has a publish/dist-tag job (`npm publish`, `npm stage publish`, `npm dist-tag add|rm`,
+//      `npx|npm exec ... npm@x publish|dist-tag`) that
+//      - lacks `id-token: write` (job level, else workflow level), or
+//      - lacks `environment: release` (any other environment fails), or
+//      - lacks, BEFORE its first publish/dist-tag step, an own step running
+//        `npm install -g npm@<v>` with v >= 11.21.0 (11.x) or >= 12.2.0 (trusted publishing,
+//        OIDC dist-tag), not hidden in a comment and not soft-failed (`|| true`, `if:`,
+//        `continue-on-error: true`), followed by an own step that runs `npm --version` and
+//        compares it with the pinned version;
+//   4. calls publish-npm.yml from a job without `id-token: write`.
 //
 // Usage: node scripts/release/lint-npm-keyless.mjs [workflows-dir]   (default .github/workflows)
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PUBLISH_RE =
   /\b(?:npm\s+(?:stage\s+)?publish|npm\s+dist-tag\s+(?:add|rm|remove)|pnpm\s+publish|yarn\s+npm\s+publish)\b/;
-const NPM_PIN_RE = /\bnpm\s+(?:install|i)\s+(?:-g|--global)\s+['"]?npm@(\d+)\.(\d+)\.(\d+)['"]?(?:\s|$)/;
+// `npx -y npm@11 publish`, `npm exec --package npm@x -- npm publish` run a different npm than the pinned one.
+const NPX_PUBLISH_RE = /\b(?:npx|npm\s+exec|pnpm\s+dlx)\b[^\n]*\bnpm@\S+[^\n]*\b(?:publish|dist-tag)\b/;
+const SOFT_FAIL_RE = /\|\|\s*(?:true\b|:(?=\s|$)|exit\s+0\b)|;\s*true\b|^\s*(?:-\s+)?if:|^\s*continue-on-error:\s*true/m;
+// Must sit at command position (line start after `run:` / `- `, or after `&&` / `;`), not inside a string.
+const NPM_PIN_RE = /(?:^|&&\s*|;\s*)npm\s+(?:install|i)\s+(?:-g|--global)\s+['"]?npm@(\d+)\.(\d+)\.(\d+)['"]?(?:\s|$)/m;
+const RUN_PREFIX_RE = /^\s*(?:-\s+)?(?:run:\s*(?:[|>][-+]?\s*)?)?/;
 
 const indentOf = (line) => line.length - line.trimStart().length;
 const isCommentOrBlank = (line) => /^\s*(#|$)/.test(line);
 
-function npmVersionOk(major, minor) {
+export function npmVersionOk(major, minor) {
   return (major === 11 && minor >= 21) || (major === 12 && minor >= 2) || major > 12;
+}
+
+// Steps of a job: blocks starting at `      - ` under the job's `steps:` key.
+function stepsOf(job) {
+  const at = job.lines.findIndex((l) => /^ {4}steps:\s*$/.test(l));
+  if (at < 0) return [];
+  const steps = [];
+  for (let j = at + 1; j < job.lines.length; j++) {
+    const l = job.lines[j];
+    if (/^ {6}-\s/.test(l)) steps.push([l]);
+    else if (steps.length && !isCommentOrBlank(l)) steps[steps.length - 1].push(l);
+  }
+  // Code lines of a step: no `name:` line, no trailing shell comment.
+  return steps.map((lines) => lines.filter((l) => !/^\s*(-\s+)?name:/.test(l)).map((l) => l.replace(/\s#.*$/, '')).join('\n'));
+}
+
+function environmentOf(job) {
+  const at = job.lines.findIndex((l) => /^ {4}environment:/.test(l));
+  if (at < 0) return undefined;
+  const inline = job.lines[at].replace(/^ {4}environment:\s*/, '').replace(/\s#.*$/, '').trim();
+  if (inline) return inline.replace(/^['"]|['"]$/g, '');
+  for (let j = at + 1; j < job.lines.length && (isCommentOrBlank(job.lines[j]) || indentOf(job.lines[j]) > 4); j++) {
+    const m = job.lines[j].match(/^\s+name:\s*(\S+)/);
+    if (m) return m[1].replace(/^['"]|['"]$/g, '');
+  }
+  return '';
 }
 
 // Splits a workflow into its top-level `permissions:` block and its jobs (indent-2 keys under `jobs:`).
@@ -94,8 +130,11 @@ export function lintWorkflow(name, text) {
     if (/\bNPM_TOKEN\b/.test(line)) {
       errors.push(`${name}:${n + 1}: NPM_TOKEN is gone; npm publishes through trusted publishing (OIDC)`);
     }
-    if (/NODE_AUTH_TOKEN['"]?\s*[:=].*\$\{\{/.test(line) || /_authToken\s*=.*\$\{\{/.test(line)) {
+    if (/NODE_AUTH_TOKEN['"]?\s*[:=].*\$\{\{/.test(line)) {
       errors.push(`${name}:${n + 1}: npm auth token set from an expression; use trusted publishing (OIDC)`);
+    }
+    if (/_authToken/.test(line)) {
+      errors.push(`${name}:${n + 1}: _authToken written; use trusted publishing (OIDC), never an npm token`);
     }
   });
 
@@ -103,19 +142,36 @@ export function lintWorkflow(name, text) {
   for (const job of jobs) {
     const perms = job.permissions || top.permissions;
     const idTokenWrite = Boolean(perms && perms.idToken === 'write');
-    const body = job.lines.join('\n');
     if (job.uses && /(^|\/)publish-npm\.yml$/.test(job.uses) && !idTokenWrite) {
       errors.push(`${name}: job ${job.name} calls publish-npm.yml without \`id-token: write\``);
     }
-    if (!job.lines.some((l) => !/^\s*(-\s+)?name:/.test(l) && PUBLISH_RE.test(l))) continue;
+    const steps = stepsOf(job);
+    const publishAt = steps.findIndex((t) => PUBLISH_RE.test(t) || NPX_PUBLISH_RE.test(t));
+    if (publishAt < 0) continue;
     if (!idTokenWrite) errors.push(`${name}: job ${job.name} publishes to npm without \`id-token: write\``);
-    if (!job.hasEnvironment) errors.push(`${name}: job ${job.name} publishes to npm without an \`environment:\``);
-    const pin = body.match(NPM_PIN_RE);
-    if (!pin || !npmVersionOk(Number(pin[1]), Number(pin[2]))) {
+    const env = environmentOf(job);
+    if (env === undefined) errors.push(`${name}: job ${job.name} publishes to npm without an \`environment:\``);
+    else if (env !== 'release') errors.push(`${name}: job ${job.name} publishes to npm in environment '${env}', not 'release'`);
+    // The last pin step before the first publish step is the npm that publishes.
+    let pinAt = -1;
+    let pin = null;
+    for (let k = 0; k < publishAt; k++) {
+      const m = steps[k].split('\n').map((l) => l.replace(RUN_PREFIX_RE, '').match(NPM_PIN_RE)).find(Boolean);
+      if (m) { pinAt = k; pin = m; }
+    }
+    if (!pin || !npmVersionOk(Number(pin[1]), Number(pin[2])) || SOFT_FAIL_RE.test(steps[pinAt])) {
       errors.push(
-        `${name}: job ${job.name} publishes to npm without a pinned \`npm install -g npm@<version>\` ` +
-          'of 11.21.0+ / 12.2.0+ (trusted publishing and OIDC dist-tag)'
+        `${name}: job ${job.name} needs its own step before the publish step running \`npm install -g npm@<version>\` ` +
+          'with 11.21.0+ / 12.2.0+ (trusted publishing and OIDC dist-tag), without `|| true`, `if:` or `continue-on-error`'
       );
+      continue;
+    }
+    const version = `${pin[1]}.${pin[2]}.${pin[3]}`;
+    const verified = steps.slice(pinAt + 1, publishAt).some(
+      (t) => /\bnpm\s+(?:--version|-v)\b/.test(t) && t.includes(version) && !SOFT_FAIL_RE.test(t)
+    );
+    if (!verified) {
+      errors.push(`${name}: job ${job.name} needs a step after the npm pin and before publishing that runs \`npm --version\` and compares it with ${version}`);
     }
   }
   return errors;
@@ -126,7 +182,16 @@ export function lintWorkflowsDir(dir) {
   return files.flatMap((f) => lintWorkflow(f, readFileSync(path.join(dir, f), 'utf8')));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+export function isMainModule(argv1, moduleUrl) {
+  if (!argv1) return false;
+  try {
+    return realpathSync(path.resolve(argv1)) === realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(process.argv[1], import.meta.url)) {
   const dir = process.argv[2] || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.github', 'workflows');
   const errors = lintWorkflowsDir(dir);
   if (errors.length) {

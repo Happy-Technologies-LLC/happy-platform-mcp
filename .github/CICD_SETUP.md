@@ -8,17 +8,17 @@ Configure the following secrets in your GitHub repository settings:
 
 ### npm Publishing
 
-There is no npm token. Every npm publish and dist-tag move in CI authenticates with npm Trusted Publishing (OIDC): the job needs `id-token: write`, runs in the `release` environment and uses npm 11.21.0 or later (the workflows pin it). `scripts/release/lint-npm-keyless.mjs` (run by `release-lint.yml` and `tests/npm-keyless-lint.test.js`) fails CI if a workflow references `NPM_TOKEN`, sets `NODE_AUTH_TOKEN` from an expression, or has a publishing job without OIDC, an environment or the npm pin.
+There is no npm token. Every npm publish and dist-tag move in CI authenticates with npm Trusted Publishing (OIDC): the job needs `id-token: write`, runs in the `release` environment, and first installs and checks npm 11.21.0 (its own steps; trusted publishing needs 11.5.1+, dist-tag over OIDC needs 11.21.0+). `scripts/release/lint-npm-keyless.mjs` (run by `release-lint.yml` and `tests/npm-keyless-lint.test.js`) fails CI if a workflow references `NPM_TOKEN`, sets `NODE_AUTH_TOKEN` from an expression, writes any `_authToken`, or has a publish/dist-tag job without OIDC, `environment: release`, or the pinned-and-verified npm steps before the publish step.
 
-npm checks the **top-level (calling) workflow file**, not a reusable workflow, so each package needs a trusted publisher entry per workflow file that publishes it (a package can have up to 10). On each package's npmjs.com settings, add GitHub Actions publishers with Organization `Happy-Technologies-LLC`, Repository `happy-platform-mcp`, Environment `release`:
+npm checks the **top-level (calling) workflow file**, not a reusable workflow, and trusted-publisher entries are **per package** (up to 10 each). Six packages are touched: `happy-platform-mcp` and `@happy-technologies/happy-platform-mcp-{darwin-arm64,darwin-x64,linux-x64-gnu,linux-arm64-gnu,win32-x64}`. Entries (Organization `Happy-Technologies-LLC`, Repository `happy-platform-mcp`):
 
-| Package | Workflow filename | Allowed actions |
-| --- | --- | --- |
-| `happy-platform-mcp` (6.x line) | `publish.yml` | `npm publish` |
-| `happy-platform-mcp` (7.x wrapper) | `release.yml` (calls `publish-npm.yml`) | `npm publish` |
-| `happy-platform-mcp` | `promote.yml` | `npm dist-tag` |
-| each `@happy-technologies/happy-platform-mcp-{darwin-arm64,darwin-x64,linux-x64-gnu,linux-arm64-gnu,win32-x64}` | `release.yml` | `npm publish` |
-| each of those five platform packages | `promote.yml` | `npm dist-tag` |
+| Package | Workflow file | Environment | Tick |
+| --- | --- | --- | --- |
+| `happy-platform-mcp` | `publish.yml` (6.x line; existing entry, leave as is) | none (as is) | publish |
+| each of the 6 packages | `release.yml` (calls `publish-npm.yml`) | `release` | **npm publish** |
+| each of the 6 packages | `promote.yml` | `release` | **Allow npm dist-tag** (not publish) |
+
+That is 12 new entries. New entries default to stage-publish only, so tick the allowed action explicitly on every one: **npm publish** on each `release.yml` entry, **Allow npm dist-tag** (not publish) on each `promote.yml` entry. Check all 6 packages on the first keyless release and the first promotion.
 
 ### Docker Hub Publishing
 1. **DOCKERHUB_USERNAME**
@@ -45,7 +45,7 @@ npm checks the **top-level (calling) workflow file**, not a reusable workflow, s
 - Only publishes when `package.json` version number changes
 - Runs tests before publishing
 - Performs security audit
-- Publishes to npm through Trusted Publishing by default
+- Publishes to npm through Trusted Publishing
 - Publishes to Docker Hub (multi-platform: amd64, arm64)
 - Creates GitHub Release with tag
 - Updates Docker Hub repository description
@@ -154,9 +154,9 @@ gh run watch
 ## Troubleshooting
 
 ### npm Publish Fails
-- Verify the npm package has a trusted publisher for `Happy-Technologies-LLC/happy-platform-mcp`, environment `release` and the workflow file that started the run (`publish.yml`, `release.yml` or `promote.yml`; see the table above). A mismatch fails with an OIDC / `E404` / `ENEEDAUTH` error
+- Verify the package has a trusted publisher entry (not expired) for `Happy-Technologies-LLC/happy-platform-mcp`, the workflow file that started the run (`publish.yml`, `release.yml` or `promote.yml`) and, where set, environment `release`; see the table above. A mismatch fails with an OIDC / `E404` / `ENEEDAUTH` error
 - Confirm the job runs on a GitHub-hosted runner, has `id-token: write` and `environment: release`, and that npm is 11.21.0 or later
-- `npm dist-tag` in `promote.yml` also needs **Allow npm dist-tag** on that package's `promote.yml` publisher
+- `npm dist-tag` in `promote.yml` needs **Allow npm dist-tag** ticked on that package's `promote.yml` entry
 - Ensure version number increased
 - Check package name is available on npm
 - Verify you have publish permissions

@@ -46,6 +46,8 @@ jobs:
       # package published here must name release.yml (this file is only called from it).
       - name: Use npm with trusted publishing support
         run: npm install -g npm@11.21.0
+      - name: Check npm is 11.21.0
+        run: test "$(npm --version)" = "11.21.0"
 
       - name: Resolve version from the dist plan (tag must equal app_version)
         id: version
