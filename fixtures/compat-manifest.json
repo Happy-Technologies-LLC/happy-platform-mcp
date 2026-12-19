@@ -1811,15 +1811,17 @@
   "tools70": {
     "fixture": {
       "path": "fixtures/tools-list-7.0.json",
-      "sha256": "1c1165d40a96421cc2793467a45f495a8de77040b704f51d6aa9f2d6aff44bf8",
+      "sha256": "e7b5004712c69d5b7f299e1bbd2d01743dbaf9aefe9e6f395339882a8b7fe605",
       "origin": "generated from the Rust registry: HPM_WRITE_TOOLS_LIST=1 cargo test -p hpm-tools --test tools_list (Q1 re-capture, plan W3 §6 item 1)"
     },
     "relation": "Registration order (tools.items); names, descriptions and inputSchemas equal to tools.fixture except deviations; plus D-05 annotation_hints (crates/hpm-types/data/tool-classification.json) as `annotations`. Enforced by crates/hpm-tools/tests/tools_list.rs.",
     "addedAfter6_2_0": [
       "SN-Bulk-Update",
-      "SN-Bulk-Delete"
+      "SN-Bulk-Delete",
+      "SN-Aggregate",
+      "SN-Upsert-Records"
     ],
-    "addedAfter6_2_0Note": "7.3 additions: listed in registration order right after SN-Batch-Update, classified in crates/hpm-types/data/tool-classification.json, and absent from tools.items and tools.fixture (there is no 6.2.0 golden). They are the only tools in tools-list-7.0.json that tools.fixture lacks.",
+    "addedAfter6_2_0Note": "Post-6.2.0 additions (SN-Bulk-* in 7.3, SN-Aggregate and SN-Upsert-Records after it): listed in registration order right after SN-Batch-Update, classified in crates/hpm-types/data/tool-classification.json, and absent from tools.items and tools.fixture (there is no 6.2.0 golden). They are the only tools in tools-list-7.0.json that tools.fixture lacks.",
     "deviations": [
       {
         "tool": "SN-Batch-Create",

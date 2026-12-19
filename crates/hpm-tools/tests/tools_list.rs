@@ -8,7 +8,7 @@
 //! tools_list`, then update `tools70.fixture.sha256` in `fixtures/compat-manifest.json`.
 //!
 //! Against the immutable 6.2.0 list (`fixtures/tools-list-6.2.0.json`, name-sorted):
-//! the same 60 names plus the tools in [`ADDED_AFTER_6_2_0`] (62), and with
+//! the same 60 names plus the tools in [`ADDED_AFTER_6_2_0`] (64), and with
 //! `annotations` removed every 6.2.0 tool is byte-equal, except the entries in
 //! [`DEVIATIONS_FROM_6_2_0`]. Registration order is the 6.2.0 source order
 //! (compat-manifest `tools.items`) with the added tools beside their siblings.
@@ -103,7 +103,7 @@ fn registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new().expect("registry");
     // Registration rejects any tool whose declared classes differ from its D-05 row
     // (`RegistrationError::ClassificationMismatch`), so success here is the exit-gate
-    // check "all 62 tools match D-05 classification at registration".
+    // check "all 64 tools match D-05 classification at registration".
     families::register_all(&mut registry, &family_deps).expect("register");
     registry
 }
@@ -149,7 +149,7 @@ fn pretty(v: &Value) -> String {
 #[test]
 fn registry_renders_the_7_0_tools_list_byte_for_byte() {
     let mut registry = registry();
-    assert_eq!(registry.tools().len(), 62);
+    assert_eq!(registry.tools().len(), 64);
     let listed: Vec<&str> = registry.tools().iter().map(|t| t.name).collect();
     assert_eq!(listed, TOOLS_LIST_ORDER, "registration order");
     let manifest = read_json("compat-manifest.json");

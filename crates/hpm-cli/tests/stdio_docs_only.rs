@@ -146,7 +146,7 @@ fn docs_only_flag_lists_golden_docs_only_flag_tools() {
 }
 
 /// #105: the flag exposes only the docs tools even when instance credentials
-/// are configured (6.2.0 ignored it and served all 62 tools).
+/// are configured (6.2.0 ignored it and served all 64 tools).
 #[test]
 fn docs_only_flag_hides_instance_tools_even_with_credentials() {
     let creds = [
@@ -250,7 +250,7 @@ fn full_mode_prints_instance_startup_lines() {
         ],
     );
     let result = r.result.unwrap_or_else(|e| panic!("{e}\n{}", r.stderr));
-    assert_eq!(tool_names(&result).len(), 62);
+    assert_eq!(tool_names(&result).len(), 64);
     assert_in_order(
         &r.stderr,
         &[

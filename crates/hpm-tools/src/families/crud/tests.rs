@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use hpm_core::client::{ClientError, RecordParams, RecordQuery};
+use hpm_core::client::{AggregateQuery, ClientError, RecordParams, RecordQuery, SessionContext};
 use hpm_types::BoxFut;
 use hpm_types::tool::{MutationOutcome, ToolError};
 use serde_json::{Value, json};
@@ -97,6 +97,26 @@ impl Api for Fake {
         sys_id: &'a str,
     ) -> BoxFut<'a, Result<Value, ClientError>> {
         self.next(format!("DELETE {table}/{sys_id}"))
+    }
+    fn aggregate<'a>(
+        &'a self,
+        table: &'a str,
+        query: &'a AggregateQuery,
+    ) -> BoxFut<'a, Result<Value, ClientError>> {
+        self.next(format!(
+            "AGG {table} q={} g={}",
+            query.query.as_deref().unwrap_or("-"),
+            query.group_by.as_deref().unwrap_or("-")
+        ))
+    }
+    fn session_context(&self) -> BoxFut<'_, Result<SessionContext, ClientError>> {
+        Box::pin(async {
+            Ok(SessionContext {
+                update_set_id: "a".repeat(32),
+                update_set_name: Some("Current".to_owned()),
+                application_id: "global".to_owned(),
+            })
+        })
     }
 }
 
@@ -993,7 +1013,7 @@ fn every_lane_a_tool_registers_with_its_d05_class() {
     let family = FamilyDeps::new(clients, config, store);
     let mut registry = ToolRegistry::new().expect("registry");
     super::register(&mut registry, &family).expect("register");
-    assert_eq!(registry.tools().len(), 13);
+    assert_eq!(registry.tools().len(), 15);
     assert!(registry.tools().iter().all(|t| t.needs_instance));
 }
 

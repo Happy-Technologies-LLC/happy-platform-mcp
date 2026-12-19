@@ -45,7 +45,7 @@ use oauth_policy::{
     MAX_URL_LENGTH, TRUSTED_OAUTH_ORIGINS_ENV, assert_approved_oauth_endpoint,
     resolve_oauth_endpoints, trim_trailing_slashes,
 };
-pub use pickers::PickerChange;
+pub use pickers::{PickerChange, SessionContext};
 pub use pinned::PinnedClient;
 pub use scripts::{ProcessorOptions, ProcessorRun, TriggerOptions};
 
@@ -656,6 +656,50 @@ fn stats_count_path(table: &str, query: Option<&str>) -> Result<String, ClientEr
     let mut pairs: Vec<(&str, &str)> = vec![("sysparm_count", "true")];
     if let Some(q) = query.filter(|q| !q.is_empty()) {
         pairs.push(("sysparm_query", q));
+    }
+    Ok(format!(
+        "/api/now/stats/{}?{}",
+        path_segment(table, "table")?,
+        form_encode(&pairs)
+    ))
+}
+
+/// Aggregate API parameters (`GET /api/now/stats/{table}`). Every list is the
+/// comma-separated text the API takes; empty ones are not sent.
+#[derive(Clone, Debug, Default)]
+pub struct AggregateQuery {
+    pub query: Option<String>,
+    pub count: bool,
+    pub group_by: Option<String>,
+    pub avg_fields: Option<String>,
+    pub sum_fields: Option<String>,
+    pub min_fields: Option<String>,
+    pub max_fields: Option<String>,
+    pub having: Option<String>,
+    pub display_value: Option<String>,
+    pub order_by: Option<String>,
+}
+
+/// Aggregate API path for `query` on `table`.
+fn stats_path(table: &str, query: &AggregateQuery) -> Result<String, ClientError> {
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if query.count {
+        pairs.push(("sysparm_count", "true"));
+    }
+    for (name, value) in [
+        ("sysparm_query", &query.query),
+        ("sysparm_group_by", &query.group_by),
+        ("sysparm_avg_fields", &query.avg_fields),
+        ("sysparm_sum_fields", &query.sum_fields),
+        ("sysparm_min_fields", &query.min_fields),
+        ("sysparm_max_fields", &query.max_fields),
+        ("sysparm_having", &query.having),
+        ("sysparm_display_value", &query.display_value),
+        ("sysparm_order_by", &query.order_by),
+    ] {
+        if let Some(v) = non_empty(value.as_ref()) {
+            pairs.push((name, v));
+        }
     }
     Ok(format!(
         "/api/now/stats/{}?{}",
