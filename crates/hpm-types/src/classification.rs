@@ -204,7 +204,12 @@ mod tests {
     const TOOLS_LIST: &str = include_str!("../../../fixtures/tools-list-6.2.0.json");
 
     /// Tools added after 6.2.0: classified, but absent from the 6.2.0 fixture.
-    const ADDED_AFTER_6_2_0: [&str; 2] = ["SN-Bulk-Delete", "SN-Bulk-Update"];
+    const ADDED_AFTER_6_2_0: [&str; 4] = [
+        "SN-Aggregate",
+        "SN-Bulk-Delete",
+        "SN-Bulk-Update",
+        "SN-Upsert-Records",
+    ];
 
     #[test]
     fn bundled_classification_covers_every_6_2_0_tool_and_the_additions_exactly() {
@@ -262,7 +267,8 @@ mod tests {
                 "SN-Bulk-Update",
                 "SN-Create-Record",
                 "SN-Move-Records-To-Update-Set",
-                "SN-Update-Record"
+                "SN-Update-Record",
+                "SN-Upsert-Records"
             ]
         );
     }

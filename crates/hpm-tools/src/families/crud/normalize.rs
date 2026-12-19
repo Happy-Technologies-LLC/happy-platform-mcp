@@ -405,6 +405,67 @@ pub fn bulk_delete(args: &Value, input: &NormalizeInput<'_>) -> Result<Operation
     bulk("SN-Bulk-Delete", Action::Delete, args, input)
 }
 
+pub fn aggregate(args: &Value, input: &NormalizeInput<'_>) -> Result<OperationSet, ToolError> {
+    let table = table_arg(args, "table_name")?;
+    let info = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(analyze_query)
+        .unwrap_or_default();
+    let mut returned = csv(args.get("group_by"));
+    for key in ["sum_fields", "avg_fields", "min_fields", "max_fields"] {
+        returned.extend(csv(args.get(key)));
+    }
+    one(base("SN-Aggregate", Action::Read, input)
+        .on_table(table, input.classification)
+        .returned_fields(returned)
+        .predicate_fields(info.predicate_fields)
+        .ordering_fields(info.ordering_fields)
+        .query_script_operands(info.script_operands))
+}
+
+/// One operation for the whole call: the table, the key fields the lookups
+/// filter on, and the union of fields the manifest writes (with the ones that
+/// carry script values flagged).
+pub fn upsert_records(args: &Value, input: &NormalizeInput<'_>) -> Result<OperationSet, ToolError> {
+    let table = table_arg(args, "table_name")?;
+    let keys: Vec<String> = args
+        .get("key_fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|k| k.as_str().map(str::to_owned))
+        .collect();
+    let mut fields: Vec<String> = Vec::new();
+    let mut scripts: Vec<String> = Vec::new();
+    for record in args
+        .get("records")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (names, flagged) = written(Some(record));
+        for name in names {
+            if !fields.contains(&name) {
+                fields.push(name);
+            }
+        }
+        for name in flagged {
+            if !scripts.contains(&name) {
+                scripts.push(name);
+            }
+        }
+    }
+    let mut returned = vec!["sys_id".to_owned(), "sys_scope".to_owned()];
+    returned.extend(fields.iter().cloned());
+    one(base("SN-Upsert-Records", Action::Update, input)
+        .on_table(table, input.classification)
+        .returned_fields(returned)
+        .predicate_fields(keys)
+        .written_fields(fields)
+        .written_script_fields(scripts))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;

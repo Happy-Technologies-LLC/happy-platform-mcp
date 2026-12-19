@@ -54,8 +54,8 @@ Create and manage workflows programmatically
 ### 🔍 **Schema & Discovery** (4 tools)
 Table introspection and metadata
 
-### ⚡ **Batch Operations** (4 tools)
-Efficient multi-record operations: explicit lists (`SN-Batch-*`) and every record matching a query (`SN-Bulk-*`)
+### ⚡ **Batch Operations** (6 tools)
+Efficient multi-record operations: explicit lists (`SN-Batch-*`), every record matching a query (`SN-Bulk-*`), a keyed JSON manifest (`SN-Upsert-Records`) and numbers over a table (`SN-Aggregate`)
 
 ### 🛒 **Service Catalog AI-Submission** (4 tools)
 Browse, inspect, and submit Service Catalog forms programmatically
@@ -862,6 +862,64 @@ Delete **every record matching an encoded query**, without a background script. 
 }
 ```
 
+
+---
+
+### SN-Aggregate
+
+Count, sum, average, minimum or maximum the records of a table, optionally grouped, in one **read-only** call (the Aggregate API, `GET /api/now/stats/{table}`). Use it instead of a `GlideAggregate` background script, and instead of `SN-Query-Table` when you only need numbers. Added after 7.3.
+
+**Parameters:**
+```javascript
+{
+  "table_name": "incident",            // required
+  "query": "active=true",              // encoded query (optional)
+  "count": true,                       // default true
+  "group_by": "priority,state",        // comma-separated; dot-walking allowed
+  "sum_fields": "business_duration",
+  "avg_fields": "reassignment_count",
+  "min_fields": "sys_mod_count",
+  "max_fields": "sys_mod_count",
+  "having": "count^priority^>^3",      // <aggregate>^<field>^<operator>^<value>
+  "order_by": "COUNT^DESC",
+  "display_value": "all",              // false (default), true or all
+  "instance": "dev"
+}
+```
+
+**Result:** JSON. Without `group_by`: `{ "table", "grouped": false, "count", "sum": {field: n}, ... }`. With it: `{ "table", "grouped": true, "group_count", "groups": [ { "group": {field: value}, "count", "sum": {...}, ... } ] }`. Numbers are numbers, not the decimal strings the API sends. At most 1000 groups are listed (`truncated` and `groups_shown` say so); narrow with `query` or `having` when `group_count` is larger. A call that computes nothing (`count` false and no `*_fields`) is refused before the request.
+
+---
+
+### SN-Upsert-Records
+
+Create or update a JSON manifest of records by **key fields** in one call, without a hand-written background script. Use it for deploys ("make sure these ACLs, properties or script includes exist with these values"). Added after 7.3.
+
+**Matching.** `key_fields` (1 to 8 field names) identify a record, for example `["name", "type", "operation"]`. Every record must carry a non-empty value for each key field, otherwise the whole call is refused before any request. Each record is looked up on **all** key fields: no match creates it, exactly one match updates only the fields that differ (a record with nothing to change is reported `unchanged` and not written), and more than one match is refused as `ambiguous` for that record. There is never a lookup by a single field or by `sys_id` alone unless that is the key.
+
+**Safety checks, before the first write:**
+- A value aimed at a reference field must be the `sys_id` of an existing record in the referenced table. A display string (such as a name) is refused with the field and the referenced table. The reference fields come from the table's dictionary, including fields inherited through `super_class`. A value is checked for existence, not for its format, because some tables use words as `sys_id`s (for example `sys_security_type` has `record`).
+- A match whose `sys_scope` is not the current application scope is refused, unless `allow_cross_scope` is `true`.
+- `dry_run: true` returns the plan (`would_create`, `would_update`, `unchanged`, `refused`) and writes nothing.
+
+**Update-set capture.** After the writes, each created or updated record reports `capture`: `captured` (a `sys_update_xml` row named `<table>_<sys_id>` exists in the session user's current update set), `not_captured` (the table tracks updates but no such row exists), `not_tracked` (the table and its ancestors do not carry `update_synch`, for example plain data tables) or `unverified` (the lookup failed). The report also names the update set and application scope the writes landed in. `sys_update_xml` was chosen over `sys_update_version` because a version row is written for any change in any set, so it cannot show that the record is in this set.
+
+**Limits:** at most 100 records (each at most 64 KiB as JSON) and 8 key fields per call; key values must not contain `javascript:`. Writes run one at a time; there is no rollback. A call with any refused, failed or `not_captured` record answers with an error result that carries the full report; records that were written stay written.
+
+**Parameters:**
+```javascript
+{
+  "table_name": "sys_security_acl",
+  "key_fields": ["name", "type", "operation"],
+  "records": [
+    { "name": "x_app.table", "type": "<sys_security_type sys_id>", "operation": "<sys_security_operation sys_id>", "active": true }
+  ],
+  "dry_run": false,            // default false
+  "allow_cross_scope": false,  // default false
+  "instance": "dev"
+}
+```
+
 ---
 
 ## Background Script Execution
@@ -1251,11 +1309,13 @@ ServiceNow enforces rate limits on API calls:
 - `SN-Validate-Configuration` - Validate catalog config
 - `SN-Inspect-Update-Set` - Inspect update set (also in Update Set)
 
-### Batch Operations (4 tools)
+### Batch Operations (6 tools)
 - `SN-Batch-Create` - Create multiple records with references
 - `SN-Batch-Update` - Update multiple records efficiently
 - `SN-Bulk-Update` - Update every record matching an encoded query (dry run first)
 - `SN-Bulk-Delete` - Delete every record matching an encoded query (dry run first)
+- `SN-Aggregate` - Count, sum, average, min or max over a table, optionally grouped (read-only)
+- `SN-Upsert-Records` - Create or update a JSON manifest of records by key fields (dry run available)
 
 ### Instance Management (2 tools)
 - `SN-Set-Instance` - Switch to different instance

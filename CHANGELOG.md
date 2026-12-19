@@ -2,6 +2,11 @@
 
 ## Unreleased (7.3.1)
 
+### Added
+
+- `SN-Aggregate` (read-only): counts, sums, averages, minimums and maximums over a table, optionally grouped (`group_by`, `having`, `order_by`, `display_value`), through the Aggregate API (`GET /api/now/stats/{table}`). It returns JSON with numbers instead of the API's decimal strings, for both grouped (array) and ungrouped answers, so a model does not write a `GlideAggregate` background script for a number. Adds `PinnedClient::aggregate`.
+- `SN-Upsert-Records`: create or update a JSON manifest of records by key fields, so deploys do not need a hand-rolled GlideRecord upsert. Every key field must be present and non-empty (else the call is refused before any request); each record is looked up on all key fields (no match creates, one updates only the fields that differ, more than one is refused as ambiguous); values for reference fields must be sys_ids that exist in the referenced table, with inherited reference fields read through the `super_class` chain (a display string such as `ux_data_broker` is refused with the field and table); a match owned by another application scope is refused unless `allow_cross_scope` is true; `dry_run` returns the plan. After writing it reports, per record, whether a `sys_update_xml` row exists in the user's current update set (`captured`, `not_captured`, `not_tracked`, `unverified`). Adds `ServiceNowClient::get_session_context` (current update set and application scope from one picker session). Limits: 100 records and 8 key fields per call.
+
 ### Fixed
 
 - `SN-Create-Workflow` no longer ends in `Cannot read properties of undefined (reading 'length')` after it has created everything (#100). A valid call reports the sys_ids it created: the workflow, its version, every activity (by `id` or name) and every transition.

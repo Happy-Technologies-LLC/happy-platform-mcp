@@ -1,15 +1,17 @@
-//! Lane A: CRUD, schema, natural-language search, batch and query-driven bulk
-//! (13 tools; the 11 older ones ported from
+//! Lane A: CRUD, schema, natural-language search, batch, query-driven bulk,
+//! aggregate and upsert (15 tools; the 11 older ones ported from
 //! 6.2.0 `mcp-server-consolidated.js` (defs 236-362, 669-700, 769-903; handlers
 //! 1630-1794, 1976-2052, 2520-2592) and the matching `servicenow-client.js`
-//! methods; SN-Bulk-Update / SN-Bulk-Delete are 7.3 additions with no 6.2.0
-//! counterpart). Every ServiceNow request runs on the call's pinned client.
+//! methods; SN-Bulk-Update / SN-Bulk-Delete (7.3) and SN-Aggregate /
+//! SN-Upsert-Records (after 7.3) are additions with no 6.2.0 counterpart). Every ServiceNow request runs on the call's pinned client.
 
+mod aggregate;
 mod bulk;
 mod defs;
 mod handlers;
 mod json;
 mod normalize;
+mod upsert;
 
 use std::sync::Arc;
 
@@ -43,6 +45,8 @@ enum Tool {
     BatchUpdate,
     BulkUpdate,
     BulkDelete,
+    Aggregate,
+    UpsertRecords,
 }
 
 struct Handler {
@@ -66,6 +70,7 @@ impl Handler {
                         | Tool::BatchUpdate
                         | Tool::BulkUpdate
                         | Tool::BulkDelete
+                        | Tool::UpsertRecords
                 ) {
                     MutationOutcome::NotSent
                 } else {
@@ -105,6 +110,8 @@ impl Handler {
             Tool::BulkDelete => {
                 bulk::bulk_delete(api, &args, &mut Progress::new(&emit), &cancelled).await
             }
+            Tool::Aggregate => aggregate::aggregate(api, &args).await,
+            Tool::UpsertRecords => upsert::upsert_records(api, &args, &cancelled).await,
         }
     }
 }
@@ -187,7 +194,7 @@ pub fn register(registry: &mut ToolRegistry, deps: &FamilyDeps) -> Result<(), Re
         Tool,
         Normalizer,
         Class,
-    ); 13] = [
+    ); 15] = [
         (
             "SN-Query-Table",
             QUERY_TABLE_DESC,
@@ -292,6 +299,22 @@ pub fn register(registry: &mut ToolRegistry, deps: &FamilyDeps) -> Result<(), Re
             normalize::bulk_delete,
             CREATE,
         ),
+        (
+            "SN-Aggregate",
+            AGGREGATE_DESC,
+            AGGREGATE_SCHEMA,
+            Tool::Aggregate,
+            normalize::aggregate,
+            READ,
+        ),
+        (
+            "SN-Upsert-Records",
+            UPSERT_RECORDS_DESC,
+            UPSERT_RECORDS_SCHEMA,
+            Tool::UpsertRecords,
+            normalize::upsert_records,
+            CREATE,
+        ),
     ];
     for (name, description, schema, tool, normalizer, class) in tools {
         let handler = Arc::new(Handler {
@@ -317,3 +340,5 @@ pub fn register(registry: &mut ToolRegistry, deps: &FamilyDeps) -> Result<(), Re
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upsert_tests;

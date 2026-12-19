@@ -17,6 +17,10 @@ use std::collections::{HashMap, HashSet};
 pub const MAX_BATCH_OPERATIONS: usize = 100;
 /// Records one SN-Bulk-Update / SN-Bulk-Delete call may touch.
 pub const MAX_BULK_RECORDS: usize = 1000;
+/// Records one SN-Upsert-Records call may carry (the batch operation cap).
+pub const MAX_UPSERT_RECORDS: usize = MAX_BATCH_OPERATIONS;
+/// Key fields one SN-Upsert-Records call may match on.
+pub const MAX_UPSERT_KEY_FIELDS: usize = 8;
 /// sys_ids per page while a bulk call collects the matching records.
 pub const BULK_PAGE_SIZE: usize = 500;
 /// Records a bulk dry run shows.
@@ -307,6 +311,119 @@ pub fn validate_bulk_input(args: &Value, with_data: bool) -> Result<BulkInput> {
     Ok(BulkInput {
         dry_run,
         expected_count,
+    })
+}
+
+/// What SN-Upsert-Records needs before the first request.
+#[derive(Debug)]
+pub struct UpsertInput<'a> {
+    pub table: &'a str,
+    pub key_fields: Vec<&'a str>,
+    pub records: Vec<&'a Map<String, Value>>,
+    pub dry_run: bool,
+    pub allow_cross_scope: bool,
+}
+
+/// Text of a scalar key value as an encoded query carries it; `None` for a
+/// null, array, object or blank string (a key must identify a record).
+pub fn upsert_key_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Validate an entire SN-Upsert-Records input: table, 1-8 distinct key field
+/// names, 1-100 record objects (each at most 64 KiB as JSON) that all carry a
+/// non-blank scalar value for every key field, no `sys_id` outside the key,
+/// and no two records with the same key.
+pub fn validate_upsert_input(args: &Value) -> Result<UpsertInput<'_>> {
+    assert_table_name(args.get("table_name"), "table_name")?;
+    let table = args
+        .get("table_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let keys = assert_array(args.get("key_fields"), "key_fields", MAX_UPSERT_KEY_FIELDS)?;
+    if keys.is_empty() {
+        return fail("key_fields must name at least one field".to_owned());
+    }
+    let mut key_fields: Vec<&str> = Vec::with_capacity(keys.len());
+    for (i, key) in keys.iter().enumerate() {
+        let name = match key {
+            Value::String(s) if matches_table_name(s) => s.as_str(),
+            _ => {
+                return fail(format!(
+                    "key_fields[{i}] must be a field name of letters, digits or underscores"
+                ));
+            }
+        };
+        if key_fields.contains(&name) {
+            return fail(format!("key_fields lists {name} twice"));
+        }
+        key_fields.push(name);
+    }
+    let items = assert_array(args.get("records"), "records", MAX_UPSERT_RECORDS)?;
+    if items.is_empty() {
+        return fail("records must contain at least one record".to_owned());
+    }
+    let mut records = Vec::with_capacity(items.len());
+    let mut seen: HashMap<Vec<String>, usize> = HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        let field = format!("records[{i}]");
+        assert_record_data(Some(item), &field)?;
+        let Some(record) = item.as_object() else {
+            return fail(format!("{field} must be an object of field values"));
+        };
+        for name in record.keys() {
+            if !matches_table_name(name) {
+                return fail(format!(
+                    "{field} has the field name {name:?}; field names are letters, digits or underscores"
+                ));
+            }
+            if name == "sys_id" && !key_fields.contains(&"sys_id") {
+                return fail(format!(
+                    "{field} must not contain sys_id unless sys_id is a key field: an upsert never rewrites record ids"
+                ));
+            }
+        }
+        let mut key = Vec::with_capacity(key_fields.len());
+        for name in &key_fields {
+            match record.get(*name).and_then(upsert_key_text) {
+                Some(text) if text.to_ascii_lowercase().contains("javascript:") => {
+                    return fail(format!(
+                        "{field} key field {name} contains javascript:, which ServiceNow would evaluate inside the key query. Nothing was written."
+                    ));
+                }
+                Some(text) => key.push(text),
+                None => {
+                    return fail(format!(
+                        "{field} has no usable value for key field {name}: every key field must be present and a non-empty string, number or boolean. Nothing was written."
+                    ));
+                }
+            }
+        }
+        if let Some(first) = seen.insert(key, i) {
+            return fail(format!(
+                "records[{first}] and {field} have the same key ({}): an upsert would create a duplicate. Nothing was written.",
+                key_fields.join(", ")
+            ));
+        }
+        records.push(record);
+    }
+    let flag = |key: &str, default: bool| match args.get(key) {
+        None => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => fail(format!("{key} must be a boolean")),
+    };
+    bulk_flag(args, "progress", true)?;
+    Ok(UpsertInput {
+        table,
+        key_fields,
+        records,
+        dry_run: flag("dry_run", false)?,
+        allow_cross_scope: flag("allow_cross_scope", false)?,
     })
 }
 

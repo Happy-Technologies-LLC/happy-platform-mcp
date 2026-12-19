@@ -142,6 +142,17 @@ SN-Bulk-Update({ table: "incident", query: "active=true^priority=5", data: { sta
 
 // Delete every record a query matches (same two steps)
 SN-Bulk-Delete({ table: "u_staging_import", query: "u_batch=2026-11" })
+
+// Numbers over a table (read-only), optionally grouped
+SN-Aggregate({ table_name: "incident", query: "active=true", group_by: "priority" })
+
+// Create or update records by key fields (reference values are sys_ids; dry_run first)
+SN-Upsert-Records({
+  table_name: "sys_properties",
+  key_fields: ["name"],
+  records: [{ name: "my.app.flag", value: "true", type: "boolean" }],
+  dry_run: true
+})
 ```
 
 ---

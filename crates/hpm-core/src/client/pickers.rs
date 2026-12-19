@@ -18,6 +18,15 @@ const PREFERENCE_NAME: &str = "apps.current_app";
 const UPDATE_SET_PICKER: &str = "/api/now/ui/concoursepicker/updateset";
 const APPLICATION_PICKER: &str = "/api/now/ui/concoursepicker/application";
 
+/// The session user's current update set and application scope (sys_ids;
+/// `global` for the Global scope).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionContext {
+    pub update_set_id: String,
+    pub update_set_name: Option<String>,
+    pub application_id: String,
+}
+
 /// What a failed `set_current_update_set` did to the current update set
 /// (review TF-10, P3 decision 12): decided by the phase that failed, never by
 /// the error's code.
@@ -320,6 +329,55 @@ impl ServiceNowClient {
             .cloned()
             .unwrap_or(Value::Null);
         Ok(json!({"result": {"name": name, "value": sys_id, "sys_id": sys_id}}))
+    }
+
+    /// The session user's current update set and application scope, from one
+    /// picker session (the two REST writes of a tool call land in them).
+    pub async fn get_session_context(&self) -> Result<SessionContext, ClientError> {
+        let mut slot = None;
+        let data = match self.open_ui_picker_session(&mut slot).await {
+            Ok(session) => {
+                let update_set = session.get(UPDATE_SET_PICKER).await;
+                match update_set {
+                    Ok(update_set) => session
+                        .get(APPLICATION_PICKER)
+                        .await
+                        .map(|application| (update_set, application)),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
+        };
+        end_slot(slot).await;
+        let (update_set, application) = data?;
+        let current = update_set
+            .pointer("/result/current")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let Some(update_set_id) = str_at(&current, &["sysId"]).filter(|s| !s.is_empty()) else {
+            return Err(ClientError::plain(
+                "Current update set was not returned by the ServiceNow update-set picker",
+            ));
+        };
+        let application_id = application
+            .pointer("/result/current")
+            .and_then(|c| {
+                c.as_str()
+                    .or_else(|| c.get("sysId").and_then(Value::as_str))
+            })
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ClientError::plain(
+                    "Current application was not returned by the ServiceNow application picker",
+                )
+            })?;
+        Ok(SessionContext {
+            update_set_id: update_set_id.to_owned(),
+            update_set_name: str_at(&current, &["name"])
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            application_id: application_id.to_owned(),
+        })
     }
 
     pub async fn list_update_sets(&self, query: &RecordQuery) -> Result<Value, ClientError> {
