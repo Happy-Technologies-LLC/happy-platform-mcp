@@ -338,7 +338,7 @@ pub fn upsert_key_text(value: &Value) -> Option<String> {
 /// Validate an entire SN-Upsert-Records input: table, 1-8 distinct key field
 /// names, 1-100 record objects (each at most 64 KiB as JSON) that all carry a
 /// non-blank scalar value for every key field, no `sys_id` outside the key,
-/// and no two records with the same key.
+/// and no two records with the same key (compared lowercase and trimmed).
 pub fn validate_upsert_input(args: &Value) -> Result<UpsertInput<'_>> {
     assert_table_name(args.get("table_name"), "table_name")?;
     let table = args
@@ -404,7 +404,10 @@ pub fn validate_upsert_input(args: &Value) -> Result<UpsertInput<'_>> {
                 }
             }
         }
-        if let Some(first) = seen.insert(key, i) {
+        // ServiceNow matches text keys without regard to case or trailing
+        // spaces, so "ClevelandAI" and "clevelandai " identify the same record.
+        let folded: Vec<String> = key.iter().map(|t| t.trim().to_lowercase()).collect();
+        if let Some(first) = seen.insert(folded, i) {
             return fail(format!(
                 "records[{first}] and {field} have the same key ({}): an upsert would create a duplicate. Nothing was written.",
                 key_fields.join(", ")

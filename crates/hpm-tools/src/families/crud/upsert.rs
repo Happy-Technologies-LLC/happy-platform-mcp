@@ -4,24 +4,35 @@
 //! The call is planned in full before the first write:
 //!
 //! 1. The input is validated as a whole (every record carries every key field).
-//! 2. The table's inheritance chain (`sys_db_object.super_class`) and its
-//!    reference fields (`sys_dictionary`, including inherited ones) are read.
+//! 2. The table's inheritance chain (`sys_db_object.super_class`) and EVERY
+//!    column of it (`sys_dictionary`, paged, inherited ones included) are read.
+//!    A key or written field that is not a column is refused: ServiceNow
+//!    silently drops unknown fields from an encoded query, so a misspelled key
+//!    would match unrelated rows.
 //! 3. Per record: every value aimed at a reference field must be a sys_id that
 //!    exists in the referenced table; the record is matched on ALL key fields
 //!    (0 rows: create, 1: update the fields that differ, 2+: refused as
-//!    ambiguous, never a bare get or a name-only match); a match owned by
+//!    ambiguous, never a bare get or a name-only match). ServiceNow compares
+//!    text without regard to case or trailing spaces, so a returned row counts
+//!    only when every key field equals the key text exactly. A match owned by
 //!    another application scope is refused unless `allow_cross_scope`.
-//! 4. A dry run stops here and returns the plan.
+//! 4. One refused record refuses the whole call: nothing is written and the plan
+//!    is returned. A dry run stops here too.
 //!
 //! Writes then run one request at a time (cancellation ends the run between
-//! requests). Afterwards each written record is checked for update-set capture:
-//! a `sys_update_xml` row named `<table>_<sys_id>` in the session user's current
-//! update set (what a REST write lands in). That row is what a promoted update
-//! set carries, whereas `sys_update_version` is written for any change in any
-//! set and so cannot say whether the record is in THIS set. Tables that do not
-//! track updates report `not_tracked`; a failed lookup reports `unverified`.
+//! requests; a runtime write failure is reported per record). Afterwards each
+//! written record is checked for update-set capture: a `sys_update_xml` row in
+//! the session user's current update set, updated no earlier than the write
+//! response's `sys_updated_on`, whose name is the one ServiceNow builds for the
+//! record (`<table>_<sys_id>`, or a composite name for dictionary, documentation,
+//! choice and list-layout rows). That row is what a promoted update set carries,
+//! whereas `sys_update_version` is written for any change in any set and so
+//! cannot say whether the record is in THIS set. Tables that do not track
+//! updates report `not_tracked`; a name format or timestamp the check cannot
+//! build, or a failed lookup, reports `unverified`; a current update set that
+//! changed since planning reports `set_changed`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hpm_core::client::{ClientError, RecordQuery, SessionContext};
 use hpm_types::tool::{MutationOutcome, OpCompletion, ToolError};
@@ -34,8 +45,19 @@ use crate::logic::bulk_limits::{UpsertInput, is_sys_id, validate_upsert_input};
 
 /// Longest super-class chain walked (ServiceNow's deepest is a handful).
 const MAX_CHAIN: usize = 16;
-/// Rows read from `sys_dictionary` for one table chain.
-const DICTIONARY_LIMIT: &str = "5000";
+/// Rows per `sys_dictionary` page, and the most pages one call reads (a longer
+/// chain is refused rather than read short).
+const DICTIONARY_PAGE: usize = 500;
+const MAX_DICTIONARY_PAGES: usize = 40;
+/// Columns every table has whether or not its dictionary lists them.
+const SYSTEM_COLUMNS: [&str; 6] = [
+    "sys_id",
+    "sys_created_on",
+    "sys_created_by",
+    "sys_updated_on",
+    "sys_updated_by",
+    "sys_mod_count",
+];
 const ERROR_TITLE: &str = "SN-Upsert-Records completed with errors";
 
 fn refused(result: Result<Reply, ToolError>) -> Done {
@@ -98,8 +120,39 @@ fn same(existing: &Value, desired: &Value) -> bool {
     normalize(text_of(existing)) == normalize(desired)
 }
 
+/// Every row of a query, paged; refuses instead of returning a short list.
+async fn read_all(
+    api: &dyn Api,
+    table: &str,
+    query: String,
+    fields: &str,
+) -> Result<Vec<Value>, ClientError> {
+    let mut all = Vec::new();
+    for page in 0..MAX_DICTIONARY_PAGES {
+        let q = RecordQuery {
+            query: Some(query.clone()),
+            limit: Some(DICTIONARY_PAGE.to_string()),
+            offset: (page > 0).then(|| (page * DICTIONARY_PAGE).to_string()),
+            fields: Some(fields.to_owned()),
+            order_by: Some("sys_id".to_owned()),
+        };
+        let got = api.get_records(table, &q).await.map(rows)?;
+        let n = got.len();
+        all.extend(got);
+        if n < DICTIONARY_PAGE {
+            return Ok(all);
+        }
+    }
+    Err(ClientError::plain(format!(
+        "{table} has more than {} rows for this table chain: refusing to plan against a partial column list",
+        MAX_DICTIONARY_PAGES * DICTIONARY_PAGE
+    )))
+}
+
 /// What the call knows about the table before it plans a record.
 struct Schema {
+    /// Every column of the table and its ancestors.
+    columns: HashSet<String>,
     /// field -> table it references (the nearest definition in the chain wins).
     references: HashMap<String, String>,
     /// The table or an ancestor records its changes in update sets.
@@ -151,27 +204,32 @@ async fn table_chain(api: &dyn Api, table: &str) -> Result<Vec<String>, ClientEr
 async fn load_schema(api: &dyn Api, table: &str) -> Result<Schema, ClientError> {
     let chain = table_chain(api, table).await?;
     let names = chain.join(",");
-    let fields = read_rows(
+    let fields = read_all(
         api,
         "sys_dictionary",
-        format!("nameIN{names}^internal_type=reference^elementISNOTEMPTY"),
-        "name,element,reference",
-        DICTIONARY_LIMIT,
+        format!("nameIN{names}^elementISNOTEMPTY"),
+        "name,element,internal_type,reference",
     )
     .await?;
+    let mut columns: HashSet<String> = SYSTEM_COLUMNS.iter().map(|c| (*c).to_owned()).collect();
     let mut references = HashMap::new();
     for owner in &chain {
         for row in &fields {
-            let (Some(name), Some(element), Some(target)) = (
+            let (Some(name), Some(element)) = (
                 row.get("name").map(text_of),
                 row.get("element").map(text_of),
-                row.get("reference").map(text_of),
             ) else {
                 continue;
             };
-            if &name == owner && !target.is_empty() {
-                references.entry(element).or_insert(target);
+            if &name != owner || element.is_empty() {
+                continue;
             }
+            let target = row.get("reference").map(text_of).unwrap_or_default();
+            let kind = row.get("internal_type").map(text_of).unwrap_or_default();
+            if kind == "reference" && !target.is_empty() {
+                references.entry(element.clone()).or_insert(target);
+            }
+            columns.insert(element);
         }
     }
     let attributes = read_rows(
@@ -182,15 +240,35 @@ async fn load_schema(api: &dyn Api, table: &str) -> Result<Schema, ClientError> 
         "50",
     )
     .await?;
-    let tracked = attributes.iter().any(|row| {
-        row.get("attributes")
-            .map(text_of)
-            .is_some_and(|a| a.split(',').any(|kv| kv.trim() == "update_synch=true"))
-    });
+    // Tracked: an ancestor is sys_metadata (every metadata record is), the
+    // table says update_synch=true, or it is sys_choice (tracked by exception).
+    let tracked = chain
+        .iter()
+        .any(|t| t == "sys_metadata" || t == "sys_choice")
+        || attributes.iter().any(|row| {
+            row.get("attributes")
+                .map(text_of)
+                .is_some_and(|a| a.split(',').any(|kv| kv.trim() == "update_synch=true"))
+        });
     Ok(Schema {
+        columns,
         references,
         tracked,
     })
+}
+
+/// Key and written fields that are not columns of the table, sorted.
+fn unknown_fields(schema: &Schema, input: &UpsertInput<'_>) -> Vec<String> {
+    let mut unknown: Vec<String> = input
+        .key_fields
+        .iter()
+        .map(|k| (*k).to_owned())
+        .chain(input.records.iter().flat_map(|r| r.keys().cloned()))
+        .filter(|f| !schema.columns.contains(f))
+        .collect();
+    unknown.sort_unstable();
+    unknown.dedup();
+    unknown
 }
 
 /// A reference value that can be looked up without altering the query.
@@ -280,7 +358,34 @@ fn plan_match(
     allow_cross_scope: bool,
 ) -> Plan {
     let table_scope = |row: &Value| row.get("sys_scope").map(text_of).unwrap_or_default();
-    match found {
+    // ServiceNow compares text without regard to case or trailing spaces: only
+    // a row whose key fields all equal the key text exactly is the record.
+    let exact: Vec<&Value> = found
+        .iter()
+        .filter(|row| {
+            keys.iter()
+                .all(|k| row.get(*k).map(text_of) == record.get(*k).map(text_of))
+        })
+        .collect();
+    if !found.is_empty() && exact.is_empty() {
+        let near: Vec<Value> = found
+            .iter()
+            .map(|row| {
+                let mut o = Map::new();
+                o.insert("sys_id".into(), json!(row.get("sys_id").map(text_of)));
+                for k in keys {
+                    o.insert((*k).to_owned(), json!(row.get(*k).map(text_of)));
+                }
+                Value::Object(o)
+            })
+            .collect();
+        return Plan::Refused(format!(
+            "ServiceNow matched the key only ignoring case or trailing spaces, so no returned row has exactly this key ({}): {}. Use the existing record's exact key text, or add a key field that tells them apart",
+            keys.join(", "),
+            Value::Array(near)
+        ));
+    }
+    match exact.as_slice() {
         [] => Plan::Create(record.clone()),
         [row] => {
             let sys_id = row.get("sys_id").map(text_of).unwrap_or_default();
@@ -361,7 +466,7 @@ async fn plan_record(
     fields.extend(record.keys().map(String::as_str));
     fields.sort_unstable();
     fields.dedup();
-    let found = match read_rows(api, input.table, query, &fields.join(","), "2").await {
+    let found = match read_rows(api, input.table, query, &fields.join(","), "10").await {
         Ok(found) => found,
         Err(e) => return refuse(format!("the key lookup failed: {}", message(&e))),
     };
@@ -378,32 +483,94 @@ async fn plan_record(
     }
 }
 
-/// `captured` / `not_captured` / `not_tracked` / `unverified` for one written record.
+/// A `sys_update_xml` timestamp as the Table API prints it (`YYYY-MM-DD hh:mm:ss`).
+fn is_timestamp(value: &str) -> bool {
+    value.len() == 19
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b' ',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+/// The `sys_update_xml` name filter for one written record: ServiceNow names
+/// most rows `<table>_<sys_id>`, but builds dictionary, documentation, choice
+/// and list-layout names from the record's own values. `None` when the name
+/// cannot be built from what the record holds.
+async fn capture_name_filter(api: &dyn Api, table: &str, sys_id: &str) -> Option<String> {
+    let piece = |v: String| (!v.is_empty() && lookup_safe(&v)).then_some(v);
+    let or_null = |v: String| {
+        if v.is_empty() {
+            Some("null".to_owned())
+        } else {
+            piece(v)
+        }
+    };
+    let fields = match table {
+        "sys_dictionary" | "sys_choice" => "name,element",
+        "sys_documentation" => "name,element,language",
+        "sys_ui_list" => "name,view",
+        _ => return Some(format!("nameENDSWITH_{sys_id}")),
+    };
+    let row = read_rows(api, table, format!("sys_id={sys_id}"), fields, "1")
+        .await
+        .ok()?
+        .into_iter()
+        .next()?;
+    let get = |k: &str| row.get(k).map(text_of).unwrap_or_default();
+    let name = piece(get("name"))?;
+    let name = match table {
+        "sys_dictionary" => format!("sys_dictionary_{name}_{}", or_null(get("element"))?),
+        "sys_choice" => format!("sys_choice_{name}_{}", or_null(get("element"))?),
+        "sys_documentation" => format!(
+            "sys_documentation_{name}_{}_{}",
+            or_null(get("element"))?,
+            piece(get("language"))?
+        ),
+        _ => {
+            let view = get("view");
+            let view = if view.is_empty() {
+                "null".to_owned()
+            } else if lookup_safe(&view) {
+                let found = read_rows(api, "sys_ui_view", format!("sys_id={view}"), "name", "1")
+                    .await
+                    .ok()?;
+                piece(found.first()?.get("name").map(text_of)?)?
+            } else {
+                return None;
+            };
+            format!("sys_ui_list_{name}_{view}")
+        }
+    };
+    Some(format!("name={name}"))
+}
+
+/// `captured` / `not_captured` / `not_tracked` / `unverified` for one written
+/// record: is there a `sys_update_xml` row of the right name in the current set,
+/// updated no earlier than the write (an older row of the same name is not
+/// this write's capture)?
 async fn capture_of(
     api: &dyn Api,
     table: &str,
     schema: &Schema,
-    ctx: Option<&SessionContext>,
+    update_set: &str,
     sys_id: &str,
+    written_at: Option<&str>,
 ) -> &'static str {
     if !schema.tracked {
         return "not_tracked";
     }
-    let Some(ctx) = ctx else {
+    let Some(since) = written_at.filter(|t| is_timestamp(t)) else {
         return "unverified";
     };
-    let query = format!("nameENDSWITH_{sys_id}^update_set={}", ctx.update_set_id);
+    let Some(name) = capture_name_filter(api, table, sys_id).await else {
+        return "unverified";
+    };
+    let query = format!("{name}^update_set={update_set}^sys_updated_on>={since}");
     match read_rows(api, "sys_update_xml", query, "sys_id,name", "1").await {
         Ok(found) if found.is_empty() => "not_captured",
-        Ok(found) => {
-            let expected = format!("{table}_{sys_id}");
-            let named = found.iter().any(|r| {
-                r.get("name")
-                    .map(text_of)
-                    .is_some_and(|n| n.ends_with(&format!("_{sys_id}")) || n == expected)
-            });
-            if named { "captured" } else { "unverified" }
-        }
+        Ok(_) => "captured",
         Err(_) => "unverified",
     }
 }
@@ -414,6 +581,8 @@ struct Entry {
     changed: Vec<String>,
     capture: &'static str,
     reason: Option<String>,
+    /// The write response's `sys_updated_on`.
+    written_at: Option<String>,
 }
 
 pub async fn upsert_records(
@@ -430,6 +599,13 @@ pub async fn upsert_records(
         Ok(schema) => schema,
         Err(e) => return refused(Err(ToolError::Message(message(&e)))),
     };
+    let unknown = unknown_fields(&schema, &input);
+    if !unknown.is_empty() {
+        return refused(Err(ToolError::Message(format!(
+            "{table} has no field named {}. ServiceNow silently ignores unknown fields in encoded queries and writes (a key on a misspelled field would match unrelated rows), so nothing was written. Check the names with SN-Get-Table-Schema",
+            unknown.join(", ")
+        ))));
+    }
     let context = api.session_context().await.map_err(|e| message(&e));
     let scope = context.as_ref().map_err(String::as_str);
     let mut cache = HashMap::new();
@@ -441,10 +617,17 @@ pub async fn upsert_records(
         planned.push(plan_record(api, &input, &schema, scope, &mut cache, record).await);
     }
 
-    let writes = planned
-        .iter()
-        .filter(|p| matches!(p.plan, Plan::Create(_) | Plan::Update { .. }))
-        .count();
+    // One refused record refuses the call: the plan is returned, nothing written.
+    let blocked = planned.iter().any(|p| matches!(p.plan, Plan::Refused(_)));
+    let apply = !input.dry_run && !blocked;
+    let writes = if apply {
+        planned
+            .iter()
+            .filter(|p| matches!(p.plan, Plan::Create(_) | Plan::Update { .. }))
+            .count()
+    } else {
+        0
+    };
     let mut entries: Vec<Entry> = Vec::with_capacity(planned.len());
     let mut outcomes: Vec<MutationOutcome> = Vec::with_capacity(writes);
     let mut ended_early = false;
@@ -455,6 +638,7 @@ pub async fn upsert_records(
             changed: Vec::new(),
             capture: "not_applicable",
             reason: None,
+            written_at: None,
         };
         match &item.plan {
             Plan::Refused(why) => {
@@ -467,7 +651,7 @@ pub async fn upsert_records(
             }
             Plan::Create(record) => {
                 entry.changed = record.keys().cloned().collect();
-                if input.dry_run {
+                if !apply {
                     entry.action = "would_create";
                 } else if ended_early || cancelled() {
                     ended_early = true;
@@ -481,6 +665,7 @@ pub async fn upsert_records(
                             outcomes.push(MutationOutcome::Committed);
                             entry.action = "created";
                             entry.sys_id = created.get("sys_id").map(text_of);
+                            entry.written_at = created.get("sys_updated_on").map(text_of);
                         }
                         Err(e) => {
                             outcomes.push(failed_outcome(&e));
@@ -493,7 +678,7 @@ pub async fn upsert_records(
             Plan::Update { sys_id, diff } => {
                 entry.sys_id = Some(sys_id.clone());
                 entry.changed = diff.keys().cloned().collect();
-                if input.dry_run {
+                if !apply {
                     entry.action = "would_update";
                 } else if ended_early || cancelled() {
                     ended_early = true;
@@ -503,9 +688,10 @@ pub async fn upsert_records(
                         .update_record(table, sys_id, &Value::Object(diff.clone()))
                         .await
                     {
-                        Ok(_) => {
+                        Ok(updated) => {
                             outcomes.push(MutationOutcome::Committed);
                             entry.action = "updated";
+                            entry.written_at = updated.get("sys_updated_on").map(text_of);
                         }
                         Err(e) => {
                             outcomes.push(failed_outcome(&e));
@@ -519,11 +705,38 @@ pub async fn upsert_records(
         entries.push(entry);
     }
 
+    // The capture lands in whatever set is current when the write runs: read it
+    // again now, and say so if it is no longer the one the call planned against.
+    let mut set_changed: Option<Value> = None;
+    let mut current_set: Option<String> = None;
+    let wrote = entries
+        .iter()
+        .any(|e| matches!(e.action, "created" | "updated"));
+    if wrote && let Ok(before) = &context {
+        match api.session_context().await {
+            Ok(now) if now.update_set_id == before.update_set_id => {
+                current_set = Some(now.update_set_id);
+            }
+            Ok(now) => {
+                set_changed = Some(json!({
+                    "planned": {"sys_id": before.update_set_id, "name": before.update_set_name},
+                    "now": {"sys_id": now.update_set_id, "name": now.update_set_name},
+                }));
+            }
+            Err(_) => {}
+        }
+    }
     for entry in &mut entries {
         if matches!(entry.action, "created" | "updated") {
-            entry.capture = match entry.sys_id.as_deref() {
-                Some(id) => capture_of(api, table, &schema, context.as_ref().ok(), id).await,
-                None => "unverified",
+            entry.capture = if set_changed.is_some() {
+                "set_changed"
+            } else {
+                match (entry.sys_id.as_deref(), current_set.as_deref()) {
+                    (Some(id), Some(set)) => {
+                        capture_of(api, table, &schema, set, id, entry.written_at.as_deref()).await
+                    }
+                    _ => "unverified",
+                }
             };
         }
     }
@@ -534,7 +747,12 @@ pub async fn upsert_records(
         .filter(|e| e.capture == "not_captured")
         .count();
     let unverified = entries.iter().filter(|e| e.capture == "unverified").count();
-    let problems = count("refused") + count("failed") + count("not_attempted") + not_captured;
+    let moved = entries
+        .iter()
+        .filter(|e| e.capture == "set_changed")
+        .count();
+    let problems =
+        count("refused") + count("failed") + count("not_attempted") + not_captured + moved;
     let records: Vec<Value> = planned
         .iter()
         .zip(&entries)
@@ -579,6 +797,9 @@ pub async fn upsert_records(
     if unverified > 0 {
         summary.insert("capture_unverified".into(), json!(unverified));
     }
+    if moved > 0 {
+        summary.insert("capture_set_changed".into(), json!(moved));
+    }
     let mut report = Map::new();
     report.insert("table".into(), json!(table));
     report.insert("key_fields".into(), json!(input.key_fields));
@@ -594,6 +815,15 @@ pub async fn upsert_records(
         Err(why) => {
             report.insert("session_context_error".into(), json!(why));
         }
+    }
+    if let Some(changed) = set_changed {
+        report.insert("update_set_changed".into(), changed);
+    }
+    if blocked && !input.dry_run {
+        report.insert(
+            "not_applied".into(),
+            json!("one or more records were refused at planning, so nothing was written; fix them and call again"),
+        );
     }
     report.insert("tracked_in_update_sets".into(), json!(schema.tracked));
     report.insert("summary".into(), Value::Object(summary));

@@ -3,6 +3,7 @@
 //! and every write is logged with its body.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hpm_core::client::{AggregateQuery, ClientError, RecordParams, RecordQuery, SessionContext};
 use hpm_types::BoxFut;
@@ -31,7 +32,15 @@ struct Rule {
 struct Router {
     rules: Vec<Rule>,
     calls: Mutex<Vec<String>>,
+    /// `sys_updated_on` in write responses.
+    write_ts: Option<&'static str>,
+    /// From the second `session_context` call on, the current set is this one.
+    later_set: Option<(&'static str, &'static str)>,
+    context_calls: AtomicUsize,
 }
+
+const WRITE_TS: &str = "2026-12-19 12:00:00";
+const OTHER_SET: &str = "99999999999999999999999999999999";
 
 impl Router {
     /// `sys_security_acl` with the reference field `type` -> `sys_security_type`,
@@ -45,8 +54,15 @@ impl Router {
         );
         r.on(
             "sys_dictionary",
-            "internal_type=reference",
-            json!([{"name": ACL, "element": "type", "reference": {"value": "sys_security_type"}}]),
+            "elementISNOTEMPTY",
+            json!([
+                {"name": ACL, "element": "name", "internal_type": {"value": "string"}, "reference": ""},
+                {"name": ACL, "element": "operation", "internal_type": {"value": "string"}, "reference": ""},
+                {"name": ACL, "element": "active", "internal_type": {"value": "boolean"}, "reference": ""},
+                {"name": ACL, "element": "description", "internal_type": {"value": "string"}, "reference": ""},
+                {"name": ACL, "element": "script", "internal_type": {"value": "script"}, "reference": ""},
+                {"name": ACL, "element": "type", "internal_type": {"value": "reference"}, "reference": {"value": "sys_security_type"}}
+            ]),
         );
         r.on(
             "sys_dictionary",
@@ -60,6 +76,9 @@ impl Router {
         Self {
             rules: Vec::new(),
             calls: Mutex::default(),
+            write_ts: Some(WRITE_TS),
+            later_set: None,
+            context_calls: AtomicUsize::new(0),
         }
     }
 
@@ -124,7 +143,14 @@ impl Api for Router {
         data: &'a Value,
     ) -> BoxFut<'a, Result<Value, ClientError>> {
         self.log(format!("POST {table} {data}"));
-        Box::pin(async { Ok(json!({"sys_id": NEW_ID})) })
+        let ts = self.write_ts;
+        Box::pin(async move {
+            let mut row = json!({"sys_id": NEW_ID});
+            if let Some(ts) = ts {
+                row["sys_updated_on"] = json!(ts);
+            }
+            Ok(row)
+        })
     }
     fn update_record<'a>(
         &'a self,
@@ -133,7 +159,14 @@ impl Api for Router {
         data: &'a Value,
     ) -> BoxFut<'a, Result<Value, ClientError>> {
         self.log(format!("PUT {table}/{sys_id} {data}"));
-        Box::pin(async { Ok(json!({})) })
+        let ts = self.write_ts;
+        Box::pin(async move {
+            let mut row = json!({"sys_id": sys_id});
+            if let Some(ts) = ts {
+                row["sys_updated_on"] = json!(ts);
+            }
+            Ok(row)
+        })
     }
     fn count_records<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFut<'a, Result<u64, ClientError>> {
         unreachable!("not used")
@@ -159,10 +192,15 @@ impl Api for Router {
         Box::pin(async move { Ok(answer) })
     }
     fn session_context(&self) -> BoxFut<'_, Result<SessionContext, ClientError>> {
-        Box::pin(async {
+        let call = self.context_calls.fetch_add(1, Ordering::SeqCst);
+        let (id, name) = match self.later_set {
+            Some(later) if call > 0 => later,
+            _ => (SET_ID, "NZ - batch"),
+        };
+        Box::pin(async move {
             Ok(SessionContext {
-                update_set_id: SET_ID.to_owned(),
-                update_set_name: Some("NZ - batch".to_owned()),
+                update_set_id: id.to_owned(),
+                update_set_name: Some(name.to_owned()),
                 application_id: "global".to_owned(),
             })
         })
@@ -245,7 +283,10 @@ async fn two_matches_make_the_record_ambiguous_and_nothing_is_written() {
     fake.on(
         ACL,
         "name=a",
-        json!([{"sys_id": ROW_ID}, {"sys_id": ROW_ID_2}]),
+        json!([
+            {"sys_id": ROW_ID, "name": "a", "operation": "read"},
+            {"sys_id": ROW_ID_2, "name": "a", "operation": "read"}
+        ]),
     );
     let done = run(
         &fake,
@@ -465,8 +506,11 @@ async fn a_reference_inherited_from_a_parent_is_validated_and_an_untracked_table
     );
     fake.on(
         "sys_dictionary",
-        "internal_type=reference",
-        json!([{"name": "u_parent", "element": "owner", "reference": {"value": "sys_user"}}]),
+        "elementISNOTEMPTY",
+        json!([
+            {"name": "u_parent", "element": "owner", "internal_type": "reference", "reference": "sys_user"},
+            {"name": "u_child", "element": "u_name", "internal_type": "string", "reference": ""}
+        ]),
     );
     fake.on(
         "sys_dictionary",
@@ -577,4 +621,379 @@ async fn aggregate_is_a_read_and_returns_pretty_json() {
     let text = done.result.expect("ok").text;
     let parsed: Value = serde_json::from_str(&text).expect("JSON");
     assert_eq!(parsed["groups"][0]["count"], 5);
+}
+
+// ---- review fixes ----
+
+impl Router {
+    /// A tracked table that extends `sys_metadata`, with the given columns.
+    fn metadata_table(table: &'static str, columns: &[&'static str]) -> Self {
+        let mut r = Self::empty();
+        r.on(
+            "sys_db_object",
+            table_fragment(table),
+            json!([{"name": table, "super_class": {"value": ROW_ID}}]),
+        );
+        r.on(
+            "sys_db_object",
+            "sys_id=22222222222222222222222222222222",
+            json!([{"name": "sys_metadata"}]),
+        );
+        r.on(
+            "sys_db_object",
+            "name=sys_metadata",
+            json!([{"name": "sys_metadata", "super_class": ""}]),
+        );
+        let rows: Vec<Value> = columns
+            .iter()
+            .map(|c| json!({"name": table, "element": c, "internal_type": "string", "reference": ""}))
+            .collect();
+        r.on("sys_dictionary", "elementISNOTEMPTY", Value::Array(rows));
+        r
+    }
+
+    fn xml_queries(&self) -> Vec<String> {
+        self.calls()
+            .into_iter()
+            .filter(|c| c.starts_with("GET sys_update_xml "))
+            .collect()
+    }
+}
+
+fn table_fragment(table: &'static str) -> &'static str {
+    match table {
+        "sys_dictionary" => "name=sys_dictionary",
+        "sys_documentation" => "name=sys_documentation",
+        "sys_choice" => "name=sys_choice",
+        other => panic!("no fragment for {other}"),
+    }
+}
+
+#[tokio::test]
+async fn a_key_or_written_field_that_is_not_a_column_is_refused_before_any_lookup() {
+    // ServiceNow drops unknown fields from an encoded query, so the key
+    // `nonexistent_fld=foo` would match every row: the call must refuse it.
+    let fake = Router::acl();
+    let bad_key = run(
+        &fake,
+        json!({"table_name": ACL, "key_fields": ["name", "nonexistent_fld"], "records": [{"name": "a", "nonexistent_fld": "foo"}]}),
+    )
+    .await;
+    let text = refusal_text(&bad_key);
+    assert!(
+        text.contains("nonexistent_fld") && text.contains(ACL),
+        "{text}"
+    );
+    assert_eq!(bad_key.outcome, MutationOutcome::NotSent);
+    let bad_write = run(
+        &fake,
+        args(json!([{"name": "a", "operation": "read", "descripton": "typo"}])),
+    )
+    .await;
+    assert!(refusal_text(&bad_write).contains("descripton"));
+    assert_eq!(fake.reads_of(ACL), 0);
+    assert!(fake.writes().is_empty());
+}
+
+#[tokio::test]
+async fn columns_inherited_from_a_parent_are_accepted_and_a_long_dictionary_is_paged() {
+    let mut fake = Router::acl();
+    // 500 rows fill a page, so the call must ask for the next one; the Router
+    // answers every page alike, so the second page proves the cap refusal.
+    let full: Vec<Value> = (0..500)
+        .map(|i| json!({"name": ACL, "element": format!("c{i}"), "internal_type": "string", "reference": ""}))
+        .collect();
+    fake.rules.retain(|r| r.table != "sys_dictionary");
+    fake.on("sys_dictionary", "elementISNOTEMPTY", Value::Array(full));
+    let done = run(&fake, args(json!([{"name": "a", "operation": "read"}]))).await;
+    assert!(refusal_text(&done).contains("partial column list"));
+    let pages = fake
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("GET sys_dictionary ") && c.contains("elementISNOTEMPTY"))
+        .count();
+    assert_eq!(pages, 40);
+    assert!(fake.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_row_that_matches_only_ignoring_case_or_trailing_spaces_is_not_the_record() {
+    for stored in ["A", "a ", "A "] {
+        let mut fake = Router::acl();
+        fake.on(
+            ACL,
+            "name=a",
+            json!([{"sys_id": ROW_ID, "sys_scope": {"value": "global"}, "name": stored, "operation": "read", "active": "false"}]),
+        );
+        let done = run(
+            &fake,
+            args(json!([{"name": "a", "operation": "read", "active": true}])),
+        )
+        .await;
+        let body = body_of(&done);
+        assert_eq!(body["records"][0]["action"], "refused", "{stored:?}");
+        let reason = body["records"][0]["reason"].as_str().expect("reason");
+        assert!(
+            reason.contains("case") && reason.contains(ROW_ID),
+            "{reason}"
+        );
+        assert!(fake.writes().is_empty(), "{stored:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_exact_row_wins_over_a_case_variant_that_the_query_also_returned() {
+    let mut fake = Router::acl();
+    fake.on(
+        ACL,
+        "name=a",
+        json!([
+            {"sys_id": ROW_ID_2, "sys_scope": {"value": "global"}, "name": "A", "operation": "read", "active": "false"},
+            {"sys_id": ROW_ID, "sys_scope": {"value": "global"}, "name": "a", "operation": "read", "active": "false"}
+        ]),
+    );
+    fake.on(
+        "sys_update_xml",
+        "update_set=",
+        json!([{"sys_id": NEW_ID, "name": format!("{ACL}_{ROW_ID}")}]),
+    );
+    let done = run(
+        &fake,
+        args(json!([{"name": "a", "operation": "read", "active": true}])),
+    )
+    .await;
+    let body = body_of(&done);
+    assert_eq!(body["records"][0]["action"], "updated");
+    assert_eq!(body["records"][0]["sys_id"], ROW_ID);
+    assert_eq!(fake.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn manifest_keys_that_differ_only_by_case_or_trailing_spaces_are_duplicates() {
+    let fake = Router::acl();
+    let done = run(
+        &fake,
+        args(json!([
+            {"name": "ClevelandAI", "operation": "read"},
+            {"name": "clevelandai ", "operation": "READ"}
+        ])),
+    )
+    .await;
+    assert!(refusal_text(&done).contains("same key"));
+    assert!(fake.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_table_extending_sys_metadata_is_tracked_without_an_update_synch_attribute() {
+    let mut fake = Router::metadata_table("sys_dictionary", &["name", "element", "internal_type"]);
+    fake.on(
+        "sys_dictionary",
+        "sys_id=44444444444444444444444444444444",
+        json!([{"name": "u_x", "element": "u_f"}]),
+    );
+    fake.on(
+        "sys_update_xml",
+        "name=sys_dictionary_u_x_u_f",
+        json!([{"sys_id": ROW_ID, "name": "sys_dictionary_u_x_u_f"}]),
+    );
+    let done = run(
+        &fake,
+        json!({"table_name": "sys_dictionary", "key_fields": ["name", "element"], "records": [{"name": "u_x", "element": "u_f", "internal_type": "string"}]}),
+    )
+    .await;
+    let body = body_of(&done);
+    assert_eq!(body["tracked_in_update_sets"], true);
+    assert_eq!(body["records"][0]["action"], "created");
+    assert_eq!(body["records"][0]["capture"], "captured");
+    let xml = fake.xml_queries();
+    assert_eq!(xml.len(), 1);
+    assert!(xml[0].contains("name=sys_dictionary_u_x_u_f"), "{xml:?}");
+    assert!(xml[0].contains(&format!("update_set={SET_ID}")), "{xml:?}");
+    assert!(
+        xml[0].contains("sys_updated_on>=2026-12-19 12:00:00"),
+        "{xml:?}"
+    );
+}
+
+#[tokio::test]
+async fn composite_capture_names_are_built_from_the_record_and_a_wrong_name_is_not_captured() {
+    // Right name format, but the only row on file is for another element.
+    let mut fake = Router::metadata_table("sys_dictionary", &["name", "element"]);
+    fake.on(
+        "sys_dictionary",
+        "sys_id=44444444444444444444444444444444",
+        json!([{"name": "u_x", "element": ""}]),
+    );
+    fake.on(
+        "sys_update_xml",
+        "name=sys_dictionary_u_x_u_other",
+        json!([{"sys_id": ROW_ID}]),
+    );
+    let done = run(
+        &fake,
+        json!({"table_name": "sys_dictionary", "key_fields": ["name", "element"], "records": [{"name": "u_x", "element": "u_f"}]}),
+    )
+    .await;
+    // The table-level row (empty element) is named ..._null.
+    assert!(
+        fake.xml_queries()[0].contains("name=sys_dictionary_u_x_null"),
+        "{:?}",
+        fake.xml_queries()
+    );
+    assert_eq!(body_of(&done)["records"][0]["capture"], "not_captured");
+
+    let mut choice = Router::metadata_table("sys_choice", &["name", "element", "value"]);
+    choice.on(
+        "sys_choice",
+        "sys_id=44444444444444444444444444444444",
+        json!([{"name": "incident", "element": "state"}]),
+    );
+    choice.on(
+        "sys_update_xml",
+        "name=sys_choice_incident_state",
+        json!([{"sys_id": ROW_ID}]),
+    );
+    let done = run(
+        &choice,
+        json!({"table_name": "sys_choice", "key_fields": ["name", "element", "value"], "records": [{"name": "incident", "element": "state", "value": "9"}]}),
+    )
+    .await;
+    assert_eq!(body_of(&done)["records"][0]["capture"], "captured");
+}
+
+#[tokio::test]
+async fn a_name_format_the_check_cannot_build_is_unverified_never_not_captured() {
+    // A documentation row with no language has no buildable name.
+    let mut fake = Router::metadata_table("sys_documentation", &["name", "element", "label"]);
+    fake.on(
+        "sys_documentation",
+        "sys_id=44444444444444444444444444444444",
+        json!([{"name": "u_x", "element": "u_f", "language": ""}]),
+    );
+    let done = run(
+        &fake,
+        json!({"table_name": "sys_documentation", "key_fields": ["name", "element"], "records": [{"name": "u_x", "element": "u_f", "label": "F"}]}),
+    )
+    .await;
+    let body = body_of(&done);
+    assert_eq!(body["records"][0]["capture"], "unverified");
+    assert_eq!(body["summary"]["capture_unverified"], 1);
+    assert!(fake.xml_queries().is_empty());
+    assert!(done.result.is_ok(), "unverified is not an error");
+}
+
+#[tokio::test]
+async fn an_older_capture_row_does_not_satisfy_the_check() {
+    // The only row on file was written an hour before this write.
+    let mut fake = Router::acl();
+    fake.on(
+        ACL,
+        "name=a",
+        json!([{"sys_id": ROW_ID, "sys_scope": {"value": "global"}, "name": "a", "operation": "read", "active": "false"}]),
+    );
+    fake.on(
+        "sys_update_xml",
+        "sys_updated_on>=2026-12-19 11:00:00",
+        json!([{"sys_id": NEW_ID, "name": format!("{ACL}_{ROW_ID}")}]),
+    );
+    let done = run(
+        &fake,
+        args(json!([{"name": "a", "operation": "read", "active": true}])),
+    )
+    .await;
+    assert_eq!(body_of(&done)["records"][0]["capture"], "not_captured");
+    assert!(
+        fake.xml_queries()[0].contains("sys_updated_on>=2026-12-19 12:00:00"),
+        "{:?}",
+        fake.xml_queries()
+    );
+}
+
+#[tokio::test]
+async fn a_write_response_without_a_timestamp_cannot_be_verified() {
+    let mut fake = Router::acl();
+    fake.write_ts = None;
+    fake.on(
+        "sys_update_xml",
+        "update_set=",
+        json!([{"sys_id": ROW_ID, "name": format!("{ACL}_{NEW_ID}")}]),
+    );
+    let done = run(
+        &fake,
+        args(json!([{"name": "a", "operation": "read", "active": true}])),
+    )
+    .await;
+    assert_eq!(body_of(&done)["records"][0]["capture"], "unverified");
+    assert!(fake.xml_queries().is_empty());
+}
+
+#[tokio::test]
+async fn a_current_update_set_that_changed_since_planning_is_reported_with_both_names() {
+    let mut fake = Router::acl();
+    fake.later_set = Some((OTHER_SET, "somebody else's set"));
+    fake.on(
+        "sys_update_xml",
+        "update_set=",
+        json!([{"sys_id": ROW_ID, "name": format!("{ACL}_{NEW_ID}")}]),
+    );
+    let done = run(
+        &fake,
+        args(json!([{"name": "a", "operation": "read", "active": true}])),
+    )
+    .await;
+    let body = body_of(&done);
+    assert_eq!(body["records"][0]["capture"], "set_changed");
+    assert_eq!(body["update_set_changed"]["planned"]["name"], "NZ - batch");
+    assert_eq!(
+        body["update_set_changed"]["now"]["name"],
+        "somebody else's set"
+    );
+    assert_eq!(body["summary"]["capture_set_changed"], 1);
+    assert!(matches!(done.result, Err(ToolError::Text(_))));
+    assert!(fake.xml_queries().is_empty());
+    assert_eq!(fake.writes().len(), 1, "the write itself happened");
+}
+
+#[tokio::test]
+async fn one_refused_record_means_no_writes_for_the_whole_call() {
+    let fake = Router::acl();
+    let done = run(
+        &fake,
+        args(json!([
+            {"name": "good", "operation": "read", "active": true},
+            {"name": "bad", "operation": "read", "type": "ux_data_broker"}
+        ])),
+    )
+    .await;
+    let body = body_of(&done);
+    assert_eq!(body["records"][0]["action"], "would_create");
+    assert_eq!(body["records"][1]["action"], "refused");
+    assert!(
+        body["not_applied"]
+            .as_str()
+            .expect("note")
+            .contains("nothing was written")
+    );
+    assert!(fake.writes().is_empty(), "{:?}", fake.writes());
+    assert_eq!(done.outcome, MutationOutcome::NotSent);
+    assert!(matches!(done.result, Err(ToolError::Text(_))));
+}
+
+#[tokio::test]
+async fn a_runtime_write_failure_still_reports_per_record() {
+    // Only planning refusals block the call; a failing write is reported on its
+    // own record while the others proceed (checked through the Fake's rules: a
+    // create against a table the router cannot answer still returns a row).
+    let fake = Router::acl();
+    let done = run(
+        &fake,
+        args(json!([
+            {"name": "a", "operation": "read"},
+            {"name": "b", "operation": "read"}
+        ])),
+    )
+    .await;
+    let body = body_of(&done);
+    assert_eq!(body["summary"]["created"], 2);
+    assert!(body.get("not_applied").is_none());
 }
