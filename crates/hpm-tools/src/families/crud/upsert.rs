@@ -45,6 +45,8 @@ use crate::logic::bulk_limits::{UpsertInput, is_sys_id, validate_upsert_input};
 
 /// Longest super-class chain walked (ServiceNow's deepest is a handful).
 const MAX_CHAIN: usize = 16;
+/// Rows one key lookup may return; a full page may hide more matches, so it is refused.
+const KEY_LOOKUP_LIMIT: usize = 10;
 /// Rows per `sys_dictionary` page, and the most pages one call reads (a longer
 /// chain is refused rather than read short).
 const DICTIONARY_PAGE: usize = 500;
@@ -466,7 +468,20 @@ async fn plan_record(
     fields.extend(record.keys().map(String::as_str));
     fields.sort_unstable();
     fields.dedup();
-    let found = match read_rows(api, input.table, query, &fields.join(","), "10").await {
+    let found = match read_rows(
+        api,
+        input.table,
+        query,
+        &fields.join(","),
+        &KEY_LOOKUP_LIMIT.to_string(),
+    )
+    .await
+    {
+        Ok(found) if found.len() >= KEY_LOOKUP_LIMIT => {
+            return refuse(format!(
+                "the key lookup returned {KEY_LOOKUP_LIMIT} rows, the most it reads, so the match cannot be judged: add a key field that narrows it"
+            ));
+        }
         Ok(found) => found,
         Err(e) => return refuse(format!("the key lookup failed: {}", message(&e))),
     };
@@ -510,7 +525,7 @@ async fn capture_name_filter(api: &dyn Api, table: &str, sys_id: &str) -> Option
     let fields = match table {
         "sys_dictionary" | "sys_choice" => "name,element",
         "sys_documentation" => "name,element,language",
-        "sys_ui_list" => "name,view",
+        "sys_ui_list" => "name,view,parent,relationship",
         _ => return Some(format!("nameENDSWITH_{sys_id}")),
     };
     let row = read_rows(api, table, format!("sys_id={sys_id}"), fields, "1")
@@ -529,8 +544,12 @@ async fn capture_name_filter(api: &dyn Api, table: &str, sys_id: &str) -> Option
             piece(get("language"))?
         ),
         _ => {
+            // A related-list layout (parent or relationship) has a longer name.
+            if !get("parent").is_empty() || !get("relationship").is_empty() {
+                return None;
+            }
             let view = get("view");
-            let view = if view.is_empty() {
+            let view = if view.is_empty() || view == "Default view" {
                 "null".to_owned()
             } else if lookup_safe(&view) {
                 let found = read_rows(api, "sys_ui_view", format!("sys_id={view}"), "name", "1")
@@ -712,7 +731,10 @@ pub async fn upsert_records(
     let wrote = entries
         .iter()
         .any(|e| matches!(e.action, "created" | "updated"));
-    if wrote && let Ok(before) = &context {
+    if wrote
+        && schema.tracked
+        && let Ok(before) = &context
+    {
         match api.session_context().await {
             Ok(now) if now.update_set_id == before.update_set_id => {
                 current_set = Some(now.update_set_id);
@@ -728,7 +750,9 @@ pub async fn upsert_records(
     }
     for entry in &mut entries {
         if matches!(entry.action, "created" | "updated") {
-            entry.capture = if set_changed.is_some() {
+            entry.capture = if !schema.tracked {
+                "not_tracked"
+            } else if set_changed.is_some() {
                 "set_changed"
             } else {
                 match (entry.sys_id.as_deref(), current_set.as_deref()) {

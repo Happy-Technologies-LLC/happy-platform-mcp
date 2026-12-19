@@ -665,6 +665,7 @@ fn table_fragment(table: &'static str) -> &'static str {
         "sys_dictionary" => "name=sys_dictionary",
         "sys_documentation" => "name=sys_documentation",
         "sys_choice" => "name=sys_choice",
+        "sys_ui_list" => "name=sys_ui_list",
         other => panic!("no fragment for {other}"),
     }
 }
@@ -996,4 +997,82 @@ async fn a_runtime_write_failure_still_reports_per_record() {
     let body = body_of(&done);
     assert_eq!(body["summary"]["created"], 2);
     assert!(body.get("not_applied").is_none());
+}
+
+#[tokio::test]
+async fn a_default_view_list_layout_is_named_null_and_a_related_list_layout_is_unverified() {
+    let build = |parent: &'static str| {
+        let mut fake = Router::metadata_table("sys_ui_list", &["name", "view"]);
+        fake.on(
+            "sys_ui_list",
+            "sys_id=44444444444444444444444444444444",
+            json!([{"name": "incident", "view": {"value": "Default view"}, "parent": parent, "relationship": ""}]),
+        );
+        fake.on(
+            "sys_update_xml",
+            "name=sys_ui_list_incident_null",
+            json!([{"sys_id": ROW_ID}]),
+        );
+        fake
+    };
+    let call = json!({"table_name": "sys_ui_list", "key_fields": ["name", "view"], "records": [{"name": "incident", "view": "Default view"}]});
+
+    let fake = build("");
+    let done = run(&fake, call.clone()).await;
+    assert_eq!(body_of(&done)["records"][0]["capture"], "captured");
+
+    // With a parent the real name is longer than this check can build.
+    let fake = build("66666666666666666666666666666666");
+    let done = run(&fake, call).await;
+    assert_eq!(body_of(&done)["records"][0]["capture"], "unverified");
+    assert!(fake.xml_queries().is_empty());
+}
+
+#[tokio::test]
+async fn a_key_lookup_that_returns_a_full_page_is_refused() {
+    let mut fake = Router::acl();
+    let rows: Vec<Value> = (0..10)
+        .map(|_| json!({"sys_id": ROW_ID, "sys_scope": {"value": "global"}, "name": "a", "operation": "read"}))
+        .collect();
+    fake.on(ACL, "name=a", Value::Array(rows));
+    let done = run(
+        &fake,
+        args(json!([{"name": "a", "operation": "read", "active": true}])),
+    )
+    .await;
+    let body = body_of(&done);
+    assert_eq!(body["records"][0]["action"], "refused");
+    assert!(
+        body["records"][0]["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("10 rows")
+    );
+    assert!(fake.writes().is_empty());
+}
+
+#[tokio::test]
+async fn an_untracked_table_never_errors_on_a_changed_update_set() {
+    let mut fake = Router::empty();
+    fake.later_set = Some((OTHER_SET, "somebody else's set"));
+    fake.on(
+        "sys_db_object",
+        "name=u_plain",
+        json!([{"name": "u_plain", "super_class": ""}]),
+    );
+    fake.on(
+        "sys_dictionary",
+        "elementISNOTEMPTY",
+        json!([{"name": "u_plain", "element": "u_name", "internal_type": "string", "reference": ""}]),
+    );
+    let done = run(
+        &fake,
+        json!({"table_name": "u_plain", "key_fields": ["u_name"], "records": [{"u_name": "x"}]}),
+    )
+    .await;
+    let body = body_of(&done);
+    assert_eq!(body["records"][0]["action"], "created");
+    assert_eq!(body["records"][0]["capture"], "not_tracked");
+    assert!(body.get("update_set_changed").is_none());
+    assert!(done.result.is_ok(), "{:?}", done.result);
 }
