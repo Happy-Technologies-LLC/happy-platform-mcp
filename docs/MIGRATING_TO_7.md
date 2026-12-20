@@ -120,9 +120,11 @@ Answer No and nothing changes. This is on purpose: it stops anyone who edits the
 
 ### 4. Tool annotations
 
-`tools/list` now carries MCP annotations (such as `readOnlyHint`) on all 62 tools. 29 tools are marked read-only. The 60 names from 6.2.0 are unchanged. One input schema gains an optional argument: `allow_trigger_fallback` on SN-Execute-Background-Script (section 6). Three descriptions change for 7.0/7.3: SN-Batch-Create (section 5), SN-Batch-Update and SN-Execute-Background-Script (section 6).
+`tools/list` now carries MCP annotations (such as `readOnlyHint`) on all 64 tools. 30 tools are marked read-only. The 60 names from 6.2.0 are unchanged. One input schema gains an optional argument: `allow_trigger_fallback` on SN-Execute-Background-Script (section 6). Three descriptions change for 7.0/7.3: SN-Batch-Create (section 5), SN-Batch-Update and SN-Execute-Background-Script (section 6).
 
 **7.3 adds two tools.** `SN-Bulk-Update` and `SN-Bulk-Delete` change or delete every record that an encoded query matches, so a model no longer has to write a background script for "update/delete all records where ...". They are two-step: a dry run (the default) returns the match count and a sample; a real run (`dry_run: false`) must pass `expected_count`, and the server refuses, writing nothing, if the recount differs. At most 1000 records per call. To steer models away from background scripts for data changes, the descriptions of SN-Batch-Create, SN-Batch-Update and SN-Execute-Background-Script now say what the batch and bulk tools take and when to use them. Nothing else about those three tools changes. See [API_REFERENCE.md](API_REFERENCE.md).
+
+**After 7.3, two more tools.** `SN-Aggregate` (read-only) returns counts, sums, averages, minimums and maximums over a table, optionally grouped, through the Aggregate API, so a model does not write a `GlideAggregate` script for a number. `SN-Upsert-Records` creates or updates a JSON manifest of records by key fields: it matches on every key field, refuses ambiguous matches, display strings in reference fields and records owned by another application scope, can run as a dry run, and reports whether each written record was captured in the current update set. See [API_REFERENCE.md](API_REFERENCE.md).
 
 The hints are advice for the client, for example to skip a confirmation for a read. The server never uses them to decide what is allowed. Older clients ignore them.
 

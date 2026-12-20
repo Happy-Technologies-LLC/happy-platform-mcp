@@ -1093,6 +1093,85 @@ async fn current_update_set_reads_picker() {
     );
 }
 
+#[tokio::test]
+async fn session_context_reads_update_set_and_application_in_one_session() {
+    let h = harness(
+        basic(Some("inert")),
+        picker_fake(false),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let ctx = h.client.get_session_context().await.expect("context");
+    assert_eq!(
+        ctx,
+        SessionContext {
+            update_set_id: SET_DEFAULT.to_owned(),
+            update_set_name: Some("Default".to_owned()),
+            application_id: "global".to_owned(),
+        }
+    );
+    let urls: Vec<String> = h
+        .transport
+        .requests()
+        .iter()
+        .map(|r| r.url.clone())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            format!("{URL}/"),
+            format!("{URL}/api/now/ui/concoursepicker/updateset"),
+            format!("{URL}/api/now/ui/concoursepicker/application"),
+            format!("{URL}/logout.do"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn pinned_aggregate_sends_every_stats_parameter_and_returns_the_result() {
+    let grouped = json!({"result": [
+        {"stats": {"count": "3"}, "groupby_fields": [{"field": "priority", "value": "1"}]}
+    ]});
+    let body = grouped.clone();
+    let h = harness(
+        basic(Some("pw")),
+        FakeTransport::new(move |_: &HttpRequest| Ok(HttpResponse::json(200, &body))),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let pinned = h.client.pinned(h.client.generation()).expect("pinned");
+    let query = AggregateQuery {
+        query: Some("active=true".to_owned()),
+        count: true,
+        group_by: Some("priority,state".to_owned()),
+        avg_fields: Some("reassignment_count".to_owned()),
+        sum_fields: Some("business_duration".to_owned()),
+        min_fields: Some("sys_mod_count".to_owned()),
+        max_fields: Some("sys_mod_count".to_owned()),
+        having: Some("count^priority^>^3".to_owned()),
+        display_value: Some("all".to_owned()),
+        order_by: Some("COUNT^DESC".to_owned()),
+    };
+    let result = pinned
+        .aggregate("incident", &query)
+        .await
+        .expect("aggregate");
+    assert_eq!(result, grouped["result"]);
+    assert_eq!(
+        h.transport.requests()[0].url,
+        format!(
+            "{URL}/api/now/stats/incident?sysparm_count=true&sysparm_query=active%3Dtrue&sysparm_group_by=priority%2Cstate&sysparm_avg_fields=reassignment_count&sysparm_sum_fields=business_duration&sysparm_min_fields=sys_mod_count&sysparm_max_fields=sys_mod_count&sysparm_having=count%5Epriority%5E%3E%5E3&sysparm_display_value=all&sysparm_order_by=COUNT%5EDESC"
+        )
+    );
+    assert!(
+        pinned
+            .aggregate("..", &AggregateQuery::default())
+            .await
+            .is_err(),
+        "a dot-segment table is refused"
+    );
+}
+
 /// L-3: on the app picker's error path the UI session is still ended in
 /// line: exactly one `/logout.do`, with the cookie, as the last request.
 #[tokio::test]

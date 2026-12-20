@@ -7,7 +7,9 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use hpm_core::client::{ClientError, PinnedClient, RecordParams, RecordQuery};
+use hpm_core::client::{
+    AggregateQuery, ClientError, PinnedClient, RecordParams, RecordQuery, SessionContext,
+};
 use hpm_types::BoxFut;
 use hpm_types::tool::{MutationOutcome, OpCompletion, ToolError};
 use serde_json::{Map, Value, json};
@@ -57,6 +59,14 @@ pub trait Api: Send + Sync {
         table: &'a str,
         sys_id: &'a str,
     ) -> BoxFut<'a, Result<Value, ClientError>>;
+    /// Aggregate API answer (`result`) for `query` on `table`.
+    fn aggregate<'a>(
+        &'a self,
+        table: &'a str,
+        query: &'a AggregateQuery,
+    ) -> BoxFut<'a, Result<Value, ClientError>>;
+    /// The session user's current update set and application scope.
+    fn session_context(&self) -> BoxFut<'_, Result<SessionContext, ClientError>>;
 }
 
 impl Api for PinnedClient {
@@ -104,6 +114,16 @@ impl Api for PinnedClient {
     ) -> BoxFut<'a, Result<Value, ClientError>> {
         Box::pin(PinnedClient::delete_record(self, table, sys_id))
     }
+    fn aggregate<'a>(
+        &'a self,
+        table: &'a str,
+        query: &'a AggregateQuery,
+    ) -> BoxFut<'a, Result<Value, ClientError>> {
+        Box::pin(PinnedClient::aggregate(self, table, query))
+    }
+    fn session_context(&self) -> BoxFut<'_, Result<SessionContext, ClientError>> {
+        Box::pin(PinnedClient::session_context(self))
+    }
 }
 
 /// What a handler produced, before it becomes a `HandlerCompletion`.
@@ -122,7 +142,7 @@ pub struct Reply {
 }
 
 impl Done {
-    fn read(result: Result<String, ToolError>) -> Self {
+    pub(super) fn read(result: Result<String, ToolError>) -> Self {
         Self {
             outcome: MutationOutcome::NotAMutation,
             ops: Vec::new(),

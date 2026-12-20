@@ -8,7 +8,7 @@
   <strong>Model Context Protocol Server for the ServiceNow&reg; Platform</strong></p>
 
 <p align="center">
-  A metadata-driven MCP server with 62 tools that work on any table, built-in schema for 94 core tables, multi-instance support, natural language search, and local script development.
+  A metadata-driven MCP server with 64 tools that work on any table, built-in schema for 94 core tables, multi-instance support, natural language search, and local script development.
 </p>
 
 <p align="center">
@@ -108,7 +108,7 @@ node src/cli.js instance list
 
 ### Install 7.0 (preview)
 
-7.0 is a Rust rewrite with the same 60 tools as 6.2.0 (62 with the two bulk tools added in 7.3). It is released on the npm `next` channel first; `latest` and the Docker `:latest` tag stay on 6.x until 7.0 is promoted, so everything above keeps working unchanged. 7.0 needs a one-time step for credentials saved by 6.x and changes a few behaviours: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
+7.0 is a Rust rewrite with the same 60 tools as 6.2.0 (62 with the two bulk tools added in 7.3, 64 with `SN-Aggregate` and `SN-Upsert-Records`). It is released on the npm `next` channel first; `latest` and the Docker `:latest` tag stay on 6.x until 7.0 is promoted, so everything above keeps working unchanged. 7.0 needs a one-time step for credentials saved by 6.x and changes a few behaviours: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
 
 ```bash
 # npm (Node is only needed to run the small launcher; 7.0 itself is a native binary)
@@ -377,6 +377,12 @@ SN-Batch-Update
 
 SN-Bulk-Update
 { "table": "incident", "query": "active=true^priority=5", "data": { "state": 7 } }
+
+SN-Aggregate
+{ "table_name": "incident", "query": "active=true", "group_by": "priority" }
+
+SN-Upsert-Records
+{ "table_name": "sys_properties", "key_fields": ["name"], "records": [{ "name": "my.app.flag", "value": "true", "type": "boolean" }], "dry_run": true }
 
 SN-Catalog-Search-Items
 { "keyword": "VPN access" }
@@ -707,7 +713,7 @@ DEBUG=true npm run dev
 
 ## Telemetry (opt-in, off by default)
 
-The server sends nothing unless you turn it on. If you want to help us see which of the 62 tools people actually use, set:
+The server sends nothing unless you turn it on. If you want to help us see which of the 64 tools people actually use, set:
 
 ```bash
 HAPPY_MCP_TELEMETRY=on

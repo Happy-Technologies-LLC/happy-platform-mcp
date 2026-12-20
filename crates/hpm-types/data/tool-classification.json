@@ -5,7 +5,8 @@
     "change_log": [
       "r2 (2026-11-13): TABLE_RULE steps 3-4 replaced by the per-instance dictionary-derived table-level rule (fail closed for unknown / missing-from-sys_db_object / failed load); added cache_and_refresh. Execute: added sys_variable_value, moved sys_rest_message, sys_rest_message_fn, sys_soap_message to admin, downgraded sp_page and sys_report to write; prefixes: added sys_pd_*, dropped sys_ux_* and the sys_security_*_script placeholder. Admin: removed nonexistent sys_credentials, added privilege tables, password/password2 field rule, replaced the sys_user_* prefix with an exact list, sys_dictionary/sys_db_object exact-only, sys_properties all keys. Fixed SN-Create-Activity (script goes to wf_activity.input) and SN-Create-Workflow (condition is `conditions`; on_cancel is the script) notes. sys_ws_definition and ecc_agent left as OPEN owner questions. Per-tool access classes unchanged (29 read / 23 write / 6 execute / 2 admin).",
       "r1 (2026-11-13): initial 60-tool classification (D05).",
-      "7.3: rows added for SN-Bulk-Update and SN-Bulk-Delete (62 tools; revision unchanged, the 60 6.2.0 rows are untouched)."
+      "7.3: rows added for SN-Bulk-Update and SN-Bulk-Delete (62 tools; revision unchanged, the 60 6.2.0 rows are untouched).",
+      "post-7.3: rows added for SN-Aggregate (read) and SN-Upsert-Records (write, TABLE_RULE); 64 tools, revision unchanged."
     ],
     "lane": "D05ToolClassification",
     "source_fixture": "/tmp/hpm-specs/happy-platform-mcp-tools-list-6.2.0.json (60 tools)",
@@ -58,6 +59,7 @@
     "applies_to": [
       "SN-Create-Record",
       "SN-Update-Record",
+      "SN-Upsert-Records",
       "SN-Batch-Create",
       "SN-Batch-Update",
       "SN-Bulk-Delete",
@@ -331,6 +333,32 @@
         "src/mcp-server-consolidated.js:2850"
       ],
       "notes": "number= lookup concatenates caller input unescaped into encoded query (encoded-query injection, e.g. \"^OR\"); Rust must escape/validate",
+      "uncertain": null
+    },
+    {
+      "name": "SN-Aggregate",
+      "access_class": "read",
+      "table_escalation": null,
+      "side_effect": "none",
+      "output_class": "record-data",
+      "output_justification": "counts and sum/avg/min/max per group (group values can be field values of the table); no record rows",
+      "dp_output_class": "records",
+      "retry": "safe",
+      "retry_condition": null,
+      "annotation_hints": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "data_channels": {
+        "result": "yes",
+        "errors": "sn-error-text",
+        "progress": "no",
+        "logs": "no"
+      },
+      "cites": [],
+      "notes": "post-7.3 addition, no 6.2.0 counterpart. Wraps GET /api/now/stats/{table} (Aggregate API); replaces GlideAggregate background scripts. table_name is validated against ^[A-Za-z0-9_]{1,80}$; the query is analyzed like SN-Query-Table (predicate and ordering fields, javascript: operands) and group_by/*_fields go to the guard as returned fields. The Aggregate API does not enforce field-level ACLs the way a record read does: sensitive-table aggregates must route through DataProtector like reads.",
       "uncertain": null
     },
     {
@@ -1968,6 +1996,32 @@
         "src/servicenow-client.js:1306"
       ],
       "notes": "PUT /api/now/table/${table}/${sysId}: table and sys_id unvalidated in handler (schema pattern at :860 only) -> path injection; Rust must validate both",
+      "uncertain": null
+    },
+    {
+      "name": "SN-Upsert-Records",
+      "access_class": "write",
+      "table_escalation": "TABLE_RULE (table, key fields as predicate fields and every field and value written across all records)",
+      "side_effect": "instance-data",
+      "output_class": "record-data",
+      "output_justification": "per-record action, key values, sys_id, written field names, update-set capture and refusal reasons; no field values beyond the key",
+      "dp_output_class": "records",
+      "retry": "never",
+      "retry_condition": null,
+      "annotation_hints": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "data_channels": {
+        "result": "yes",
+        "errors": "sn-error-text",
+        "progress": "no",
+        "logs": "no"
+      },
+      "cites": [],
+      "notes": "post-7.3 addition, no 6.2.0 counterpart. JSON-manifest upsert (1-100 records, 1-8 key fields). Plans everything before the first write: every key field present and non-empty, lookup on ALL key fields (0 rows create, 1 update only differing fields, 2+ refused as ambiguous), reference-field values must be existing sys_ids (display strings refused), matches owned by another application scope refused unless allow_cross_scope, dry_run writes nothing. One request per record, no rollback; retry never (an ambiguous completion is Unknown and a replayed create would duplicate). Reads sys_db_object, sys_dictionary, the referenced tables, the session pickers and sys_update_xml, so it needs the same read access as SN-Query-Table on those.",
       "uncertain": null
     },
     {
