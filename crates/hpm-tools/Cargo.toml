@@ -12,7 +12,7 @@ authors.workspace = true
 # No `trusted-root`: the dispatcher attaches admission products only with the
 # `AdmissionKey` the composition root passes to `Dispatcher::new`.
 hpm-types.workspace = true
-hpm-tls.workspace = true # reqwest reads the rustls default that hpm-tls installs
+hpm-tls.workspace = true # every reqwest client starts from hpm_tls::client_builder
 hpm-core.workspace = true # G2/G1: PinnedClient and ConfigManager for families
 hpm-docs.workspace = true # lane E: docs tools register from hpm-tools
 reqwest.workspace = true # lane E: usage telemetry flush
@@ -35,7 +35,8 @@ hpm-protocol.workspace = true
 base64.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-tokio = { workspace = true, features = ["net", "io-util", "time", "sync"] }
+tokio = { workspace = true, features = ["net", "io-util", "time", "sync", "test-util"] }
+tokio-util.workspace = true # tests build a RequestContext with its own deadline
 
 # Custom runner: one named case per golden (`<group>::<tool>__<case>`), and a
 # filter that selects no golden fails instead of passing with 0 tests.

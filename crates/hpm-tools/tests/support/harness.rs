@@ -29,9 +29,15 @@ use hpm_protocol::McpHandler;
 use hpm_tools::dispatcher::Dispatcher;
 use hpm_tools::families::FixScriptMode;
 use hpm_types::BoxFut;
-use hpm_types::context::{AdmissionKey, TrustedRoot};
+use hpm_types::context::{
+    AdmissionInput, AdmissionKey, Principal, ProgressSink, ProtocolVersion, TrustedRoot,
+};
+use hpm_types::dispatch::DispatchOutcome;
+use hpm_types::registry::RegistryStore;
+use hpm_types::tool::ToolError;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio_util::sync::CancellationToken;
 
 use super::scenarios::{self, Endpoints, FAKE_PASSWORD, FAKE_USER, Scenario};
 use super::scrub::Scrubber;
@@ -700,6 +706,130 @@ pub async fn call_tool_mode(
         files,
         work: sandbox.work.clone(),
     })
+}
+
+/// [`call_tool`] for a call the client cancels: once `cancel_when` fires,
+/// `notifications/cancelled` is sent. A cancelled request gets no response, so
+/// this returns what ServiceNow received, after waiting for `requests` of them.
+pub async fn cancel_tool(
+    world: &World,
+    id: &str,
+    sc: Scenario,
+    tool: &str,
+    args: Value,
+    mut cancel_when: tokio::sync::mpsc::UnboundedReceiver<()>,
+    requests: usize,
+) -> Result<Vec<super::http::Described>, String> {
+    let sandbox = make_sandbox(world, id, &sc)?;
+    let dispatcher = SingleUser::new(sandbox.config.clone(), sandbox.client_deps())
+        .docs_base_url(sandbox.raw_github_base.clone())
+        .working_dir(sandbox.work.clone())
+        .dispatcher(*KEY)?;
+    let handler = McpHandler::builder(TrustedRoot::single_user_stdio(), dispatcher)
+        .registry(sandbox.config.clone())
+        .build();
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let server = tokio::spawn(hpm_protocol::stdio::serve_io(
+        handler,
+        server_read,
+        server_write,
+    ));
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let mut client = Client {
+        write: client_write,
+        lines: BufReader::new(client_read).lines(),
+        next_id: 0,
+    };
+    world.stub.reset(sc.stub.clone());
+    let init = json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {"name": "flow-test", "version": "0.0.0"}
+    });
+    client.request("initialize", &init).await?;
+    client
+        .send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await?;
+    world.stub.take();
+    client
+        .send(&json!({
+            "jsonrpc": "2.0", "id": 99, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}
+        }))
+        .await?;
+    tokio::time::timeout(STEP_TIMEOUT, cancel_when.recv())
+        .await
+        .map_err(|_| "the call never reached the cancel point".to_owned())?;
+    client
+        .send(&json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": 99}
+        }))
+        .await?;
+    let mut outbound = world.stub.take();
+    let waited = std::time::Instant::now();
+    while outbound.len() < requests && waited.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(SETTLE).await;
+        outbound.extend(world.stub.take());
+    }
+    tokio::time::sleep(SETTLE).await;
+    outbound.extend(world.stub.take());
+    drop(client);
+    let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+    Ok(outbound)
+}
+
+struct NoProgress;
+
+impl ProgressSink for NoProgress {
+    fn emit(&self, _: f64, _: Option<f64>, _: Option<String>) -> BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// One dispatcher call that must finish within `deadline` (the stdio handler
+/// always gives a call its full ten minutes), and what ServiceNow received.
+pub async fn call_with_deadline(
+    world: &World,
+    id: &str,
+    sc: Scenario,
+    tool: &str,
+    args: Value,
+    deadline: Duration,
+) -> Result<
+    (
+        Result<DispatchOutcome, ToolError>,
+        Vec<super::http::Described>,
+    ),
+    String,
+> {
+    let sandbox = make_sandbox(world, id, &sc)?;
+    let dispatcher = production(&sandbox, *KEY)?;
+    world.stub.reset(sc.stub.clone());
+    let instance = sandbox
+        .config
+        .snapshot_for(&Principal::LocalOperator)
+        .resolve_requested(None)
+        .map_err(|e| format!("{e:?}"))?;
+    let ctx = TrustedRoot::single_user_stdio()
+        .admit(
+            AdmissionInput {
+                mcp_request_id: "deadline-1".into(),
+                protocol_version: ProtocolVersion::new(PROTOCOL_VERSION),
+                client_capabilities: Value::Null,
+                client_name: "flow-test".into(),
+                instance,
+                instance_miss: None,
+                cancel: CancellationToken::new(),
+                deadline: std::time::Instant::now() + deadline,
+                progress: Arc::new(NoProgress),
+            },
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    let outcome = dispatcher.call_tool(&ctx, tool, args).await;
+    Ok((outcome, world.stub.take()))
 }
 
 /// `tools/list` through the real composition with the given fix-script mode.

@@ -13,9 +13,9 @@ use serde_json::Value;
 
 use super::http::Method;
 use super::{
-    AggregateQuery, ClientError, RecordParams, RecordQuery, ServiceNowClient, SessionContext,
-    State, record_path, records_path, result_of, stats_count_of, stats_count_path, stats_path,
-    table_path,
+    AggregateQuery, ClientError, RecordPage, RecordParams, RecordQuery, ServiceNowClient,
+    SessionContext, State, record_path, records_path, result_of, stats_count_of, stats_count_path,
+    stats_path, table_path,
 };
 
 /// Cheap to clone. Obtain with [`ServiceNowClient::pinned`] or, in tools,
@@ -106,6 +106,39 @@ impl PinnedClient {
     ) -> Result<Value, ClientError> {
         let path = records_path(table, query)?;
         Ok(result_of(self.rest(Method::Get, &path, None).await?))
+    }
+
+    /// [`Self::get_records`] with the total a pager needs.
+    pub async fn get_page(
+        &self,
+        table: &str,
+        query: &RecordQuery,
+    ) -> Result<RecordPage, ClientError> {
+        let path = records_path(table, query)?;
+        let response = self
+            .client
+            .respond_in(&self.state, Method::Get, &path, None)
+            .await?;
+        Ok(RecordPage {
+            total: response
+                .header("x-total-count")
+                .and_then(|v| v.trim().parse().ok()),
+            rows: result_of(response.data()),
+        })
+    }
+
+    /// A clone the call's cancellation token no longer reaches, for writes that
+    /// must finish once started (a transactional batch and its rollback). The
+    /// caller checks cancellation between requests itself.
+    #[must_use]
+    pub fn without_cancel(&self) -> Self {
+        Self {
+            client: ServiceNowClient {
+                cancel: None,
+                ..self.client.clone()
+            },
+            state: self.state.clone(),
+        }
     }
 
     /// `getRecord` on the pinned instance.

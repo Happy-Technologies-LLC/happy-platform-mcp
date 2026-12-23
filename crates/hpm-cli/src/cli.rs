@@ -69,12 +69,20 @@ pub fn main(args: &[String]) -> ExitCode {
     let mut stderr = std::io::stderr();
     match route(args, &mut stdout, &mut stderr) {
         Dispatch::Serve { docs_only } => {
+            if let Err(e) = crate::tls_env::apply_process_env() {
+                let _ = writeln!(stderr, "{}: {e}", crate::NAME);
+                return ExitCode::FAILURE;
+            }
             // A-6: like 6.2.0, only the servers read `.env`, not `instance …`/help.
             crate::http::load_dotenv();
             crate::serve_stdio(docs_only)
         }
         Dispatch::Exit(code) => exit(code),
         Dispatch::Instance => {
+            if let Err(e) = crate::tls_env::apply_process_env() {
+                let _ = writeln!(stderr, "{}: {e}", crate::NAME);
+                return ExitCode::FAILURE;
+            }
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

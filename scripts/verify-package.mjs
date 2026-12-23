@@ -585,7 +585,7 @@ async function verifyPackage(resources) {
   const lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'));
   for (const [path, version] of Object.entries({
     'node_modules/@modelcontextprotocol/sdk': '1.32.2', 'node_modules/@hono/node-server': '2.1.8',
-    'node_modules/hono': '4.13.18', 'node_modules/axios': '1.20.0', 'node_modules/fast-uri': '3.1.9',
+    'node_modules/hono': '4.13.28', 'node_modules/axios': '1.22.0', 'node_modules/fast-uri': '3.1.9',
     'node_modules/qs': '6.16.1', 'node_modules/brace-expansion': '5.0.12',
   })) {
     assert(lock.packages?.[path]?.version === version, 'committed lock has an unexpected version for ' + path);
@@ -654,7 +654,7 @@ async function verifyPackage(resources) {
   }
 
   assert(packedRoot.dependencies?.['@modelcontextprotocol/sdk'] === '1.32.2', 'packed root SDK dependency is not 1.32.2');
-  assert(packedRoot.dependencies?.axios === '1.20.0', 'packed root Axios dependency is not 1.20.0');
+  assert(packedRoot.dependencies?.axios === '1.22.0', 'packed root Axios dependency is not 1.22.0');
   assert(packedRoot.engines?.node === '>=20', 'packed root Node engine is not >=20');
   assert(packedRoot.bundleDependencies?.length === 1 && packedRoot.bundleDependencies[0] === '@modelcontextprotocol/sdk', 'packed root does not retain the SDK-only bundle');
   assert(!['prepack', 'postpack', 'postinstall'].some((name) => Object.hasOwn(packedRoot.scripts ?? {}, name)), 'packed root contains an obsolete mutation lifecycle');
@@ -686,7 +686,7 @@ async function verifyPackage(resources) {
   );
   requireOnlyVersion(tree, '@modelcontextprotocol/sdk', '1.32.2');
   requireOnlyVersion(tree, '@hono/node-server', '2.1.8');
-  requireOnlyVersion(tree, 'axios', '1.20.0');
+  requireOnlyVersion(tree, 'axios', '1.22.0');
 
   const auditOutput = runNpm(npmCliPath, ['audit', '--audit-level=low'], consumerDir);
 

@@ -20,7 +20,8 @@
 //!    is returned. A dry run stops here too.
 //!
 //! Writes then run one request at a time (cancellation ends the run between
-//! requests; a runtime write failure is reported per record). Afterwards each
+//! requests; a runtime write failure is reported per record, with
+//! `outcome: "unknown"` when a timeout or 5xx leaves it open). Afterwards each
 //! written record is checked for update-set capture: a `sys_update_xml` row in
 //! the session user's current update set, updated no earlier than the write
 //! response's `sys_updated_on`, whose name is the one ServiceNow builds for the
@@ -42,6 +43,7 @@ use super::handlers::{Api, Done, Reply, aggregate, facts, message};
 use super::json::pretty;
 use crate::families::common::failed_outcome;
 use crate::logic::bulk_limits::{UpsertInput, is_sys_id, validate_upsert_input};
+use crate::logic::encoded_query::stable_order;
 
 /// Longest super-class chain walked (ServiceNow's deepest is a handful).
 const MAX_CHAIN: usize = 16;
@@ -130,18 +132,20 @@ async fn read_all(
     fields: &str,
 ) -> Result<Vec<Value>, ClientError> {
     let mut all = Vec::new();
+    let query = stable_order(&query);
     for page in 0..MAX_DICTIONARY_PAGES {
+        let offset = page * DICTIONARY_PAGE;
         let q = RecordQuery {
             query: Some(query.clone()),
             limit: Some(DICTIONARY_PAGE.to_string()),
-            offset: (page > 0).then(|| (page * DICTIONARY_PAGE).to_string()),
+            offset: (page > 0).then(|| offset.to_string()),
             fields: Some(fields.to_owned()),
-            order_by: Some("sys_id".to_owned()),
+            ..RecordQuery::default()
         };
-        let got = api.get_records(table, &q).await.map(rows)?;
-        let n = got.len();
-        all.extend(got);
-        if n < DICTIONARY_PAGE {
+        let got = api.get_page(table, &q).await?;
+        let last = got.is_last(offset, DICTIONARY_PAGE);
+        all.extend(rows(got.rows));
+        if last {
             return Ok(all);
         }
     }
@@ -602,6 +606,8 @@ struct Entry {
     reason: Option<String>,
     /// The write response's `sys_updated_on`.
     written_at: Option<String>,
+    /// The write failed in a way that does not say whether it landed.
+    unknown: bool,
 }
 
 pub async fn upsert_records(
@@ -658,6 +664,7 @@ pub async fn upsert_records(
             capture: "not_applicable",
             reason: None,
             written_at: None,
+            unknown: false,
         };
         match &item.plan {
             Plan::Refused(why) => {
@@ -687,7 +694,9 @@ pub async fn upsert_records(
                             entry.written_at = created.get("sys_updated_on").map(text_of);
                         }
                         Err(e) => {
-                            outcomes.push(failed_outcome(&e));
+                            let outcome = failed_outcome(&e);
+                            outcomes.push(outcome);
+                            entry.unknown = outcome == MutationOutcome::Unknown;
                             entry.action = "failed";
                             entry.reason = Some(message(&e));
                         }
@@ -713,7 +722,9 @@ pub async fn upsert_records(
                             entry.written_at = updated.get("sys_updated_on").map(text_of);
                         }
                         Err(e) => {
-                            outcomes.push(failed_outcome(&e));
+                            let outcome = failed_outcome(&e);
+                            outcomes.push(outcome);
+                            entry.unknown = outcome == MutationOutcome::Unknown;
                             entry.action = "failed";
                             entry.reason = Some(message(&e));
                         }
@@ -793,6 +804,9 @@ pub async fn upsert_records(
                 o.insert("fields".into(), json!(e.changed));
             }
             o.insert("capture".into(), json!(e.capture));
+            if e.unknown {
+                o.insert("outcome".into(), json!("unknown"));
+            }
             if let Some(why) = &e.reason {
                 o.insert("reason".into(), json!(why));
             }

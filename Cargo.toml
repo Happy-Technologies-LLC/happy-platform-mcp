@@ -53,7 +53,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 # preserve_order: JSON objects keep insertion order, matching 6.2.0 (JS) key order in tool output.
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.11" # same major as rmcp's, so `cargo tree -d` stays empty
 tempfile = "=3.27.0"
 thiserror = "2"
@@ -65,6 +65,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "=2.5.9"
 uuid = { version = "1", features = ["v7"] }
+x509-parser = "0.18.1" # reads basicConstraints of operator CA files; no default features (no verification backend)
 zeroize = "1"
 
 [workspace.lints.rust]

@@ -131,7 +131,8 @@ p('image secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/publish-image\.
 #     `dist build` then reuses the signed files. The archive is verified afterwards with the same checks
 #     as promote.yml's macOS gate, and the temporary keychain is deleted in an `always()` step.
 #     The Apple secrets live in the `release` environment, so macOS builds run in it; the other
-#     targets run in `release-signing` (v* tags, no reviewers; Windows Authenticode OIDC subject).
+#     targets run in `release-signing` (v* tags; Windows Authenticode OIDC subject). Both environments
+#     require reviewer approval, so every build leg waits for it.
 #     A job-level environment cannot differ per matrix entry except through a matrix expression.
 my $build_env = q{    environment: ${{ startsWith(matrix.runner, 'macos') && 'release' || 'release-signing' }}
 };
@@ -189,10 +190,11 @@ p('macos keychain cleanup', 1, sub { $y =~ s{(          name: artifacts-build-lo
 #     msvc, leading space included) and in the shell (the runner's default, pwsh: Git bash would give
 #     build scripts a different environment). The verify step (in the build job, after `dist build` and
 #     before the upload) fails unless every exe in the zip is validly signed.
-#     The Azure OIDC login runs in the `release-signing` environment (see #13; no reviewers, v* tags
-#     only), which is also the Entra federated-credential subject. `id-token: write` is job-level and
+#     The Azure OIDC login runs in the `release-signing` environment (see #13; required reviewer, v*
+#     tags only), which is also the Entra federated-credential subject. `id-token: write` is job-level and
 #     therefore also granted to the macOS legs, which never request a token. Account `happytech-signing`,
-#     profile `happytech-public`.
+#     profile `happytech-public`. `cache-dependencies: false`: the signing module and tools are
+#     downloaded on each run, not restored from the Actions cache, which other workflow runs can write.
 #     No unsigned fallback: as on macOS, a missing secret fails the leg (checked before the prebuild,
 #     so it fails in seconds). The workflow runs on `v*` tag pushes only (pr-run-mode = "skip").
 p('build permissions (azure oidc)', 1, sub { $y =~ s{^(    environment: \$\{\{ startsWith\(matrix\.runner, 'macos'\) && 'release' \|\| 'release-signing' \}\}\n)}{$1    permissions:\n      "contents": "read"\n      "id-token": "write"\n}m });
@@ -235,6 +237,7 @@ my $win_sign = q{      - name: Require the Azure Artifact Signing configuration
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
+          cache-dependencies: false
           exclude-environment-credential: true
           exclude-workload-identity-credential: true
           exclude-managed-identity-credential: true

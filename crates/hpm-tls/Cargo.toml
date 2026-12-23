@@ -1,6 +1,6 @@
 [package]
 name = "hpm-tls"
-description = "happy-platform-mcp TLS key-exchange policy: the rustls aws-lc-rs provider with ML-KEM-1024 first, installed once as the process default."
+description = "happy-platform-mcp TLS policy: the rustls aws-lc-rs provider with ML-KEM-1024 first, installed once as the process default, and the shared reqwest client builder."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+reqwest.workspace = true
 rustls.workspace = true
 thiserror.workspace = true
 

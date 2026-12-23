@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+mod common;
+
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const REFUSED: &str = "Happy MCP Server HTTP startup refused: ";
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -348,6 +350,18 @@ fn guard_rejects_missing_token_and_foreign_host_or_origin() {
         "",
     );
     assert_eq!(r.status, 200, "{}", r.body);
+}
+
+/// RUSTSEC-2026-0650: a 26 KB body overflowed a worker's stack and killed the server.
+#[test]
+fn a_nested_raw_value_body_is_a_parse_error_not_a_crash() {
+    let s = start(&[]);
+    let body = common::nested_raw_value(40);
+    let r = authed(s.addr, "POST", "/mcp", &[JSON_CT, ACCEPT_BOTH], &body);
+    assert_eq!(r.status, 400, "{}; stderr: {}", r.body, s.stderr());
+    assert_eq!(r.json()["error"]["code"], -32700, "{}", r.body);
+    let health = authed(s.addr, "GET", "/health", &[], "");
+    assert_eq!(health.status, 200, "server died: {}", s.stderr());
 }
 
 #[test]
