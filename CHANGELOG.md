@@ -23,6 +23,15 @@
 - The npm launcher says what is wrong on an unsupported Linux system instead of printing only the loader's error: glibc older than 2.34, or a missing `libdbus-1.so.3` (with the package to install).
 - `docker-compose.yml` runs the published 7.x image instead of building the 6.x Node `Dockerfile`, and its health check no longer needs `node`.
 - Release: preflight fails a release tag (not a prerelease) when any version in `server.json` differs from the tag, before anything is built or published.
+- `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE` add private certificate authorities to the built-in roots, so TLS-inspecting proxies and private CAs work again.
+- `TLS_GROUPS` works as in 6.2.1 for the groups 7.x supports (P-521 and X448 are not available).
+- Bulk update and delete, the upsert schema reads and update-set record selection no longer stop at a page that ACLs left short. Pages are ordered by `sys_id` inside the encoded query unless the query orders itself.
+- `SN-Upsert-Records` marks a write that timed out or got a 5xx with `"outcome": "unknown"`.
+- Cancelling a transactional `SN-Batch-Create` deletes the records it had already created.
+
+### Changed
+
+- The default TLS key exchange also offers P-256 and P-384, after the ML-KEM and X25519 groups, so servers that accept only those curves can be reached.
 
 ## 7.3.1-rc.2 - 2026-12-23 (GitHub prerelease only: proves Windows signing in CI; npm, image and MCP registry are not published)
 
