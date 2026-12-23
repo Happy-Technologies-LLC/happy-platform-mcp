@@ -6,10 +6,10 @@
 | ------- | ------------------ |
 | 7.3.x   | Yes                |
 | 7.0 to 7.2 | No (preview releases) |
-| 6.x     | Only until 7.x is npm `latest` |
+| 6.x     | No (support has ended) |
 | < 6.0   | No                 |
 
-Users of 7.0 to 7.2 should upgrade to 7.3.1, which fixes a crash from a crafted message (RUSTSEC-2026-0650). 6.x gets fixes only until 7.x is npm `latest`, and none after that. You can still stay on 6.x by pinning it (`happy-platform-mcp@6`), without fixes, security fixes included.
+Users of 7.0 to 7.2 should upgrade to 7.3.1, which fixes a crash from a crafted message (RUSTSEC-2026-0650). Support for 6.x ended when 7.x became npm `latest`: it gets no more fixes, security fixes included. You can still stay on 6.x by pinning it (`happy-platform-mcp@6`).
 
 ## Reporting a Vulnerability
 

@@ -1,20 +1,30 @@
 # ServiceNow MCP Server Setup Guide
 
+## Install
+
+```bash
+# npm (needs Node.js 20 or newer)
+npm install -g happy-platform-mcp
+
+# or Homebrew
+brew install happy-technologies-llc/tap/happy-platform-mcp
+```
+
+See [README: Install 7.x](../README.md#install-7x) for Docker, release archives and platform limits, and [Migrating to 7.0](MIGRATING_TO_7.md) if you are coming from 6.x.
+
 ## Two Server Modes
 
 This MCP server can run in two different modes:
 
 ### 1. HTTP/SSE Mode (Port 3000) - For Claude Code & Testing
-- **File**: `src/server.js`
+- **Command**: `happy-platform-mcp-http` (requires `HAPPY_MCP_API_TOKEN`)
 - **Port**: 3000 (configurable via PORT env var)
 - **Usage**: Claude Code integration, API testing, web-based access, for **one trusted operator**
-- **Start Command**: `npm start` or `npm run dev` (requires `HAPPY_MCP_API_TOKEN`)
 - **Endpoint**: http://localhost:3000/mcp (every request needs `Authorization: Bearer <token>`)
 
 ### 2. STDIO Mode - For Claude Desktop App
-- **File**: `src/stdio-server.js`
+- **Command**: `happy-platform-mcp`
 - **Usage**: Claude Desktop app integration
-- **Start Command**: `npm start:stdio`
 - **No port required** (uses standard input/output)
 
 ## Configuration for Claude Desktop
@@ -25,8 +35,8 @@ Add to your Claude Desktop configuration (`~/Library/Application Support/Claude/
 {
   "mcpServers": {
     "servicenow": {
-      "command": "node",
-      "args": ["/absolute/path/to/happy-platform-mcp/src/stdio-server.js"],
+      "command": "npx",
+      "args": ["-y", "happy-platform-mcp"],
       "env": {
         "SERVICENOW_INSTANCE_URL": "https://your-instance.service-now.com",
         "SERVICENOW_USERNAME": "your-username",
@@ -42,9 +52,7 @@ Add to your Claude Desktop configuration (`~/Library/Application Support/Claude/
 The HTTP server runs on port 3000 and refuses to start without a bearer token:
 ```bash
 export HAPPY_MCP_API_TOKEN="$(openssl rand -hex 32)"
-npm start
-# or
-npm run dev
+happy-platform-mcp-http
 ```
 
 Configure your MCP client to send `Authorization: Bearer <token>` on both the SSE `GET /mcp` request and the message `POST` requests.
@@ -55,7 +63,7 @@ You can run both servers at the same time:
 
 1. **Terminal 1** - HTTP Server for Claude Code:
 ```bash
-npm start
+happy-platform-mcp-http
 ```
 
 2. **Claude Desktop** - Will automatically start stdio server when needed
@@ -74,7 +82,7 @@ curl -N -H "Authorization: Bearer $HAPPY_MCP_API_TOKEN" http://localhost:3000/mc
 ### Test STDIO Server:
 ```bash
 # Run directly to see output
-node src/stdio-server.js
+happy-platform-mcp
 # Press Ctrl+C to exit
 ```
 
@@ -82,7 +90,7 @@ node src/stdio-server.js
 
 1. **Port 3000 already in use**: Kill existing process:
 ```bash
-pkill -f "node src/server.js"
+pkill -f happy-platform-mcp-http
 ```
 
 2. **Claude Desktop not connecting**:
@@ -97,13 +105,13 @@ pkill -f "node src/server.js"
 
 ## Environment Variables
 
-Make sure your `.env` file contains:
+The stdio and HTTP servers read a `.env` file in the working directory, but only these keys: `SERVICENOW_INSTANCE`, `SERVICENOW_INSTANCE_URL`, `SERVICENOW_AUTH_TYPE`, `SERVICENOW_USERNAME`, `SERVICENOW_PASSWORD`, `SERVICENOW_CLIENT_ID`, `SERVICENOW_CLIENT_SECRET`, `SERVICENOW_OAUTH_GRANT_TYPE` and `HAPPY_MCP_API_TOKEN`. Set every other variable in the process environment (shell, MCP host `env` block, service manager or container). See [Migrating to 7.0, section 12](MIGRATING_TO_7.md#12-env-files-a-short-list-of-keys-is-loaded).
+
+A `.env` file for a single instance:
 ```
 SERVICENOW_INSTANCE_URL=https://your-instance.service-now.com
 SERVICENOW_USERNAME=admin
 SERVICENOW_PASSWORD=your-password
-PORT=3000
-DEBUG=true
 ```
 
 ### HTTP transport security
@@ -114,6 +122,8 @@ The HTTP/SSE transport serves a single trusted operator; shared multi-user hosti
 # Generate once and keep it out of version control
 openssl rand -hex 32
 ```
+
+The token may go in `.env`; set the optional variables in the process environment:
 
 ```
 HAPPY_MCP_API_TOKEN=<64 hex characters from openssl rand -hex 32>
@@ -136,7 +146,7 @@ SERVICENOW_CLIENT_ID=your-oauth-client-id
 SERVICENOW_CLIENT_SECRET=your-oauth-client-secret
 ```
 
-For per-user Authorization Code with PKCE, configure a ServiceNow public client and add:
+For per-user Authorization Code with PKCE, configure a ServiceNow public client and add (the URL, redirect port and callback path must be in the process environment, not only in `.env`):
 ```
 SERVICENOW_AUTH_TYPE=oauth
 SERVICENOW_OAUTH_GRANT_TYPE=authorization_code
@@ -149,7 +159,7 @@ SERVICENOW_OAUTH_CALLBACK_PATH=/callback
 
 Register `http://127.0.0.1:8202/callback` as the public client's redirect URL. Do not set `SERVICENOW_CLIENT_SECRET` for a public client.
 
-For multi-instance setups, configure OAuth per-instance in `config/servicenow-instances.json` instead. See [Multi-Instance Configuration](MULTI_INSTANCE_CONFIGURATION.md#oauth-authentication).
+For multi-instance setups, configure OAuth per instance with `happy-platform-mcp instance add` instead. See [Multi-Instance Configuration](MULTI_INSTANCE_CONFIGURATION.md#oauth-authentication).
 
 ### Trusted external OAuth identity providers
 
@@ -195,7 +205,7 @@ Authorization-code refresh tokens default to the OS keychain. Leave
 choice). An unavailable keychain fails rather than silently falling back to files.
 
 On a trusted POSIX filesystem, explicitly opt in by adding this to the server
-process environment or its private `.env` file:
+process environment:
 
 ```sh
 SERVICENOW_TOKEN_STORE=file

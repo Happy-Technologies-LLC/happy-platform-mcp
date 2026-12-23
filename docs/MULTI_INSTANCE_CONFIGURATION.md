@@ -178,7 +178,7 @@ For the stdio server, startup selects instances in this order:
 3. The first configured entry
 
 ```bash
-SERVICENOW_INSTANCE=prod node src/stdio-server.js
+SERVICENOW_INSTANCE=prod happy-platform-mcp
 # Selects the configured "prod" entry
 ```
 
@@ -217,9 +217,9 @@ Or use the package through `npx`:
 }
 ```
 
-For a source checkout, use `node src/stdio-server.js` for the server and
-`node src/cli.js instance list` (or another `instance` command) for CLI
-operations. Set `"cwd"` to the checkout directory.
+For a source build (`cargo build --release -p happy-platform-mcp`), use the full
+path of `target/release/happy-platform-mcp` as the `command`, and run the same
+binary with `instance list` (or another `instance` command) for CLI operations.
 
 The HTTP server does not use the stdio named override; it starts with the `"default": true` entry, or the first configured entry if none is marked.
 
