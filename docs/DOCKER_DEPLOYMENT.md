@@ -285,7 +285,7 @@ spec:
     spec:
       containers:
       - name: servicenow-mcp-server
-        image: nczitzer/happy-platform-mcp:latest
+        image: nczitzer/happy-platform-mcp:7.3.1
         ports:
         - containerPort: 3000
         env:
