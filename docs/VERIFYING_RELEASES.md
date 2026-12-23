@@ -96,7 +96,7 @@ spctl -a -vvv -t install happy-platform-mcp
 
 `spctl` should report `accepted` with `source=Notarized Developer ID`. (`-t install` is the type that assesses a bare command-line binary; `-t exec` only assesses app bundles.) A ticket cannot be stapled to a bare binary, so Gatekeeper looks the notarisation up online.
 
-For maintainers: the macOS build legs of the Release workflow run in the `release` GitHub environment, which holds the Apple signing secrets and requires reviewer approval. A release run therefore has one more approval round than before: the macOS builds, then the supply-chain job, then the npm and image publish jobs. The sign step waits for Apple's notary service for up to 60 minutes.
+For maintainers: every build leg of the Release workflow waits for reviewer approval. The macOS legs run in the `release` GitHub environment, which holds the Apple signing secrets; the Linux and Windows legs run in `release-signing`, which holds the Azure signing secrets. Approve both, then the supply-chain job, then the npm and image publish jobs, and, for a release that is not a prerelease, the Homebrew job. The macOS sign step waits for Apple's notary service for up to 60 minutes.
 
 The Windows binaries of releases from 7.3.1 are signed with Authenticode through Azure Artifact Signing and carry an RFC 3161 timestamp. The release workflow fails if any `.exe` in the Windows zip does not verify. Extract the archive and check the binaries in PowerShell:
 
