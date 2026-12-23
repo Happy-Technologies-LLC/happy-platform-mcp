@@ -133,7 +133,7 @@ docker pull nczitzer/happy-platform-mcp@sha256:<digest>
 
 Release archives (`happy-platform-mcp-<target>.tar.xz`, `.zip` on Windows) for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64, glibc only) and Windows (x86_64) are attached to each GitHub Release, for example `v7.3.1`. Each release has checksums, a signed checksum file, build provenance and an SBOM; see [Verifying releases](docs/VERIFYING_RELEASES.md). From 7.3.1 the macOS and Windows binaries are code-signed.
 
-To stay on 6.x, pin it: `npx -y happy-platform-mcp@6`. Linux needs glibc 2.34 or newer and the `libdbus-1` library (no Alpine or musl). There is no native Windows ARM64 build.
+To stay on 6.x, pin it: `npx -y happy-platform-mcp@6`. 6.x is supported only until 7.x is npm `latest`; after that you can still pin it, but it gets no more fixes, security fixes included (see [SECURITY.md](SECURITY.md#supported-versions)). Linux needs glibc 2.34 or newer and the `libdbus-1` library (no Alpine or musl). There is no native Windows ARM64 build.
 
 ### Start the stdio server
 

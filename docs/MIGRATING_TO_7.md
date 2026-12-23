@@ -19,6 +19,8 @@ It is written for people who run happy-platform-mcp on their own machine or serv
 | Homebrew | 7.x only | `brew install happy-technologies-llc/tap/happy-platform-mcp` | n/a |
 | Release archive | 7.x only | download from the GitHub Release, for example `v7.3.1` | n/a |
 
+**Support for 6.x ends when 7.x becomes npm `latest`.** Until then 6.x gets fixes. After that you can still stay on 6.x, pinned as above, but it gets no more fixes, security fixes included. Wherever this page says to stay on 6.x, that applies. See [SECURITY.md](../SECURITY.md#supported-versions).
+
 ### B. npm
 
 The npm package is a small Node launcher that starts the Rust binary for your platform. It pulls in one of five platform packages (`@happy-technologies/happy-platform-mcp-darwin-arm64`, `-darwin-x64`, `-linux-x64-gnu`, `-linux-arm64-gnu`, `-win32-x64`) and provides all three command names: `happy-platform-mcp`, `servicenow-mcp-server` and `happy-platform-mcp-http`. Node is needed only to run that launcher; the Homebrew, archive and image installs do not need it.
