@@ -5,14 +5,19 @@
 //! Like 6.2.0, progress goes to stdout and refusals to stderr; startup refusals
 //! exit 1, a signal-driven shutdown exits 0 (a second signal during the
 //! [`SHUTDOWN_GRACE`] window exits at once with 130 for SIGINT, 143 for SIGTERM).
+//!
+//! `happy-platform-mcp-http healthcheck` is the container health probe
+//! ([`healthcheck`]).
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hpm_core::config::{ConfigManager, Env, InstanceSummary};
 use hpm_protocol::McpHandler;
+use hpm_protocol::transport::auth::ApiToken;
 use hpm_protocol::transport::limits::HttpSecurity;
 use hpm_protocol::transport::{HttpApp, HttpConfig, InstancesFn};
 use hpm_tools::families::docs::telemetry::UsageTracker;
@@ -25,6 +30,8 @@ use crate::{NAME, multi_thread_runtime, single_user_dispatcher, updates_hint};
 const DEFAULT_PORT: u16 = 3000;
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_KEEPALIVE_MS: u64 = 15_000;
+/// Bound on each step (connect, write, read) of [`healthcheck`].
+const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(2);
 /// `Number.MAX_SAFE_INTEGER`.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 /// How long open connections may finish after the first SIGINT/SIGTERM, and the
@@ -44,17 +51,25 @@ pub fn load_dotenv() {
 }
 
 /// Process entry of `happy-platform-mcp-http`. Arguments are ignored, as `node
-/// src/server.js` ignores them, except the 7.0 `--version`/`-V` used by release smokes.
+/// src/server.js` ignores them, except the 7.0 `--version`/`-V` used by release
+/// smokes and `healthcheck` ([`healthcheck`]).
 pub fn main() -> ExitCode {
     let first = std::env::args_os().nth(1);
-    if matches!(
-        first.as_ref().and_then(|a| a.to_str()),
-        Some("--version" | "-V")
-    ) {
+    let first = first.as_ref().and_then(|a| a.to_str());
+    if matches!(first, Some("--version" | "-V")) {
         let _ = writeln!(std::io::stdout(), "{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     load_dotenv();
+    if first == Some("healthcheck") {
+        return match healthcheck(&Env::process()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{NAME}: healthcheck failed: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let runtime = match multi_thread_runtime() {
         Ok(rt) => rt,
         Err(e) => {
@@ -136,6 +151,65 @@ pub fn bind_host(value: Option<String>) -> String {
     value
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| DEFAULT_HOST.to_string())
+}
+
+/// One authenticated `GET /health` against the server that runs with the same
+/// environment, for container probes (the image has no shell and no `node`).
+/// The connection goes to loopback when the server listens on every interface,
+/// else to `HAPPY_MCP_BIND_HOST`. `Host` is the address connected to, which the
+/// server accepts whatever `HAPPY_MCP_ALLOWED_HOSTS` lists. Ok only for `200`.
+pub fn healthcheck(env: &Env) -> Result<(), String> {
+    let port = parse_port(env.get("PORT"))?;
+    if port == 0 {
+        return Err("PORT=0 picks an ephemeral port, which a health check cannot know".into());
+    }
+    let token = env.get("HAPPY_MCP_API_TOKEN");
+    ApiToken::parse(token.as_deref()).map_err(|e| e.0)?;
+    let token = token.unwrap_or_default();
+    let host = bind_host(env.get("HAPPY_MCP_BIND_HOST"));
+    let addrs = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve {host}:{port}: {e}"))?;
+    let mut last = format!("{host} resolves to no address");
+    for mut addr in addrs {
+        if addr.ip().is_unspecified() {
+            addr.set_ip(if addr.is_ipv4() {
+                Ipv4Addr::LOCALHOST.into()
+            } else {
+                Ipv6Addr::LOCALHOST.into()
+            });
+        }
+        match TcpStream::connect_timeout(&addr, HEALTHCHECK_TIMEOUT) {
+            Ok(stream) => return get_health(stream, addr, &token),
+            Err(e) => last = format!("cannot connect to {addr}: {e}"),
+        }
+    }
+    Err(last)
+}
+
+fn get_health(mut stream: TcpStream, addr: SocketAddr, token: &str) -> Result<(), String> {
+    let io = |e: std::io::Error| format!("GET http://{addr}/health: {e}");
+    stream
+        .set_write_timeout(Some(HEALTHCHECK_TIMEOUT))
+        .map_err(io)?;
+    stream
+        .set_read_timeout(Some(HEALTHCHECK_TIMEOUT))
+        .map_err(io)?;
+    let request = format!(
+        "GET /health HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).map_err(io)?;
+    let mut status = String::new();
+    BufReader::new(stream.take(1024))
+        .read_line(&mut status)
+        .map_err(io)?;
+    match status.split_ascii_whitespace().nth(1) {
+        Some("200") => Ok(()),
+        code => Err(format!(
+            "GET http://{addr}/health answered {}",
+            code.unwrap_or("nothing")
+        )),
+    }
 }
 
 /// `new Date().toISOString()`.
