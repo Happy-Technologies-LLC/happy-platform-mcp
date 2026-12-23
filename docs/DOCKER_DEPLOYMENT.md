@@ -2,7 +2,7 @@
 
 Deploy ServiceNow MCP Server using Docker for easy, consistent, and portable deployment.
 
-This guide is for the 7.x image, 7.3.1 or newer. While `latest` is still 6.x, use the `next` tag or a version tag such as `7.3.1`. The 7.x image has no shell and no Node.js, and runs as uid 65532.
+This guide is for the 7.x image, 7.3.1 or newer; `latest` is 7.x. The 7.x image has no shell and no Node.js, and runs as uid 65532.
 
 The container runs the HTTP/SSE transport for **one trusted operator**. Every request, health checks included, must carry `Authorization: Bearer <HAPPY_MCP_API_TOKEN>`, and the container refuses to start without a valid token. Shared multi-user hosting (several people or tenants behind one container or token) isn't supported. See [HTTP Transport Security](../README.md#http-transport-security) for the full contract.
 
@@ -57,21 +57,9 @@ docker-compose up -d
 
 The bundled `docker-compose.yml` publishes on `127.0.0.1:3000`, defaults `HAPPY_MCP_ALLOWED_HOSTS` to `localhost:3000,127.0.0.1:3000`, and runs an authenticated health check.
 
-### Option 3: Build Locally
+### Building locally
 
-```bash
-# Build the image
-docker build -t servicenow-mcp-server .
-
-# Run the container
-docker run -d -p 127.0.0.1:3000:3000 \
-  -e HAPPY_MCP_API_TOKEN \
-  -e HAPPY_MCP_ALLOWED_HOSTS=localhost:3000,127.0.0.1:3000 \
-  -e SERVICENOW_INSTANCE_URL=https://dev123456.service-now.com \
-  -e SERVICENOW_USERNAME=admin \
-  -e SERVICENOW_PASSWORD=your-password \
-  servicenow-mcp-server
-```
+The `Dockerfile` in the repository root builds the 6.x JavaScript server, which is no longer supported. The 7.x image is packaged from release binaries by `docker/rust.Dockerfile`; use the published image.
 
 ## 🌐 Multi-Instance Configuration
 
@@ -400,7 +388,7 @@ curl -i -H "Authorization: Bearer $HAPPY_MCP_API_TOKEN" http://localhost:3000/he
 ## 📦 Available Tags
 
 - `latest` - Latest promoted release
-- `next` - Newest 7.x release, before promotion
+- `next` - Newest release, which may not be promoted to `latest` yet
 - `X.Y.Z` (for example `7.3.1`) - Specific version
 - `X.Y` and `X` - Move when a release of that line is promoted
 

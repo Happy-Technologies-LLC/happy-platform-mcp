@@ -58,7 +58,7 @@ Evidence that a dist-tag-only entry validates without a publish: live test 2026-
 
 ### 1. Publish Workflow (`publish.yml`)
 
-This workflow and the Security Patch Workflow release the 6.x line. 6.x is supported only until 7.x is npm `latest` ([SECURITY.md](../SECURITY.md#supported-versions)); after that it gets no more fixes. The 6.x rules below about not moving `latest` are safeguards, not a promise of further 6.x releases.
+This workflow and the Security Patch Workflow release the 6.x line. Support for 6.x has ended: 7.x is npm `latest`, and 6.x gets no more fixes ([SECURITY.md](../SECURITY.md#supported-versions)). The 6.x rules below about not moving `latest` are safeguards, not a promise of further 6.x releases.
 
 **Triggers:**
 - Push to `main` branch when:

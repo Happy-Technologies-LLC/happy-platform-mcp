@@ -30,6 +30,8 @@
 
 ---
 
+> **Upgrading from 6.x?** `latest` is now 7.x. If 6.x saved a password or client secret in your OS keychain, bind it once per instance, in a terminal: `npx -y happy-platform-mcp instance credential bind <name>`. Credentials set as environment variables need nothing. There is no native npm build for Windows ARM64, musl/Alpine or glibc older than 2.34: on Linux use the [container image](#install-7x); on Windows ARM64 stay on `happy-platform-mcp@6`, which gets no more fixes. See [Migrating to 7.0](docs/MIGRATING_TO_7.md).
+
 > **Migrating from `servicenow-mcp-server`?** The npm package has been renamed to `happy-platform-mcp` and the Docker image to `nczitzer/happy-platform-mcp`. The old names are deprecated but will continue to work temporarily. Update your dependencies:
 > ```bash
 > # npm
@@ -38,7 +40,7 @@
 > # Docker
 > docker pull nczitzer/happy-platform-mcp:latest
 > ```
-> The old image `nczitzer/mcp-servicenow-nodejs` gets 6.x updates only; 7.x is published only as `nczitzer/happy-platform-mcp`.
+> The old image `nczitzer/mcp-servicenow-nodejs` stays on 6.x, which is no longer supported; 7.x is published only as `nczitzer/happy-platform-mcp`.
 
 ## Stay in the loop
 
@@ -81,59 +83,44 @@ If you find this project useful, consider supporting its development. Contributi
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js 20+ for the npm install (7.x itself is a native binary; Homebrew, the release archives and the container image need no Node.js)
 - One or more ServiceNow&reg; instances with REST API access
 - Valid credentials for each instance
 
-### Install from npm
-
-```bash
-npx happy-platform-mcp
-```
-
-Or install globally:
-
-```bash
-npm install -g happy-platform-mcp
-```
-
-### Install from Source
-
-The source commands below run the 6.x JavaScript server in `src/`. The 7.x server builds with `cargo build --release -p happy-platform-mcp`.
-
-```bash
-git clone https://github.com/Happy-Technologies-LLC/happy-platform-mcp.git
-cd happy-platform-mcp
-npm install
-# Source checkout: use node src/cli.js <command>, or npm link first.
-node src/cli.js instance list
-```
-
 ### Install 7.x
 
-7.x is a Rust rewrite of the server with 64 tools: the 60 of 6.2.0 plus `SN-Bulk-Update`, `SN-Bulk-Delete`, `SN-Aggregate` and `SN-Upsert-Records`. Each 7.x release goes to the npm `next` tag and the Docker `:next` tag first; `latest` moves when the release is promoted, and stays on 6.x until then (`npm view happy-platform-mcp dist-tags` shows what each tag gets today). 7.3.0 was tagged but never published to npm; use 7.3.1 or newer. 7.x needs a one-time step for credentials saved by 6.x and changes some behaviour: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
+7.x is a Rust rewrite of the server with 64 tools: the 60 of 6.2.0 plus `SN-Bulk-Update`, `SN-Bulk-Delete`, `SN-Aggregate` and `SN-Upsert-Records`. It is what `latest` installs. Each new release goes to the npm `next` tag and the Docker `:next` tag first, and `latest` moves when the release is promoted (`npm view happy-platform-mcp dist-tags` shows what each tag gets today). 7.3.0 was tagged but never published to npm; use 7.3.1 or newer. Coming from 6.x? Read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first: saved credentials need a one-time step and some behavior changes.
 
 ```bash
-# npm (Node is only needed to run the small launcher; 7.x itself is a native binary)
-npx -y happy-platform-mcp@next instance list
-npm install -g happy-platform-mcp@next
-
-# Credentials saved by 6.x: bind each one once, in a terminal.
-# Without a global install (drop @next once latest is 7.x):
-npx -y happy-platform-mcp@next instance credential bind <name>
+# npm: install globally, or run without installing
+npm install -g happy-platform-mcp
+npx -y happy-platform-mcp instance list
 
 # Homebrew
 brew install happy-technologies-llc/tap/happy-platform-mcp
 
 # Docker: docker run does not pull on its own, so pull first.
-# Use the next tag, or pin the digest printed in the GitHub Release notes.
-docker pull nczitzer/happy-platform-mcp:next
+docker pull nczitzer/happy-platform-mcp:latest
+# Or pin the digest printed in the GitHub Release notes.
 docker pull nczitzer/happy-platform-mcp@sha256:<digest>
 ```
 
 Release archives (`happy-platform-mcp-<target>.tar.xz`, `.zip` on Windows) for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64, glibc only) and Windows (x86_64) are attached to each GitHub Release, for example `v7.3.1`. Each release has checksums, a signed checksum file, build provenance and an SBOM; see [Verifying releases](docs/VERIFYING_RELEASES.md). From 7.3.1 the macOS and Windows binaries are code-signed.
 
-To stay on 6.x, pin it: `npx -y happy-platform-mcp@6`. 6.x is supported only until 7.x is npm `latest`; after that you can still pin it, but it gets no more fixes, security fixes included (see [SECURITY.md](SECURITY.md#supported-versions)). Linux needs glibc 2.34 or newer and the `libdbus-1` library (no Alpine or musl). There is no native Windows ARM64 build.
+Linux needs glibc 2.34 or newer and the `libdbus-1` library (no Alpine or musl). There is no native Windows ARM64 build. To stay on 6.x, pin it: `npx -y happy-platform-mcp@6`. 6.x is no longer supported and gets no more fixes, security fixes included (see [SECURITY.md](SECURITY.md#supported-versions)).
+
+### Install from Source
+
+The 7.x server builds with Cargo (rustup reads the pinned toolchain; on Linux, install `libdbus-1-dev` and `pkg-config` first):
+
+```bash
+git clone https://github.com/Happy-Technologies-LLC/happy-platform-mcp.git
+cd happy-platform-mcp
+cargo build --release -p happy-platform-mcp
+target/release/happy-platform-mcp instance list
+```
+
+The JavaScript server in `src/` is the 6.x line, which is no longer supported.
 
 ### Start the stdio server
 
@@ -159,8 +146,8 @@ An MCP host can use the global command:
 ```
 
 Or use `npx` with `command: "npx"` and `args: ["-y", "happy-platform-mcp"]`.
-From a source checkout, use `node src/stdio-server.js`; source CLI commands
-use `node src/cli.js instance ...`.
+From a source build, use `target/release/happy-platform-mcp`; it takes the
+same commands.
 
 ### Configure Instances
 
@@ -251,11 +238,11 @@ cp .env.example .env
 
 ```bash
 # Stdio transport (for Claude Desktop); no HTTP token involved
-npm run stdio
+happy-platform-mcp
 
 # HTTP/SSE transport; refuses to start without a valid bearer token
 export HAPPY_MCP_API_TOKEN="$(openssl rand -hex 32)"
-npm run dev
+happy-platform-mcp-http
 ```
 
 ### HTTP Transport Security
@@ -517,9 +504,10 @@ For an ephemeral install, use `command: "npx"` with
 
 The registry setting points to metadata; credentials remain in the local OS
 keychain. `HAPPY_CONFIG_PATH` is optional with the default user path and must
-be set before the server starts. For source installs, use
-`node src/stdio-server.js` in the host config and `node src/cli.js instance
-<command>` for CLI operations. Restart Claude Desktop after editing its config.
+be set before the server starts. For a source build, set `command` to the full
+path of `target/release/happy-platform-mcp` and run the same binary with
+`instance <command>` for CLI operations. Restart Claude Desktop after editing
+its config.
 
 ## Authentication
 
@@ -716,7 +704,7 @@ curl -H "Authorization: Bearer $HAPPY_MCP_API_TOKEN" http://localhost:3000/healt
 ### Debug Mode
 
 ```bash
-DEBUG=true npm run dev
+DEBUG=true happy-platform-mcp-http
 ```
 
 ## Telemetry (opt-in, off by default)

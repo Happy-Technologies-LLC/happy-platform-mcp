@@ -2,7 +2,7 @@
 
 7.0 is a Rust rewrite of the server. It keeps all 60 tools of 6.2.0 (7.3 adds four more, 64 in all, section 4), their names, their arguments (one optional argument is added, section 6) and their normal output, and it keeps your instance registry and saved credentials. This page says how to get 7.x, what you must do once, and what looks different.
 
-Each 7.x release goes to the npm `next` tag and the Docker `:next` tag first. The `latest` tags move to it when it is promoted, a separate step; until a 7.x release is promoted, `latest` is 6.x. 7.3.0 was tagged but never published to npm (no package, image or GitHub Release exists), so use 7.3.1 or newer.
+7.x is what the npm and Docker `latest` tags give you, from 7.3.1. Each new release goes to the npm `next` tag and the Docker `:next` tag first. The `latest` tags move to it when it is promoted, a separate step. 7.3.0 was tagged but never published to npm (no package, image or GitHub Release exists), so use 7.3.1 or newer.
 
 It is written for people who run happy-platform-mcp on their own machine or server and keep its credentials in the OS keychain. For install commands see the README ("Install 7.x"); to check a download see [VERIFYING_RELEASES.md](VERIFYING_RELEASES.md).
 
@@ -10,16 +10,18 @@ It is written for people who run happy-platform-mcp on their own machine or serv
 
 ### A. Which channel you are on
 
-| You run | What you get | To get 7.x before promotion | To stay on 6.x |
-|---|---|---|---|
-| `npx -y happy-platform-mcp` (no tag) | 6.x until a 7.x release is promoted, then 7.x | `npx -y happy-platform-mcp@next` | pin `@6` |
-| `npx -y happy-platform-mcp@6` | the JavaScript 6.x server; a 7.x release never matches `@6` | n/a | nothing to do |
-| `npm install -g happy-platform-mcp` | 6.x until promotion | `npm install -g happy-platform-mcp@next` | `npm install -g happy-platform-mcp@6` |
-| `docker run nczitzer/happy-platform-mcp:latest` | 6.x until promotion | `:next`, `:7.3.1`, or pin the digest | pin the `:6` tag |
-| Homebrew | 7.x only | `brew install happy-technologies-llc/tap/happy-platform-mcp` | n/a |
-| Release archive | 7.x only | download from the GitHub Release, for example `v7.3.1` | n/a |
+| You run | What you get | To stay on 6.x |
+|---|---|---|
+| `npx -y happy-platform-mcp` (no tag) | 7.x | pin `@6` |
+| `npx -y happy-platform-mcp@6` | the JavaScript 6.x server; a 7.x release never matches `@6` | nothing to do |
+| `npm install -g happy-platform-mcp` | 7.x | `npm install -g happy-platform-mcp@6` |
+| `docker run nczitzer/happy-platform-mcp:latest` | 7.x, once you have pulled it (section C) | pin the `:6` tag |
+| Homebrew (`brew install happy-technologies-llc/tap/happy-platform-mcp`) | 7.x only | n/a |
+| Release archive, downloaded from the GitHub Release (for example `v7.3.1`) | 7.x only | n/a |
 
-**Support for 6.x ends when 7.x becomes npm `latest`.** Until then 6.x gets fixes. After that you can still stay on 6.x, pinned as above, but it gets no more fixes, security fixes included. Wherever this page says to stay on 6.x, that applies. See [SECURITY.md](../SECURITY.md#supported-versions).
+The `next` tag (`@next`, `:next`) is the newest release, which may not be promoted to `latest` yet.
+
+**Support for 6.x has ended.** You can still stay on 6.x, pinned as above, but it gets no more fixes, security fixes included. Wherever this page says to stay on 6.x, that applies. See [SECURITY.md](../SECURITY.md#supported-versions).
 
 ### B. npm
 
@@ -30,12 +32,13 @@ The npm package is a small Node launcher that starts the Rust binary for your pl
 ### C. Docker
 
 - `docker run` keeps using an image it already cached; it does not pull a newer one on its own. Run `docker pull nczitzer/happy-platform-mcp:<tag>` when you want a newer image.
-- Before promotion a 7.x image has only its version tag (for example `7.3.1`) and `next`, plus a digest. `latest` does not move until promotion, so an existing launcher that runs `:latest` keeps running 6.x.
-- The `7` and `7.0` tags still point at 7.0.3, an old release with known vulnerabilities (fixed in 7.2.3 and 7.2.4). Do not use `7.0`, and do not use `7` until a promotion has moved it.
-- To test 7.x use `:next`, or pin the digest: `nczitzer/happy-platform-mcp@sha256:<digest>`. The digest is in the GitHub Release notes. Pinning the digest is the safer choice, because `next` moves with each 7.x release.
+- `latest` is 7.x, so an existing launcher that runs `:latest` moves from 6.x to 7.x the next time it pulls. Do what this page says before you pull.
+- A new release has only its version tag (for example `7.3.1`), `next` and a digest until it is promoted. Promotion moves `latest`, `7` and the release's minor tag (`7.3` for 7.3.1) to it.
+- The `7.0` tag still points at 7.0.3, an old release with known vulnerabilities (fixed in 7.2.3 and 7.2.4). Do not use it.
+- To stay on one build, pin the version tag or the digest: `nczitzer/happy-platform-mcp@sha256:<digest>`. The digest is in the GitHub Release notes. Pinning the digest is the safer choice, because the other tags move.
 - The image is built on a glibc base (`gcr.io/distroless/cc-debian12:nonroot`) and has no shell. A container has no OS keychain session, so pass credentials as environment variables (`SERVICENOW_INSTANCE_URL`, `SERVICENOW_USERNAME`, `SERVICENOW_PASSWORD`), as with the 6.x image. Section 12 lists the keys a `.env` file still loads.
 - The HTTP server still requires `HAPPY_MCP_API_TOKEN`, as since 6.0.
-- The default command is still the HTTP server on port 3000, as in 6.x. For stdio (Claude Desktop and other MCP clients), run `docker run -i --rm nczitzer/happy-platform-mcp:next servicenow-mcp-server`.
+- The default command is still the HTTP server on port 3000, as in 6.x. For stdio (Claude Desktop and other MCP clients), run `docker run -i --rm nczitzer/happy-platform-mcp:latest servicenow-mcp-server`.
 - The container runs as the distroless `nonroot` user (uid 65532), not root. Mounted files, such as `/app/config/servicenow-instances.json`, must be readable by uid 65532. Generated fix scripts are written to `/app/scripts`, which uid 65532 owns; mount a host directory there that uid 65532 can write to if you want to keep them.
 - **Replace `node` health probes.** The 7.x image has no Node.js or shell, so a 6.x compose `healthcheck` or Kubernetes `exec` probe that runs `node` always fails: the container turns unhealthy, and a failing liveness probe restarts the pod again and again. From 7.3.1 use the binary's own check, `happy-platform-mcp-http healthcheck`. It sends the authenticated `GET /health` on loopback with the container's `PORT` and `HAPPY_MCP_API_TOKEN`, and exits 0 or 1. The image's `HEALTHCHECK` and the repository's `docker-compose.yml` already use it. In compose: `test: ["CMD", "happy-platform-mcp-http", "healthcheck"]`. In Kubernetes (which ignores the image's `HEALTHCHECK`):
 
@@ -68,7 +71,7 @@ There is a native build for Windows x64 only. The JavaScript 6.x server also ran
 ### G. Homebrew and release archives
 
 - `brew install happy-technologies-llc/tap/happy-platform-mcp`
-- Archives: `happy-platform-mcp-<target>.tar.xz` (`.zip` on Windows) with a `.sha256` file each, for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. Each archive holds all three binaries. They are attached to each GitHub Release (for example `v7.3.1`), which is marked as a prerelease until promotion.
+- Archives: `happy-platform-mcp-<target>.tar.xz` (`.zip` on Windows) with a `.sha256` file each, for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. Each archive holds all three binaries. They are attached to each GitHub Release (for example `v7.3.1`); a new release is marked as a prerelease until it is promoted.
 - Each release also carries `SHA256SUMS`, its Sigstore bundle `SHA256SUMS.sigstore.json` and a CycloneDX SBOM (`happy-platform-mcp.cdx.json`); the archives have build provenance. See [VERIFYING_RELEASES.md](VERIFYING_RELEASES.md).
 
 ### H. Same files, same credentials
@@ -93,7 +96,7 @@ If you run the server with `npx` and have no `happy-platform-mcp` command on you
 npx -y happy-platform-mcp instance credential bind <name>
 ```
 
-While `latest` is still 6.x, which has no `bind` command, add the tag: `npx -y happy-platform-mcp@next instance credential bind <name>`. The error messages below print the short form.
+The error messages below print the short form.
 
 What the command does:
 

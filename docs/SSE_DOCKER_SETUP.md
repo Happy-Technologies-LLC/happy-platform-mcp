@@ -31,7 +31,7 @@ The ServiceNow MCP Server now includes:
 
 > **Authentication required.** Every HTTP request, including `/health` and the SSE stream, must send `Authorization: Bearer $HAPPY_MCP_API_TOKEN`. The server refuses to start without a valid token (`openssl rand -hex 32`) and only accepts `Host` values that name the listener or appear in `HAPPY_MCP_ALLOWED_HOSTS`. See [HTTP Transport Security](../README.md#http-transport-security).
 
-> **Images.** The examples are for `nczitzer/happy-platform-mcp` 7.3.1 or newer; while `latest` is still 6.x, use the `next` tag. The old `nczitzer/mcp-servicenow-nodejs` image gets no 7.x releases. The 7.x image has no shell and no Node.js, so health probes run `happy-platform-mcp-http healthcheck`.
+> **Images.** The examples are for `nczitzer/happy-platform-mcp` 7.3.1 or newer; `latest` is 7.x. The old `nczitzer/mcp-servicenow-nodejs` image stays on 6.x, which is no longer supported. The 7.x image has no shell and no Node.js, so health probes run `happy-platform-mcp-http healthcheck`.
 
 ## 🚀 Quick Start (Docker)
 
