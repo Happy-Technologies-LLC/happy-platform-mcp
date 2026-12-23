@@ -55,7 +55,18 @@ pub(crate) fn apply_process_env() -> Result<(), String> {
                         file.unusable
                     );
                 }
-                if file.roots.is_empty() && file.not_ca.is_empty() && file.unusable == 0 {
+                if file.unread > 0 {
+                    eprintln!(
+                        "{NAME}: {var} file {shown}: did not read {} certificate(s): each \
+                         \"-----BEGIN CERTIFICATE-----\" must start its own line.",
+                        file.unread
+                    );
+                }
+                if file.roots.is_empty()
+                    && file.not_ca.is_empty()
+                    && file.unusable == 0
+                    && file.unread == 0
+                {
                     eprintln!(
                         "{NAME}: cannot load {var} file {shown}: it holds no PEM certificate. Its \
                          certificates are not trusted."
@@ -130,6 +141,9 @@ struct CaFile {
     not_ca: Vec<String>,
     /// Malformed PEM blocks, and certificates that cannot be parsed or used.
     unusable: usize,
+    /// `BEGIN CERTIFICATE` markers that started no block, so their certificates were not seen:
+    /// the PEM reader needs each at the start of a line.
+    unread: usize,
 }
 
 /// The CA certificates of a PEM file. rustls does not look at basicConstraints on a trust anchor,
@@ -140,7 +154,9 @@ fn read_roots(path: &Path) -> Result<CaFile, String> {
     let pem = without_line_boms(&std::fs::read(path).map_err(|e| e.to_string())?);
     let mut store = RootCertStore::empty();
     let mut file = CaFile::default();
+    let mut blocks = 0;
     for der in CertificateDer::pem_slice_iter(&pem) {
+        blocks += 1;
         // The iterator resumes after a malformed block, so the other certificates still count.
         let Ok(der) = der else {
             file.unusable += 1;
@@ -163,6 +179,9 @@ fn read_roots(path: &Path) -> Result<CaFile, String> {
             Err(_) => file.unusable += 1,
         }
     }
+    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    let markers = pem.windows(BEGIN.len()).filter(|w| *w == BEGIN).count();
+    file.unread = markers.saturating_sub(blocks);
     Ok(file)
 }
 
@@ -175,8 +194,10 @@ fn without_line_boms(pem: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// What OpenSSL's `X509_check_ca` accepts: basicConstraints CA:TRUE, or a self-signed X.509 v1
-/// certificate (old corporate roots). A keyUsage without keyCertSign rules a certificate out.
+/// basicConstraints CA:TRUE, or a self-signed X.509 v1 certificate (old corporate roots). A
+/// keyUsage without keyCertSign rules a certificate out. This is stricter than OpenSSL's
+/// `X509_check_ca`, which also accepts a v3 certificate that has keyCertSign and no
+/// basicConstraints.
 fn is_ca(cert: &X509Certificate<'_>) -> bool {
     let may_sign = cert
         .key_usage()

@@ -4,6 +4,10 @@
 
 7.3.0 was tagged but never published to npm, so this is the first published release with the 7.3.0 changes below. It is also the first release on npm, Docker and Homebrew whose macOS and Windows binaries are code-signed.
 
+### Security
+
+- Fixes a crash in 7.0.0 to 7.2.4. A crafted message of about 26 KB (nested `$serde_json::private::RawValue` strings) overflowed the stack and terminated the server (RUSTSEC-2026-0650). Over stdio one line was enough; over HTTP it needed a valid API token. `serde_json` is now 1.0.157 (which also fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0659), and the yanked `serde` and `pin-project-lite` versions are replaced.
+
 ### Added
 
 - `happy-platform-mcp-http healthcheck`: a health probe for containers that have no shell or `node`. It sends the authenticated `GET /health` over loopback using the server's `PORT`, `HAPPY_MCP_BIND_HOST` and `HAPPY_MCP_API_TOKEN`, and exits 0 for `200`, else 1. The native image declares it as its `HEALTHCHECK`, and `docker-compose.yml` uses it. A Kubernetes `exec` probe that ran `node` must call it instead (see [Migrating to 7.0](docs/MIGRATING_TO_7.md)).
@@ -24,6 +28,7 @@
 - `docker-compose.yml` runs the published 7.3.1 image (`nczitzer/happy-platform-mcp:7.3.1`) instead of building the 6.x Node `Dockerfile`, and its health check no longer needs `node`.
 - Release: preflight fails a release tag (not a prerelease) when any version in `server.json` differs from the tag, before anything is built or published.
 - `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE` add private certificate authorities to the built-in roots, so TLS-inspecting proxies and private CAs work again. Only CA certificates are used: unlike 6.x, a self-signed server certificate listed directly does not work. Issue the server certificate from a separate CA and list that CA.
+- A CA file with a `BEGIN CERTIFICATE` marker that does not start its own line now prints a warning instead of silently skipping that certificate.
 - `TLS_GROUPS` works as in 6.2.1 for the groups 7.x supports.
 - Bulk update and delete, upsert schema reads and update-set record selection no longer stop at a page that access controls left short or empty. Pages are sorted by `sys_id`, after any `ORDERBY` of your own. If a move or clone cannot read the whole selection, it now fails instead of acting on part of it.
 - `SN-Upsert-Records` marks a write that timed out or got a 5xx with `"outcome": "unknown"`.
