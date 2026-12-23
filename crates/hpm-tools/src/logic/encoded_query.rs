@@ -42,6 +42,26 @@ pub fn query_value<'a>(arg_name: &str, value: &'a str) -> Result<&'a str, ToolEr
     Ok(value)
 }
 
+/// `query` with a stable order for offset pagination: sorted by `sys_id` unless
+/// it already orders, so successive pages neither overlap nor skip. A trailing
+/// unpaired `^` is dropped first, because `^^` reads as a literal caret.
+pub fn stable_order(query: &str) -> String {
+    let orders = query
+        .replace("^^", "")
+        .split('^')
+        .any(|condition| condition.starts_with("ORDERBY"));
+    if orders {
+        return query.to_owned();
+    }
+    let carets = query.len() - query.trim_end_matches('^').len();
+    let query = if carets % 2 == 1 {
+        &query[..query.len() - 1]
+    } else {
+        query
+    };
+    format!("{query}^ORDERBYsys_id")
+}
+
 /// `%XX` decoding (invalid escapes kept verbatim; invalid UTF-8 replaced).
 pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -224,6 +244,20 @@ mod tests {
                 panic!("{bad:?} accepted");
             };
             assert!(m.starts_with("number must not contain"), "{m}");
+        }
+    }
+
+    #[test]
+    fn stable_order_adds_sys_id_only_to_unordered_queries() {
+        for (query, want) in [
+            ("active=true", "active=true^ORDERBYsys_id"),
+            ("active=true^", "active=true^ORDERBYsys_id"),
+            ("name=a^^", "name=a^^^ORDERBYsys_id"),
+            ("name=a^^ORDERBYx", "name=a^^ORDERBYx^ORDERBYsys_id"),
+            ("active=true^ORDERBYnumber", "active=true^ORDERBYnumber"),
+            ("ORDERBYDESCsys_created_on", "ORDERBYDESCsys_created_on"),
+        ] {
+            assert_eq!(stable_order(query), want, "{query}");
         }
     }
 

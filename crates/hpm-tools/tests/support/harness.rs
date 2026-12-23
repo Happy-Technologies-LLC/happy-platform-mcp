@@ -702,6 +702,78 @@ pub async fn call_tool_mode(
     })
 }
 
+/// [`call_tool`] for a call the client cancels: once `cancel_when` fires,
+/// `notifications/cancelled` is sent. A cancelled request gets no response, so
+/// this returns what ServiceNow received, after waiting for `requests` of them.
+pub async fn cancel_tool(
+    world: &World,
+    id: &str,
+    sc: Scenario,
+    tool: &str,
+    args: Value,
+    mut cancel_when: tokio::sync::mpsc::UnboundedReceiver<()>,
+    requests: usize,
+) -> Result<Vec<super::http::Described>, String> {
+    let sandbox = make_sandbox(world, id, &sc)?;
+    let dispatcher = SingleUser::new(sandbox.config.clone(), sandbox.client_deps())
+        .docs_base_url(sandbox.raw_github_base.clone())
+        .working_dir(sandbox.work.clone())
+        .dispatcher(*KEY)?;
+    let handler = McpHandler::builder(TrustedRoot::single_user_stdio(), dispatcher)
+        .registry(sandbox.config.clone())
+        .build();
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let server = tokio::spawn(hpm_protocol::stdio::serve_io(
+        handler,
+        server_read,
+        server_write,
+    ));
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let mut client = Client {
+        write: client_write,
+        lines: BufReader::new(client_read).lines(),
+        next_id: 0,
+    };
+    world.stub.reset(sc.stub.clone());
+    let init = json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {"name": "flow-test", "version": "0.0.0"}
+    });
+    client.request("initialize", &init).await?;
+    client
+        .send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .await?;
+    world.stub.take();
+    client
+        .send(&json!({
+            "jsonrpc": "2.0", "id": 99, "method": "tools/call",
+            "params": {"name": tool, "arguments": args}
+        }))
+        .await?;
+    tokio::time::timeout(STEP_TIMEOUT, cancel_when.recv())
+        .await
+        .map_err(|_| "the call never reached the cancel point".to_owned())?;
+    client
+        .send(&json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": {"requestId": 99}
+        }))
+        .await?;
+    let mut outbound = world.stub.take();
+    let waited = std::time::Instant::now();
+    while outbound.len() < requests && waited.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(SETTLE).await;
+        outbound.extend(world.stub.take());
+    }
+    tokio::time::sleep(SETTLE).await;
+    outbound.extend(world.stub.take());
+    drop(client);
+    let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+    Ok(outbound)
+}
+
 /// `tools/list` through the real composition with the given fix-script mode.
 pub async fn list_tools_mode(
     world: &World,

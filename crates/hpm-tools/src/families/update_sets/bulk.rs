@@ -18,6 +18,7 @@ use crate::logic::bulk_limits::{
 use crate::logic::js;
 
 /// `_getAllRecordsBounded`: keyset pages in sys_id order, failing past the cap.
+/// A short page does not end the read: ACLs hide rows after a page is cut.
 async fn all_records_bounded(
     client: &PinnedClient,
     table: &str,
@@ -30,7 +31,7 @@ async fn all_records_bounded(
             .as_ref()
             .map_or_else(String::new, |c| format!("^sys_id>{c}"));
         let page = client
-            .get_records(
+            .get_page(
                 table,
                 &RecordQuery {
                     query: Some(format!("{query}{after}^ORDERBYsys_id")),
@@ -39,12 +40,13 @@ async fn all_records_bounded(
                 },
             )
             .await?;
-        let Value::Array(page) = page else {
+        // The cursor moves instead of the offset, so the total is what remains.
+        let done = page.is_last(0, UPDATE_SET_QUERY_PAGE_SIZE);
+        let Value::Array(page) = page.rows else {
             return Err(ClientError::plain(format!(
                 "Unexpected {table} query response"
             )));
         };
-        let len = page.len();
         let last = page
             .last()
             .and_then(|r| r.get("sys_id"))
@@ -56,7 +58,7 @@ async fn all_records_bounded(
                 "More than {MAX_UPDATE_SET_QUERY_RECORDS} {table} records match; narrow the selection"
             )));
         }
-        if len < UPDATE_SET_QUERY_PAGE_SIZE {
+        if done {
             return Ok(records);
         }
         match last {

@@ -99,7 +99,9 @@ impl Handler {
             Tool::ExplainField => handlers::explain_field(api, &args).await,
             Tool::NaturalLanguageSearch => handlers::natural_language_search(api, &args).await,
             Tool::BatchCreate => {
-                handlers::batch_create(api, &args, &mut Progress::new(&emit), &cancelled).await
+                // A cancel takes effect between operations (see `batch_create`).
+                let api = client.without_cancel();
+                handlers::batch_create(&api, &args, &mut Progress::new(&emit), &cancelled).await
             }
             Tool::BatchUpdate => {
                 handlers::batch_update(api, &args, &mut Progress::new(&emit), &cancelled).await

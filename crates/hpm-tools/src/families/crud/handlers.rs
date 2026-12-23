@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use hpm_core::client::{
-    AggregateQuery, ClientError, PinnedClient, RecordParams, RecordQuery, SessionContext,
+    AggregateQuery, ClientError, PinnedClient, RecordPage, RecordParams, RecordQuery,
+    SessionContext,
 };
 use hpm_types::BoxFut;
 use hpm_types::tool::{MutationOutcome, OpCompletion, ToolError};
@@ -31,6 +32,12 @@ pub trait Api: Send + Sync {
         table: &'a str,
         query: &'a RecordQuery,
     ) -> BoxFut<'a, Result<Value, ClientError>>;
+    /// [`Self::get_records`] with the total a pager needs.
+    fn get_page<'a>(
+        &'a self,
+        table: &'a str,
+        query: &'a RecordQuery,
+    ) -> BoxFut<'a, Result<RecordPage, ClientError>>;
     fn get_record<'a>(
         &'a self,
         table: &'a str,
@@ -76,6 +83,13 @@ impl Api for PinnedClient {
         query: &'a RecordQuery,
     ) -> BoxFut<'a, Result<Value, ClientError>> {
         Box::pin(PinnedClient::get_records(self, table, query))
+    }
+    fn get_page<'a>(
+        &'a self,
+        table: &'a str,
+        query: &'a RecordQuery,
+    ) -> BoxFut<'a, Result<RecordPage, ClientError>> {
+        Box::pin(PinnedClient::get_page(self, table, query))
     }
     fn get_record<'a>(
         &'a self,
@@ -935,7 +949,7 @@ struct Made {
     supplied_sys_id: bool,
 }
 
-/// Heading of the rollback report in a failed transactional batch.
+/// Heading of the rollback report in a failed or cancelled transactional batch.
 pub(super) const ROLLBACK_HEADING: &str = "\nBest-effort rollback of the records this call created (deleted in reverse order; ServiceNow has no multi-record transaction):\n";
 
 /// 32 lowercase hex characters, the only form that may go into a DELETE path.
@@ -1074,11 +1088,40 @@ async fn roll_back(
     out
 }
 
+/// A transactional batch cancelled after `done.len()` of `total` operations:
+/// rolls back what it created, like a failed one. A cancel from the MCP client
+/// drops this response, so the rollback matters more than the report.
+async fn cancel_batch(
+    api: &dyn Api,
+    made: &[Made],
+    supplied: &HashSet<String>,
+    mut done: Vec<MutationOutcome>,
+    total: usize,
+) -> Done {
+    let sent = done.len();
+    let rollback = roll_back(api, made, supplied, &mut done).await;
+    let report = json!({
+        "cancelled": true,
+        "rolled_back": rollback.rolled_back,
+        "rollback_failed": rollback.rollback_failed,
+        "not_rolled_back": rollback.not_rolled_back,
+    });
+    let text = format!(
+        "Error: Batch create was cancelled after {sent} of {total} operations{ROLLBACK_HEADING}{}",
+        pretty(&report)
+    );
+    batch_done(&done, total, Err(ToolError::Text(text)))
+}
+
 /// `batchCreate(operations, transaction, progress)` and its tool wrapper. With
-/// `transaction` the batch stops at the first failure and then deletes the
-/// records it already created, in reverse order (best effort: a delete can
-/// fail, and what could not be deleted is reported; #104). Without
-/// `transaction` it carries on and keeps what it created.
+/// `transaction` the batch stops at the first failure, or once cancelled, and
+/// then deletes the records it already created, in reverse order (best effort: a
+/// delete can fail, and what could not be deleted is reported; #104). Without
+/// `transaction` it carries on past failures and keeps what it created.
+///
+/// Cancellation is checked between operations, so `api` must not abandon a
+/// request when the call is cancelled: the create in flight has to return its
+/// sys_id, and the rollback deletes have to be sent.
 pub async fn batch_create(
     api: &dyn Api,
     args: &Value,
@@ -1118,6 +1161,9 @@ pub async fn batch_create(
 
     for (i, op) in ops.iter().enumerate() {
         if cancelled() {
+            if transaction && !made.is_empty() {
+                return cancel_batch(api, &made, &supplied, done, total).await;
+            }
             return batch_done(&done, total, Err(ToolError::Cancelled));
         }
         let table = op.get("table").and_then(Value::as_str).unwrap_or_default();
@@ -1226,6 +1272,10 @@ pub async fn batch_create(
             }
         }
         earlier.push(key);
+    }
+    // A cancel during the last operation: the caller never sees the sys_ids.
+    if transaction && !made.is_empty() && cancelled() {
+        return cancel_batch(api, &made, &supplied, done, total).await;
     }
     if report {
         let summary = if errors.is_empty() {

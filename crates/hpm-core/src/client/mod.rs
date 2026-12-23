@@ -612,6 +612,29 @@ pub struct RecordQuery {
     pub order_by: Option<String>,
 }
 
+/// One Table API page. ServiceNow applies ACLs after it cuts a page, so `rows`
+/// can hold fewer records than `sysparm_limit` although more follow.
+#[derive(Clone, Debug)]
+pub struct RecordPage {
+    /// The response's `result`.
+    pub rows: Value,
+    /// `X-Total-Count`: the rows the query matches, hidden ones included.
+    pub total: Option<u64>,
+}
+
+impl RecordPage {
+    /// Whether a pager that asked for `limit` rows at `offset` has read the whole
+    /// result: an empty page, or `X-Total-Count` reached. A short page alone says
+    /// nothing; the next page starts at `offset + limit`.
+    #[must_use]
+    pub fn is_last(&self, offset: usize, limit: usize) -> bool {
+        self.rows.as_array().is_none_or(Vec::is_empty)
+            || self
+                .total
+                .is_some_and(|total| total <= (offset + limit) as u64)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RecordParams {
     pub fields: Option<String>,
@@ -1520,6 +1543,18 @@ impl ServiceNowClient {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(u16, Value), ClientError> {
+        let response = self.respond_in(st, method, path, body).await?;
+        Ok((response.status, response.data()))
+    }
+
+    /// [`Self::rest_in`] returning the whole 2xx response, headers included.
+    pub(crate) async fn respond_in(
+        &self,
+        st: &Arc<State>,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<HttpResponse, ClientError> {
         let st = st.clone();
         self.assert_current(&st)?;
         // `requestBelongsToInstance`: checked before any credential is built.
@@ -1550,7 +1585,7 @@ impl ServiceNowClient {
             response = self.send(&st, build(&retry)).await?;
         }
         if (200..300).contains(&response.status) {
-            Ok((response.status, response.data()))
+            Ok(response)
         } else {
             Err(self.sanitize(&st, RawError::http(response.status, response.data())))
         }

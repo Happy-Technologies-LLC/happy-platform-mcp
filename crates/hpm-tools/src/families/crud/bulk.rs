@@ -6,7 +6,9 @@
 //! `expected_count`: the server recounts and refuses on any difference, then
 //! collects every matching sys_id BEFORE the first write (an update can change
 //! which records the query matches, which would break pagination mid-run) and
-//! refuses again if that set is not exactly `expected_count` records. Writes then
+//! refuses again if that set is not exactly `expected_count` records. Pages are
+//! sorted by sys_id unless the query orders them itself, and a short page does
+//! not end the read, because ACLs hide rows after a page is cut. Writes then
 //! run one request at a time, so cancellation and `stop_on_error` end the run
 //! between requests and the result names what already changed. Neither tool
 //! touches more than [`MAX_BULK_RECORDS`] records per call and neither rolls back.
@@ -26,6 +28,11 @@ use crate::families::common::failed_outcome;
 use crate::logic::bulk_limits::{
     BULK_PAGE_SIZE, BULK_SAMPLE_SIZE, MAX_BULK_RECORDS, is_sys_id, validate_bulk_input,
 };
+use crate::logic::encoded_query::stable_order;
+
+/// Most pages one call reads while collecting sys_ids, rows hidden by ACLs
+/// included; a longer result is refused rather than read short.
+const MAX_BULK_PAGES: usize = 200;
 
 /// Fields a dry run reads for its sample; ServiceNow omits the ones a table lacks.
 const SAMPLE_FIELDS: [&str; 4] = ["sys_id", "number", "name", "short_description"];
@@ -180,7 +187,7 @@ async fn run(
     };
     if ids.len() != expected {
         return refusal(format!(
-            "Refusing to {verb}: reading the matching records returned {} sys_ids but expected_count is {expected} (the data changed while the query was being read). Nothing was changed. Run a dry run again to review the matches.",
+            "Refusing to {verb}: reading the matching records returned {} sys_ids but expected_count is {expected} (the data changed while the query was being read, or access controls hide some matching records). Nothing was changed. Run a dry run again to review the matches.",
             ids.len()
         ));
     }
@@ -203,11 +210,10 @@ async fn dry_run(kind: Kind, api: &dyn Api, table: &str, query: &str, count: usi
         ))));
     }
     let sample = RecordQuery {
-        query: Some(query.to_owned()),
+        query: Some(stable_order(query)),
         limit: Some(BULK_SAMPLE_SIZE.to_string()),
         fields: Some(SAMPLE_FIELDS.join(",")),
-        offset: None,
-        order_by: Some("sys_id".to_owned()),
+        ..RecordQuery::default()
     };
     let rows = match api.get_records(table, &sample).await {
         Ok(rows) => rows,
@@ -236,7 +242,7 @@ async fn dry_run(kind: Kind, api: &dyn Api, table: &str, query: &str, count: usi
         .collect();
     let next = json!({"dry_run": false, "expected_count": count});
     read(Ok(plain_reply(format!(
-        "Dry run: {count} record{} in {table} match the query. Nothing was changed.\nSample ({} of {count}, ordered by sys_id):\n{}\n{warning}\nTo {verb} all {count}, call {tool} again with the same arguments plus {next}. The server recounts first and refuses without writing if the count differs.",
+        "Dry run: {count} record{} in {table} match the query. Nothing was changed.\nSample ({} of {count}):\n{}\n{warning}\nTo {verb} all {count}, call {tool} again with the same arguments plus {next}. The server recounts first and refuses without writing if the count differs.",
         if count == 1 { "" } else { "s" },
         shown.len(),
         pretty(&Value::Array(shown)),
@@ -253,22 +259,21 @@ async fn collect_ids(
 ) -> Result<Vec<String>, Option<ClientError>> {
     let mut ids: Vec<String> = Vec::with_capacity(expected);
     let mut seen: HashSet<String> = HashSet::with_capacity(expected);
-    let mut offset = 0usize;
-    // One page past the cap at most: duplicates must not loop forever.
-    for _ in 0..=(MAX_BULK_RECORDS / BULK_PAGE_SIZE + 1) {
+    let query = stable_order(query);
+    for page in 0..MAX_BULK_PAGES {
         if cancelled() {
             return Err(None);
         }
-        let page = RecordQuery {
-            query: Some(query.to_owned()),
+        let offset = page * BULK_PAGE_SIZE;
+        let request = RecordQuery {
+            query: Some(query.clone()),
             limit: Some(BULK_PAGE_SIZE.to_string()),
             fields: Some("sys_id".to_owned()),
             offset: Some(offset.to_string()),
-            order_by: Some("sys_id".to_owned()),
+            ..RecordQuery::default()
         };
-        let rows = api.get_records(table, &page).await.map_err(Some)?;
-        let rows = rows.as_array().map_or(&[][..], Vec::as_slice);
-        for row in rows {
+        let got = api.get_page(table, &request).await.map_err(Some)?;
+        for row in got.rows.as_array().into_iter().flatten() {
             if let Some(id) = row.get("sys_id").and_then(Value::as_str)
                 && is_sys_id(id)
                 && seen.insert(id.to_owned())
@@ -276,12 +281,15 @@ async fn collect_ids(
                 ids.push(id.to_owned());
             }
         }
-        if rows.len() < BULK_PAGE_SIZE || ids.len() > expected {
-            break;
+        // More ids than expected already refuses the call: stop reading.
+        if got.is_last(offset, BULK_PAGE_SIZE) || ids.len() > expected {
+            return Ok(ids);
         }
-        offset += rows.len();
     }
-    Ok(ids)
+    Err(Some(ClientError::plain(format!(
+        "Refusing to continue: the query spans more than {} rows of {table}, counting rows hidden by access controls. Narrow the query. Nothing was changed.",
+        MAX_BULK_PAGES * BULK_PAGE_SIZE
+    ))))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

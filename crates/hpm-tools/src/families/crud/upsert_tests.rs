@@ -5,7 +5,9 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use hpm_core::client::{AggregateQuery, ClientError, RecordParams, RecordQuery, SessionContext};
+use hpm_core::client::{
+    AggregateQuery, ClientError, RecordPage, RecordParams, RecordQuery, SessionContext,
+};
 use hpm_types::BoxFut;
 use hpm_types::tool::{MutationOutcome, ToolError};
 use serde_json::{Value, json};
@@ -128,6 +130,23 @@ impl Api for Router {
             .find(|r| r.table == table && query.contains(r.fragment))
             .map_or_else(|| json!([]), |r| r.answer.clone());
         Box::pin(async move { Ok(answer) })
+    }
+    fn get_page<'a>(
+        &'a self,
+        table: &'a str,
+        q: &'a RecordQuery,
+    ) -> BoxFut<'a, Result<RecordPage, ClientError>> {
+        let rows = self.get_records(table, q);
+        Box::pin(async move {
+            let rows = rows.await?;
+            // A short answer is the whole result; a full one reports no total,
+            // and the Router answers the next page alike.
+            let total = rows
+                .as_array()
+                .filter(|r| r.len() < 500)
+                .map(|r| r.len() as u64);
+            Ok(RecordPage { rows, total })
+        })
     }
     fn get_record<'a>(
         &'a self,
