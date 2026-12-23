@@ -57,7 +57,7 @@ p('host needs preflight', 1, sub { $y =~ s{^(  host:\n(?:    .*\n)*?    needs:\n
 p('host if preflight', 1, sub { $y =~ s{(\n  host:\n(?:    .*\n)*?    if: \$\{\{ always\(\) && needs\.plan\.result == 'success' && )}{$1needs.custom-release-preflight.result == 'success' && }s });
 # 5. Supply chain attaches to the draft release, so it runs after host (and before every publish job).
 p('supply chain needs host', 1, sub { $y =~ s{^(  custom-release-supply-chain:\n    needs:\n      - plan\n)}{$1      - host\n}m });
-# 6. Homebrew publishing holds HOMEBREW_TAP_TOKEN: run it in the `release` environment.
+# 6. Homebrew publishing holds the tap GitHub App's private key: run it in the `release` environment.
 p('homebrew environment', 1, sub { $y =~ s{^(  publish-homebrew-formula:\n)}{$1    environment: release\n}m });
 # 7. The release is created as a draft + prerelease.
 p('draft+prerelease create', 1, sub { $y =~ s{gh release create "\$\{\{ needs\.plan\.outputs\.tag \}\}" --target "\$RELEASE_COMMIT" \$PRERELEASE_FLAG }{gh release create "\${{ needs.plan.outputs.tag }}" --draft --prerelease --target "\$RELEASE_COMMIT" } });
@@ -99,16 +99,35 @@ my $plan_step = q{      - id: plan
 };
 p('plan step env tag', 1, sub { $y =~ s{      - id: plan\n        run: \|\n          dist \$\{\{ \(!github\.event\.pull_request && format\('host --steps=create --tag=\{0\}', github\.ref_name\)\) \|\| 'plan' \}\} --output-format=json > plan-dist-manifest\.json\n}{$plan_step} });
 # 11. Homebrew (review #3, #6): runs after `announce` published the release (formula URLs resolve
-#     anonymously), in environment `release`; no live Homebrew code; the tap token is not persisted
-#     in .git/config and is visible only to the push step.
+#     anonymously), in environment `release`; no live Homebrew code. The push uses a short-lived GitHub
+#     App installation token (homebrew-tap only, contents: write; setup in .github/CICD_SETUP.md): it is
+#     not persisted in .git/config and only the push step reads it. A formula already identical in the
+#     tap is not committed again, so a rerun succeeds.
 p('homebrew needs announce', 1, sub { $y =~ s{(\n  publish-homebrew-formula:\n    environment: release\n    needs:\n      - plan\n)      - host\n      - custom-release-supply-chain\n}{$1      - announce\n} });
 p('announce drops homebrew need', 1, sub { $y =~ s{(\n  announce:\n(?:    .*\n)*?    needs:\n(?:      - .*\n)*?)      - publish-homebrew-formula\n}{$1} });
-p('homebrew checkout no token', 1, sub { $y =~ s{          persist-credentials: true\n          repository: "Happy-Technologies-LLC/homebrew-tap"\n          token: \$\{\{ secrets\.HOMEBREW_TAP_TOKEN \}\}\n}{          persist-credentials: false\n          repository: "Happy-Technologies-LLC/homebrew-tap"\n} });
+p('homebrew checkout no token', 1, sub { $y =~ s{          persist-credentials: true\n          repository: "Happy-Technologies-LLC/homebrew-tap"\n          token: \$\{\{ secrets\.\w+ \}\}\n}{          persist-credentials: false\n          repository: "Happy-Technologies-LLC/homebrew-tap"\n} });
 p('homebrew no brew', 1, sub { $y =~ s{\n            export PATH="/home/linuxbrew/\.linuxbrew/bin:\$PATH"\n            brew update\n(?:            #.*\n)?            brew style [^\n]*\n}{\n} });
+my $commit = q{            git add "Formula/${filename}"
+            if git diff --cached --quiet; then
+              echo "Formula/${filename} is already identical in the tap; nothing to commit for ${name} ${version}"
+            else
+              git commit -m "${name} ${version}"
+            fi
+};
+p('homebrew rerun-safe commit', 1, sub { $y =~ s{            git add "Formula/\$\{filename\}"\n            git commit -m "\$\{name\} \$\{version\}"\n}{$commit} });
 my $push = q{          done
+      - name: Mint a tap token from the GitHub App
+        id: tap-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+          owner: Happy-Technologies-LLC
+          repositories: homebrew-tap
+          permission-contents: write
       - name: Push formula to the tap
         env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_TOKEN: ${{ steps.tap-token.outputs.token }}
         run: git push "https://x-access-token:${TAP_TOKEN}@github.com/Happy-Technologies-LLC/homebrew-tap.git" HEAD
 };
 p('homebrew push step', 1, sub { $y =~ s{          done\n          git push\n}{$push} });

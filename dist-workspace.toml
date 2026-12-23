@@ -18,7 +18,7 @@ ci = "github"
 pr-run-mode = "skip"
 # The installers to generate for each app. No dist npm installer: lane B ships its own wrapper.
 installers = ["shell", "powershell", "homebrew"]
-# A GitHub repo to push Homebrew formulas to (token secret HOMEBREW_TAP_TOKEN)
+# A GitHub repo to push Homebrew formulas to (GitHub App token, see .github/CICD_SETUP.md)
 tap = "Happy-Technologies-LLC/homebrew-tap"
 # Target platforms to build apps for (Rust target-triple syntax). glibc only (P5-3).
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
