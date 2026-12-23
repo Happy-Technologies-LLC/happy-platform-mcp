@@ -1,23 +1,23 @@
 # Migrating to happy-platform-mcp 7.0
 
-7.0 is a Rust rewrite of the server. It keeps all 60 tools of 6.2.0 (7.3 adds two more, section 4), their names, their arguments (one optional argument is added, section 6) and their normal output, and it keeps your instance registry and saved credentials. This page says how to get 7.0, what you must do once, and what looks different.
+7.0 is a Rust rewrite of the server. It keeps all 60 tools of 6.2.0 (7.3 adds four more, 64 in all, section 4), their names, their arguments (one optional argument is added, section 6) and their normal output, and it keeps your instance registry and saved credentials. This page says how to get 7.x, what you must do once, and what looks different.
 
-7.3.0 is released on the npm `next` channel first. The `latest` tag, and the Docker `:latest` tag, stay on 6.x until 7.0 is promoted in a later, separate step. Nothing changes for you until you choose 7.0.
+Each 7.x release goes to the npm `next` tag and the Docker `:next` tag first. The `latest` tags move to it when it is promoted, a separate step; until a 7.x release is promoted, `latest` is 6.x. 7.3.0 was tagged but never published to npm (no package, image or GitHub Release exists), so use 7.3.1 or newer.
 
-It is written for people who run happy-platform-mcp on their own machine or server and keep its credentials in the OS keychain. For install commands see the README ("Install 7.0 (preview)"); to check a download see [VERIFYING_RELEASES.md](VERIFYING_RELEASES.md).
+It is written for people who run happy-platform-mcp on their own machine or server and keep its credentials in the OS keychain. For install commands see the README ("Install 7.x"); to check a download see [VERIFYING_RELEASES.md](VERIFYING_RELEASES.md).
 
 ## Install and upgrade
 
 ### A. Which channel you are on
 
-| You run | What you get | To try 7.0 | To stay on 6.x |
+| You run | What you get | To get 7.x before promotion | To stay on 6.x |
 |---|---|---|---|
-| `npx -y happy-platform-mcp` (no tag) | 6.2.0 until 7.0 is promoted, then 7.x | `npx -y happy-platform-mcp@next` | pin `@6` |
+| `npx -y happy-platform-mcp` (no tag) | 6.x until a 7.x release is promoted, then 7.x | `npx -y happy-platform-mcp@next` | pin `@6` |
 | `npx -y happy-platform-mcp@6` | the JavaScript 6.x server; a 7.x release never matches `@6` | n/a | nothing to do |
-| `npm install -g happy-platform-mcp` | 6.2.0 until promotion | `npm install -g happy-platform-mcp@next` | `npm install -g happy-platform-mcp@6` |
-| `docker run nczitzer/happy-platform-mcp:latest` | 6.x until promotion | `:next`, `:7.3.0`, or pin the digest | keep `:latest`, or pin a 6.x tag |
-| Homebrew | new in 7.0 | `brew install happy-technologies-llc/tap/happy-platform-mcp` | n/a |
-| Release archive | new in 7.0 | download from the GitHub Release `v7.3.0` | n/a |
+| `npm install -g happy-platform-mcp` | 6.x until promotion | `npm install -g happy-platform-mcp@next` | `npm install -g happy-platform-mcp@6` |
+| `docker run nczitzer/happy-platform-mcp:latest` | 6.x until promotion | `:next`, `:7.3.1`, or pin the digest | pin the `:6` tag |
+| Homebrew | 7.x only | `brew install happy-technologies-llc/tap/happy-platform-mcp` | n/a |
+| Release archive | 7.x only | download from the GitHub Release, for example `v7.3.1` | n/a |
 
 ### B. npm
 
@@ -28,33 +28,45 @@ The npm package is a small Node launcher that starts the Rust binary for your pl
 ### C. Docker
 
 - `docker run` keeps using an image it already cached; it does not pull a newer one on its own. Run `docker pull nczitzer/happy-platform-mcp:<tag>` when you want a newer image.
-- Before promotion the 7.0 image has only the tags `7.3.0` and `next`, plus a digest. It does not get `latest`, `7` or `7.0` until promotion, so an existing launcher that runs `:latest` keeps running 6.x.
-- To test 7.0 use `:next`, or pin the digest: `nczitzer/happy-platform-mcp@sha256:<digest>`. The digest is in the GitHub Release notes. Pinning the digest is the safer choice, because `next` moves with each 7.x preview.
+- Before promotion a 7.x image has only its version tag (for example `7.3.1`) and `next`, plus a digest. `latest` does not move until promotion, so an existing launcher that runs `:latest` keeps running 6.x.
+- The `7` and `7.0` tags still point at 7.0.3, an old release with known vulnerabilities (fixed in 7.2.3 and 7.2.4). Do not use `7.0`, and do not use `7` until a promotion has moved it.
+- To test 7.x use `:next`, or pin the digest: `nczitzer/happy-platform-mcp@sha256:<digest>`. The digest is in the GitHub Release notes. Pinning the digest is the safer choice, because `next` moves with each 7.x release.
 - The image is built on a glibc base (`gcr.io/distroless/cc-debian12:nonroot`) and has no shell. A container has no OS keychain session, so pass credentials as environment variables (`SERVICENOW_INSTANCE_URL`, `SERVICENOW_USERNAME`, `SERVICENOW_PASSWORD`), as with the 6.x image. Section 12 lists the keys a `.env` file still loads.
 - The HTTP server still requires `HAPPY_MCP_API_TOKEN`, as since 6.0.
 - The default command is still the HTTP server on port 3000, as in 6.x. For stdio (Claude Desktop and other MCP clients), run `docker run -i --rm nczitzer/happy-platform-mcp:next servicenow-mcp-server`.
 - The container runs as the distroless `nonroot` user (uid 65532), not root. Mounted files, such as `/app/config/servicenow-instances.json`, must be readable by uid 65532. Generated fix scripts are written to `/app/scripts`, which uid 65532 owns; mount a host directory there that uid 65532 can write to if you want to keep them.
-- The healthcheck in the repository's `docker-compose.yml` runs `node`. The 7.0 image has no Node.js or shell, so that healthcheck fails with the 7.0 image. Remove it, or replace it with an external check, when you run 7.0 with compose.
+- **Replace `node` health probes.** The 7.x image has no Node.js or shell, so a 6.x compose `healthcheck` or Kubernetes `exec` probe that runs `node` always fails: the container turns unhealthy, and a failing liveness probe restarts the pod again and again. From 7.3.1 use the binary's own check, `happy-platform-mcp-http healthcheck`. It sends the authenticated `GET /health` on loopback with the container's `PORT` and `HAPPY_MCP_API_TOKEN`, and exits 0 or 1. The image's `HEALTHCHECK` and the repository's `docker-compose.yml` already use it. In compose: `test: ["CMD", "happy-platform-mcp-http", "healthcheck"]`. In Kubernetes (which ignores the image's `HEALTHCHECK`):
+
+  ```yaml
+  livenessProbe:
+    exec:
+      command: ["happy-platform-mcp-http", "healthcheck"]
+    periodSeconds: 30
+    timeoutSeconds: 5
+  ```
+- A stdio container (`servicenow-mcp-server`) serves no HTTP, so Docker reports it as unhealthy. It still works; pass `--no-healthcheck` to `docker run` to turn the check off.
 
 ### D. macOS: a keychain prompt may appear
 
-7.0 reads the credentials that 6.x saved, under the same keychain service name (`happy-platform-mcp`) and account names. The 7.0 preview binaries are not signed or notarised yet. Because of that, macOS may ask you to allow the new binary to read items that 6.x created, and may ask again after each upgrade, because the binary changes. Approve the prompt for your own `happy-platform-mcp` binary. Developer ID signing and notarisation are added before 7.0 is promoted to `latest`.
+7.x reads the credentials that 6.x saved, under the same keychain service name (`happy-platform-mcp`) and account names. macOS may ask you to allow the new binary to read items that 6.x created. Approve the prompt for your own `happy-platform-mcp` binary. From 7.3.1 the macOS binaries are signed with the Developer ID of Happy Technologies LLC and notarized by Apple. Releases up to 7.2.4 are unsigned, so with those macOS may ask again after each upgrade.
 
 ### E. Linux
 
 - glibc only: `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`. There is no musl or Alpine build. The npm launcher on a musl system prints a clear error and exits with 127.
-- The keychain is the Secret Service over D-Bus (GNOME Keyring, KWallet and similar). The binary needs the system library `libdbus-1` at run time (package `libdbus-1-3` on Debian and Ubuntu) and glibc 2.34 or newer. The Docker image already contains it.
+- The keychain is the Secret Service over D-Bus (GNOME Keyring, KWallet and similar). The binary needs the system library `libdbus-1` at run time (`libdbus-1-3` on Debian and Ubuntu, `dbus-libs` on Fedora and RHEL) and glibc 2.34 or newer (for example Ubuntu 22.04, Debian 12 or RHEL 9). Slim base images often lack `libdbus-1`. From 7.3.1 the npm launcher names what is missing. The Docker image already contains both.
 - A headless server or container with no running Secret Service answers `KEYCHAIN_UNAVAILABLE` (section 9) and never falls back to a file. Set the credentials through the environment there.
 - Difference from 6.x: the 6.x README says that without a Secret Service the JavaScript binding falls back to the Linux kernel keyring. 7.0 has no such fallback.
 
 ### F. Windows
 
-Credentials are kept in Windows Credential Manager. The Windows binaries are Authenticode-signed from 7.3.1; earlier 7.x previews are not, so Windows may warn when you first run one.
+Credentials are kept in Windows Credential Manager. The Windows binaries are Authenticode-signed from 7.3.1; earlier 7.x releases are not, so Windows may warn when you first run one.
+
+There is a native build for Windows x64 only. The JavaScript 6.x server also ran on Windows ARM64; on that platform the 7.x npm launcher exits with an error, so stay on `happy-platform-mcp@6`.
 
 ### G. Homebrew and release archives
 
 - `brew install happy-technologies-llc/tap/happy-platform-mcp`
-- Archives: `happy-platform-mcp-<target>.tar.xz` (`.zip` on Windows) with a `.sha256` file each, for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. Each archive holds all three binaries. They are attached to the GitHub Release `v7.3.0`, which is marked as a prerelease until promotion.
+- Archives: `happy-platform-mcp-<target>.tar.xz` (`.zip` on Windows) with a `.sha256` file each, for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and `x86_64-pc-windows-msvc`. Each archive holds all three binaries. They are attached to each GitHub Release (for example `v7.3.1`), which is marked as a prerelease until promotion.
 - Each release also carries `SHA256SUMS`, its Sigstore bundle `SHA256SUMS.sigstore.json` and a CycloneDX SBOM (`happy-platform-mcp.cdx.json`); the archives have build provenance. See [VERIFYING_RELEASES.md](VERIFYING_RELEASES.md).
 
 ### H. Same files, same credentials
@@ -72,6 +84,14 @@ Secrets saved by 6.x have no tie yet. 7.0 will not send them. Run this once for 
 ```
 happy-platform-mcp instance credential bind <name>
 ```
+
+If you run the server with `npx` and have no `happy-platform-mcp` command on your `PATH`, use:
+
+```
+npx -y happy-platform-mcp instance credential bind <name>
+```
+
+While `latest` is still 6.x, which has no `bind` command, add the tag: `npx -y happy-platform-mcp@next instance credential bind <name>`. The error messages below print the short form.
 
 What the command does:
 
@@ -122,9 +142,9 @@ Answer No and nothing changes. This is on purpose: it stops anyone who edits the
 
 `tools/list` now carries MCP annotations (such as `readOnlyHint`) on all 64 tools. 30 tools are marked read-only. The 60 names from 6.2.0 are unchanged. One input schema gains an optional argument: `allow_trigger_fallback` on SN-Execute-Background-Script (section 6). Three descriptions change for 7.0/7.3: SN-Batch-Create (section 5), SN-Batch-Update and SN-Execute-Background-Script (section 6).
 
-**7.3 adds two tools.** `SN-Bulk-Update` and `SN-Bulk-Delete` change or delete every record that an encoded query matches, so a model no longer has to write a background script for "update/delete all records where ...". They are two-step: a dry run (the default) returns the match count and a sample; a real run (`dry_run: false`) must pass `expected_count`, and the server refuses, writing nothing, if the recount differs. At most 1000 records per call. To steer models away from background scripts for data changes, the descriptions of SN-Batch-Create, SN-Batch-Update and SN-Execute-Background-Script now say what the batch and bulk tools take and when to use them. Nothing else about those three tools changes. See [API_REFERENCE.md](API_REFERENCE.md).
+**7.3 adds four tools.** `SN-Bulk-Update` and `SN-Bulk-Delete` change or delete every record that an encoded query matches, so a model no longer has to write a background script for "update/delete all records where ...". They are two-step: a dry run (the default) returns the match count and a sample; a real run (`dry_run: false`) must pass `expected_count`, and the server refuses, writing nothing, if the recount differs. At most 1000 records per call. To steer models away from background scripts for data changes, the descriptions of SN-Batch-Create, SN-Batch-Update and SN-Execute-Background-Script now say what the batch and bulk tools take and when to use them. Nothing else about those three tools changes. See [API_REFERENCE.md](API_REFERENCE.md).
 
-**After 7.3, two more tools.** `SN-Aggregate` (read-only) returns counts, sums, averages, minimums and maximums over a table, optionally grouped, through the Aggregate API, so a model does not write a `GlideAggregate` script for a number. `SN-Upsert-Records` creates or updates a JSON manifest of records by key fields: it matches on every key field, refuses ambiguous matches, display strings in reference fields and records owned by another application scope, can run as a dry run, and reports whether each written record was captured in the current update set. See [API_REFERENCE.md](API_REFERENCE.md).
+`SN-Aggregate` (read-only) returns counts, sums, averages, minimums and maximums over a table, optionally grouped, through the Aggregate API, so a model does not write a `GlideAggregate` script for a number. `SN-Upsert-Records` creates or updates a JSON manifest of records by key fields: it matches on every key field, refuses ambiguous matches, display strings in reference fields and records owned by another application scope, can run as a dry run, and reports whether each written record was captured in the current update set. See [API_REFERENCE.md](API_REFERENCE.md).
 
 The hints are advice for the client, for example to skip a confirmation for a read. The server never uses them to decide what is allowed. Older clients ignore them.
 
@@ -196,9 +216,9 @@ A valid call also differs from 6.2.0, which crashed with the same `Cannot read p
 
 ### 9. Smaller changes
 
-- **Number-like text is accepted where a number is expected** (for example `"2"` or `"1e3"`), and the boolean-like values that 6.2.0 accepted where an object is expected are still accepted. Text with spaces, line breaks or a `+` sign, such as `" 2"`, `"2\n"` or `"+2"`, is refused.
+- **Number-like text is accepted where a number is expected** (for example `"2"` or `"1e3"`), and the boolean-like values that 6.2.0 accepted where an object is expected are still accepted. Text with spaces, line breaks or a `+` sign, such as `" 2"`, `"2\n"` or `"+2"`, is refused. This includes `SN-Query-Table`'s `limit`: `"10"` is accepted, as in 6.2.0 (6.2.1 rejects it), and `"abc"` is rejected.
 - **Connection errors name the cause.** The tool text keeps the transport code and the underlying reason (for example a connect timeout) instead of only "error sending request".
-- **`servicenow://instance`** reports the number of tools this server actually lists: 62, or fewer in docs-only mode. The published 6.2.0 package always reported 6.
+- **`servicenow://instance`** reports the number of tools this server actually lists: 64, or fewer in docs-only mode. The published 6.2.0 package always reported 6.
 - **`--version`:** `happy-platform-mcp --version` (or `-V`), `servicenow-mcp-server --version` and `happy-platform-mcp-http --version` print the version and exit 0. 6.2.0 answered "Unknown command" with exit code 2.
 - **No usable keychain:** when the system keychain cannot be opened (for example a headless session or an isolated `HOME`), SN-Register-Instance and credential lookups report `KEYCHAIN_UNAVAILABLE` rather than "credential not found". Nothing is written; set the credentials through the environment or run where the keychain is available.
 - **Scope mismatch now fails.** `SN-Execute-Background-Script` with a `scope` argument checks the scope that the script really ran in. If it ran in another scope, the result is `ok: false`, `status: "scope_mismatch"` and `scopeMismatch: {"requested": ..., "ran": ...}`. 6.2.0 reported success.
@@ -210,9 +230,11 @@ A valid call also differs from 6.2.0, which crashed with the same `Cannot read p
 
 ## Things that were removed or work differently
 
-### 10. script-sync is dropped
+### 10. The JavaScript files are gone, including script-sync
 
-The 6.2.0 package contained `script-sync.js` (sync and watch for scripts). It was never a tool and nothing called it. 7.0 does not include it. If you used it directly from the 6.x package, stay on 6.x for that.
+The 7.x npm package holds only the launcher: it has no `src/` directory. A client configuration or script that runs a file inside the package, such as `node .../node_modules/happy-platform-mcp/src/stdio-server.js`, stops working. Use a command name instead: `happy-platform-mcp` or `servicenow-mcp-server` for stdio (or `npx` with `"args": ["-y", "happy-platform-mcp"]`), and `happy-platform-mcp-http` in place of `src/server.js`.
+
+The 6.2.0 package also contained `script-sync.js` (sync and watch for scripts). It was never a tool and nothing called it. 7.0 does not include it. If you used it directly from the 6.x package, stay on 6.x for that.
 
 ### 11. Usage telemetry counts registered tool names only
 
@@ -262,8 +284,9 @@ These are about the MCP wire protocol. Normal clients do not notice them.
 - The stdio server prints the same start-up lines on stderr as 6.2.0: the default instance, "started", the mode and instance, and the release-notes hint. An instance URL with a `user:password@` part is refused when the configuration loads, so these lines never show one.
 - Two 6.2.0 stderr lines are **not** printed in 7.0: `✅ Loaded metadata for 94 ServiceNow tables` and the per-request `📋 Tool list requested…` lines. They were diagnostics only. Nothing reads them on stdout, and stdout is unchanged.
 - `HAPPY_MCP_DOCS_ONLY` applies to the stdio server only, as in 6.2.0. The HTTP server does not read it.
-- **`--docs-only` now works (7.3.1).** In 6.2.0 the flag was accepted as the only argument and ignored: with credentials in the environment the server still listed all tools. In 7.3.1 it lists only the docs and no-instance tools, `SN-Register-Instance`, `SN-Docs-Families`, `SN-Docs-Status`, `SN-Docs-Sync`, `SN-Docs-Search` and `SN-Docs-Get` (6 of 62), whatever the credentials say, and it wins over `HAPPY_MCP_DOCS_ONLY=false`. Without the flag nothing changes.
-- **A line on stdin that is not JSON now gets an answer (7.3.1).** The server replies `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}` and keeps reading. 6.2.0 and 7.0 to 7.3.0 stayed silent. Valid JSON of the wrong shape still gets `-32600`.
+- **`--docs-only` now works (7.3.1).** In 6.2.0 the flag was accepted as the only argument and ignored: with credentials in the environment the server still listed all tools. In 7.3.1 it lists only the docs and no-instance tools, `SN-Register-Instance`, `SN-Docs-Families`, `SN-Docs-Status`, `SN-Docs-Sync`, `SN-Docs-Search` and `SN-Docs-Get` (6 of 64), whatever the credentials say, and it wins over `HAPPY_MCP_DOCS_ONLY=false`. Without the flag nothing changes.
+- **A line on stdin that is not JSON now gets an answer (7.3.1).** The server replies `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}` and keeps reading. 6.2.0 and 7.0 to 7.2.4 stayed silent. Valid JSON of the wrong shape still gets `-32600`.
+- **A blank line on stdin is skipped** in 7.x, as in 6.2.0. 6.2.1 answers it with the `-32700` parse error.
 - Claude Code skips the `oneOf` form of the `SN-Register-Instance` schema. This is the same as with 6.2.0; the schema is unchanged.
 
 ### 17. Known risk we accept for now
