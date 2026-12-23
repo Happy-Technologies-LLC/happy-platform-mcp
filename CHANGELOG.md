@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (7.3.1)
+## 7.3.1 - YYYY-MM-DD (npm `next` first; `latest` moves when promoted)
 
 7.3.0 was tagged but never published to npm, so this is the first published release with the 7.3.0 changes below. It is also the first release on npm, Docker and Homebrew whose macOS and Windows binaries are code-signed.
 
@@ -28,7 +28,7 @@
 
 ### Changed
 
-- Release candidate of 7.3.1, with the changes listed under "Unreleased (7.3.1)".
+- Release candidate of 7.3.1, with the changes listed under 7.3.1.
 
 ## 6.2.1 - 2026-12-12 (Node 6.x patch; npm `latest` while 6.x still owns it)
 
