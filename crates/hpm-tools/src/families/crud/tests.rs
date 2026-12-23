@@ -3,7 +3,9 @@
 
 use std::sync::Mutex;
 
-use hpm_core::client::{AggregateQuery, ClientError, RecordParams, RecordQuery, SessionContext};
+use hpm_core::client::{
+    AggregateQuery, ClientError, RecordPage, RecordParams, RecordQuery, SessionContext,
+};
 use hpm_types::BoxFut;
 use hpm_types::tool::{MutationOutcome, ToolError};
 use serde_json::{Value, json};
@@ -15,6 +17,8 @@ use super::handlers::{self, Api, Done, Progress};
 struct Fake {
     answers: Mutex<Vec<Result<Value, ClientError>>>,
     calls: Mutex<Vec<String>>,
+    /// Every delete is sent and never answered.
+    hang_deletes: bool,
 }
 
 impl Fake {
@@ -24,6 +28,7 @@ impl Fake {
         Self {
             answers: Mutex::new(answers),
             calls: Mutex::default(),
+            hang_deletes: false,
         }
     }
     fn next(&self, call: String) -> BoxFut<'_, Result<Value, ClientError>> {
@@ -55,6 +60,19 @@ impl Api for Fake {
             q.offset.as_deref().unwrap_or("-"),
             q.order_by.as_deref().unwrap_or("-"),
         ))
+    }
+    fn get_page<'a>(
+        &'a self,
+        table: &'a str,
+        q: &'a RecordQuery,
+    ) -> BoxFut<'a, Result<RecordPage, ClientError>> {
+        let rows = self.get_records(table, q);
+        Box::pin(async move {
+            Ok(RecordPage {
+                rows: rows.await?,
+                total: None,
+            })
+        })
     }
     fn get_record<'a>(
         &'a self,
@@ -96,7 +114,11 @@ impl Api for Fake {
         table: &'a str,
         sys_id: &'a str,
     ) -> BoxFut<'a, Result<Value, ClientError>> {
-        self.next(format!("DELETE {table}/{sys_id}"))
+        let answer = self.next(format!("DELETE {table}/{sys_id}"));
+        if self.hang_deletes {
+            return Box::pin(std::future::pending());
+        }
+        answer
     }
     fn aggregate<'a>(
         &'a self,
@@ -157,7 +179,7 @@ async fn batch(
     let mut progress = Progress::new(&emit);
     let is_cancelled = move || cancelled;
     let done = if create {
-        handlers::batch_create(fake, args, &mut progress, &is_cancelled).await
+        handlers::batch_create(fake, args, &mut progress, &is_cancelled, &|| false).await
     } else {
         handlers::batch_update(fake, args, &mut progress, &is_cancelled).await
     };
@@ -994,6 +1016,81 @@ async fn batch_stops_before_the_next_write_once_cancelled() {
     assert_eq!(done.outcome, MutationOutcome::NotSent);
 }
 
+#[tokio::test]
+async fn batch_create_cancelled_between_operations_rolls_back_and_lists_the_records() {
+    let fake = Fake::new(vec![Ok(json!({"sys_id": ID1})), Ok(json!({}))]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {"short_description": "a"}, "save_as": "first"},
+        {"table": "incident", "data": {"short_description": "b"}}
+    ]});
+    let emit = |_: f64, _: Option<f64>, _: String| -> BoxFut<'_, ()> { Box::pin(async {}) };
+    let mut progress = Progress::new(&emit);
+    let cancelled = || !fake.calls().is_empty();
+    let done = handlers::batch_create(&fake, &args, &mut progress, &cancelled, &|| false).await;
+    assert_eq!(
+        fake.calls()[1..],
+        [format!("DELETE incident/{ID1}")],
+        "the second create is never sent"
+    );
+    let text = err_text(&done);
+    assert!(
+        text.starts_with("Error: Batch create was cancelled after 1 of 2 operations"),
+        "{text}"
+    );
+    let report = rollback_report(&text);
+    assert_eq!(report["rolled_back"][0]["sys_id"], ID1, "{text}");
+    assert_eq!(done.outcome, MutationOutcome::Failed);
+}
+
+#[tokio::test]
+async fn batch_create_past_the_deadline_rolls_back_without_calling_it_a_cancel() {
+    let fake = Fake::new(vec![Ok(json!({"sys_id": ID1})), Ok(json!({}))]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {"short_description": "a"}},
+        {"table": "incident", "data": {"short_description": "b"}}
+    ]});
+    let emit = |_: f64, _: Option<f64>, _: String| -> BoxFut<'_, ()> { Box::pin(async {}) };
+    let mut progress = Progress::new(&emit);
+    let expired = || !fake.calls().is_empty();
+    let done = handlers::batch_create(&fake, &args, &mut progress, &|| false, &expired).await;
+    assert_eq!(fake.calls()[1..], [format!("DELETE incident/{ID1}")]);
+    let text = err_text(&done);
+    assert!(
+        text.starts_with("Error: Batch create reached the call time limit after 1 of 2"),
+        "{text}"
+    );
+    assert!(!text.contains("cancel"), "{text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rollback_gives_up_after_its_time_limit_and_lists_what_it_did_not_delete() {
+    let fake = Fake {
+        hang_deletes: true,
+        ..Fake::new(vec![
+            Ok(json!({"sys_id": ID1})),
+            Ok(json!({"sys_id": ID2})),
+            Err(http(403, "403 ACL exception")),
+        ])
+    };
+    let op = json!({"table": "incident", "data": {"a": "x"}});
+    let args = json!({"operations": [op, op, op]});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert_eq!(
+        fake.calls()[3..],
+        [format!("DELETE incident/{ID2}")],
+        "no delete is sent once the limit has passed"
+    );
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["rolled_back"], json!([]));
+    let failed: Vec<_> = report["rollback_failed"]
+        .as_array()
+        .expect("rollback_failed")
+        .iter()
+        .map(|f| f["sys_id"].clone())
+        .collect();
+    assert_eq!(failed, [json!(ID2), json!(ID1)]);
+}
+
 #[test]
 fn every_lane_a_tool_registers_with_its_d05_class() {
     use std::sync::Arc;
@@ -1091,7 +1188,7 @@ async fn bulk_dry_run_reports_count_and_sample_without_writing() {
         fake.calls(),
         [
             "COUNT incident q=active=true",
-            "GET incident q=active=true l=5 f=sys_id,number,name,short_description o=- ob=sys_id"
+            "GET incident q=active=true^ORDERBYsys_id l=5 f=sys_id,number,name,short_description o=- ob=-"
         ]
     );
 }
@@ -1205,6 +1302,7 @@ async fn bulk_delete_deletes_exactly_the_collected_ids_in_order() {
     let fake = Fake::new(vec![
         Ok(json!(3)),
         Ok(id_rows(&ids)),
+        Ok(json!([])),
         Ok(json!({})),
         Ok(json!({})),
         Ok(json!({})),
@@ -1237,6 +1335,7 @@ async fn bulk_collects_every_page_before_the_first_write() {
         Ok(json!(501)),
         Ok(id_rows(&ids[..500])),
         Ok(id_rows(&ids[500..])),
+        Ok(json!([])),
     ];
     answers.extend((0..501).map(|_| Ok(json!({}))));
     let fake = Fake::new(answers);
@@ -1244,18 +1343,16 @@ async fn bulk_collects_every_page_before_the_first_write() {
     let (done, _) = bulk(false, &fake, &args, false).await;
     let calls = fake.calls();
     assert_eq!(calls[0], "COUNT incident q=active=true");
-    assert_eq!(
-        calls[1],
-        "GET incident q=active=true l=500 f=sys_id o=0 ob=sys_id"
-    );
-    assert_eq!(
-        calls[2],
-        "GET incident q=active=true l=500 f=sys_id o=500 ob=sys_id"
-    );
-    assert!(calls[3..].iter().all(|c| c.starts_with("PUT incident/")));
-    assert_eq!(calls.len(), 3 + 501);
-    assert_eq!(calls[3], format!("PUT incident/{}", ids[0]));
-    assert_eq!(calls[503], format!("PUT incident/{}", ids[500]));
+    for (call, offset) in [(1, 0), (2, 500), (3, 1000)] {
+        assert_eq!(
+            calls[call],
+            format!("GET incident q=active=true^ORDERBYsys_id l=500 f=sys_id o={offset} ob=-")
+        );
+    }
+    assert!(calls[4..].iter().all(|c| c.starts_with("PUT incident/")));
+    assert_eq!(calls.len(), 4 + 501);
+    assert_eq!(calls[4], format!("PUT incident/{}", ids[0]));
+    assert_eq!(calls[504], format!("PUT incident/{}", ids[500]));
     assert!(ok_text(&done).contains("\"updated_count\": 501"));
 }
 
@@ -1265,6 +1362,7 @@ async fn bulk_stop_on_error_reports_what_already_changed() {
     let fake = Fake::new(vec![
         Ok(json!(3)),
         Ok(id_rows(&ids)),
+        Ok(json!([])),
         Ok(json!({})),
         Err(http(403, "403 ACL exception")),
     ]);
@@ -1295,6 +1393,7 @@ async fn bulk_continues_past_failures_by_default_and_lists_them() {
     let fake = Fake::new(vec![
         Ok(json!(3)),
         Ok(id_rows(&ids)),
+        Ok(json!([])),
         Err(http(404, "404 gone")),
         Ok(json!({})),
         Ok(json!({})),

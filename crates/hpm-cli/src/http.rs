@@ -60,6 +60,9 @@ pub fn main() -> ExitCode {
         let _ = writeln!(std::io::stdout(), "{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    if let Err(e) = crate::tls_env::apply_process_env() {
+        return ExitCode::from(refuse(&e));
+    }
     load_dotenv();
     if first == Some("healthcheck") {
         return match healthcheck(&Env::process()) {

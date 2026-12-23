@@ -65,6 +65,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "=2.5.9"
 uuid = { version = "1", features = ["v7"] }
+x509-parser = "0.18.1" # reads basicConstraints of operator CA files; no default features (no verification backend)
 zeroize = "1"
 
 [workspace.lints.rust]

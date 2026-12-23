@@ -166,6 +166,8 @@ Best-effort rollback of the records this call created (deleted in reverse order;
 }
 ```
 
+Cancelling a transactional batch rolls it back the same way. The cancel takes effect between operations: the create already in flight is allowed to finish, so that its record can be deleted too. A client that cancelled gets no response from the server, as with any cancelled MCP request.
+
 `rolled_back` lists the records that were deleted. `rollback_failed` lists any record that could not be deleted (with the reason), which is still in ServiceNow. `not_rolled_back` lists records the rollback left alone on purpose: an operation whose data supplied its own `sys_id` (directly or through a `${ref}`) may point at a record that existed before the call, so it is never deleted (reason `caller-supplied sys_id`). A record whose generated sys_id equals a sys_id that any operation of the batch supplied itself (a string or an object such as `{"value": ...}`, compared without regard to case) is left alone too, because it may have existed before the call; both records are listed. A sys_id that is not 32 lowercase hex characters is never used in a delete, and a sys_id returned twice is deleted once. If the failed create itself had an unknown result (a 5xx or a timeout), `failed_operation` has `"outcome": "unknown"` and a note: that record may exist, and nothing deleted it. Check these lists before you re-run the batch. In 7.0 to 7.3.0 the error said `Already created and not rolled back: {...}`; that text no longer appears.
 
 ### 6. "Outcome unknown" for 408 and 5xx on writes
@@ -292,3 +294,20 @@ These are about the MCP wire protocol. Normal clients do not notice them.
 ### 17. Known risk we accept for now
 
 When 7.0 saves a credential it deletes the old keychain item and then creates a new one. The `keyring` library has no create-only write (the macOS `SecItemAdd` call that fails if the item exists). So there is a short gap between delete and create. A local program running as the same user could create the item in that gap, and 7.0 would then write into an item that program made. We accept this for 7.0. The fix is a create-only write, planned for a later release.
+
+### 18. TLS: private certificate authorities and key-exchange groups
+
+7.x ships its own list of public certificate authorities and does not read the operating system's trust store. If your connection goes through a TLS-inspecting proxy, or your endpoint has a certificate from a private CA, point one of these variables at a PEM file that holds the CA certificate:
+
+- `NODE_EXTRA_CA_CERTS`, the variable you may already have set for 6.x.
+- `SSL_CERT_FILE`.
+
+The certificates are **added** to the built-in ones, never used instead of them, for every outbound connection (ServiceNow, docs sync, telemetry, `instance` connection tests). Set the variable in the process environment; a `.env` file cannot set it. An unset or blank variable changes nothing.
+
+Only CA certificates are used: those with `basicConstraints` `CA:TRUE` and, as with OpenSSL, self-signed X.509 version 1 roots. Any other certificate in the file is skipped with a warning that names its subject. A **self-signed server certificate does not work** when you list it directly, whether it is marked `CA:TRUE` or `CA:FALSE` (6.x accepted it): issue the server certificate from a separate CA and list that CA.
+
+Problems with the file are warnings on stderr that name the variable and the path, never a start-up error. A malformed or unusable block is skipped and the other certificates are still used. A file that cannot be read, or holds no certificate, is ignored.
+
+The default key-exchange list is `MLKEM1024`, `X25519MLKEM768`, `X25519`, `P-256`, `P-384`, in that order, so an endpoint or proxy that offers only the NIST curves is still reached.
+
+`TLS_GROUPS` still replaces the key-exchange list: group names separated by colons, in order of preference. The names are `MLKEM1024`, `X25519MLKEM768`, `SecP256r1MLKEM768`, `MLKEM768`, `X25519`, `P-256` (or `prime256v1`, `secp256r1`) and `P-384` (or `secp384r1`). Any other name, including the OpenSSL groups 7.x does not have (such as `P-521` or `X448`), stops the server at start-up. A list without an ML-KEM group works but prints a warning.

@@ -30,6 +30,7 @@ use hpm_types::operation::ScriptOperandGuard;
 pub mod cli;
 pub mod http;
 pub mod instance_cli;
+mod tls_env;
 
 const NAME: &str = "happy-platform-mcp";
 

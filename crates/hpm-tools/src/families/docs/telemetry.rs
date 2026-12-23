@@ -268,15 +268,14 @@ impl UsageTracker {
             state.pending = 0;
             body
         };
-        if hpm_tls::ensure_default().is_err() {
-            return false;
-        }
-        let Ok(client) = reqwest::Client::builder()
-            .timeout(SEND_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .build()
-        else {
+        let Some(client) = hpm_tls::client_builder().ok().and_then(|builder| {
+            builder
+                .timeout(SEND_TIMEOUT)
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .build()
+                .ok()
+        }) else {
             return false;
         };
         client
