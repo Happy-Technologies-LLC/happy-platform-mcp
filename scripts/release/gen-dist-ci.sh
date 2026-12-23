@@ -131,7 +131,8 @@ p('image secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/publish-image\.
 #     `dist build` then reuses the signed files. The archive is verified afterwards with the same checks
 #     as promote.yml's macOS gate, and the temporary keychain is deleted in an `always()` step.
 #     The Apple secrets live in the `release` environment, so macOS builds run in it; the other
-#     targets run in `release-signing` (v* tags, no reviewers; Windows Authenticode OIDC subject).
+#     targets run in `release-signing` (v* tags; Windows Authenticode OIDC subject). Both environments
+#     require reviewer approval, so every build leg waits for it.
 #     A job-level environment cannot differ per matrix entry except through a matrix expression.
 my $build_env = q{    environment: ${{ startsWith(matrix.runner, 'macos') && 'release' || 'release-signing' }}
 };
@@ -180,6 +181,93 @@ my $mac_cleanup = q{      - name: Delete the temporary signing keychain
         run: scripts/release/sign-macos.sh keychain-delete
 };
 p('macos keychain cleanup', 1, sub { $y =~ s{(          name: artifacts-build-local-\$\{\{ join\(matrix\.targets, '_'\) \}\}\n          path: \|\n            \$\{\{ steps\.cargo-dist\.outputs\.paths \}\}\n            \$\{\{ env\.BUILD_MANIFEST_NAME \}\}\n)}{$1$mac_cleanup} });
+
+# 14. Windows Authenticode (Azure Artifact Signing), same shape as the macOS signing above. `dist build`
+#     compiles and zips in one step, so the Windows runner first builds the same binaries with dist's
+#     exact cargo invocation, signs them in place, and `dist build` then reuses them and zips the signed
+#     files. A different build makes dist recompile and drop the signatures, so the prebuild step matches
+#     `dist build` in the value of RUSTFLAGS (dist 0.34.0 appends " -Ctarget-feature=+crt-static" for
+#     msvc, leading space included) and in the shell (the runner's default, pwsh: Git bash would give
+#     build scripts a different environment). The verify step (in the build job, after `dist build` and
+#     before the upload) fails unless every exe in the zip is validly signed.
+#     The Azure OIDC login runs in the `release-signing` environment (see #13; required reviewer, v*
+#     tags only), which is also the Entra federated-credential subject. `id-token: write` is job-level and
+#     therefore also granted to the macOS legs, which never request a token. Account `happytech-signing`,
+#     profile `happytech-public`. `cache-dependencies: false`: the signing module and tools are
+#     downloaded on each run, not restored from the Actions cache, which other workflow runs can write.
+#     No unsigned fallback: as on macOS, a missing secret fails the leg (checked before the prebuild,
+#     so it fails in seconds). The workflow runs on `v*` tag pushes only (pr-run-mode = "skip").
+p('build permissions (azure oidc)', 1, sub { $y =~ s{^(    environment: \$\{\{ startsWith\(matrix\.runner, 'macos'\) && 'release' \|\| 'release-signing' \}\}\n)}{$1    permissions:\n      "contents": "read"\n      "id-token": "write"\n}m });
+my $win_gate = q{if: ${{ runner.os == 'Windows' }}};
+my $win_sign = q{      - name: Require the Azure Artifact Signing configuration
+        } . $win_gate . q{
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          : "${AZURE_CLIENT_ID:?AZURE_CLIENT_ID not set}"
+          : "${AZURE_TENANT_ID:?AZURE_TENANT_ID not set}"
+          : "${AZURE_SUBSCRIPTION_ID:?AZURE_SUBSCRIPTION_ID not set}"
+      - name: Prebuild Windows binaries for signing
+        } . $win_gate . q{
+        shell: pwsh
+        env:
+          RUSTFLAGS: " -Ctarget-feature=+crt-static"
+        run: cargo auditable build --locked --profile dist --workspace --target x86_64-pc-windows-msvc
+      - name: Azure login (OIDC)
+        } . $win_gate . q{
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Authenticode-sign Windows binaries
+        } . $win_gate . q{
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: happytech-signing
+          certificate-profile-name: happytech-public
+          files: |
+            ${{ github.workspace }}\target\x86_64-pc-windows-msvc\dist\happy-platform-mcp.exe
+            ${{ github.workspace }}\target\x86_64-pc-windows-msvc\dist\servicenow-mcp-server.exe
+            ${{ github.workspace }}\target\x86_64-pc-windows-msvc\dist\happy-platform-mcp-http.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          cache-dependencies: false
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Build artifacts
+};
+p('windows sign steps', 1, sub { $y =~ s{      - name: Build artifacts\n}{$win_sign} });
+my $win_verify = q{      - name: Verify Authenticode signatures in the Windows zip
+        } . $win_gate . q{
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive target/distrib/happy-platform-mcp-x86_64-pc-windows-msvc.zip -DestinationPath signcheck
+          $exes = Get-ChildItem signcheck -Recurse -Filter *.exe
+          if ($exes.Count -lt 3) { throw "expected 3 executables, found $($exes.Count)" }
+          foreach ($exe in $exes) {
+            $sig = Get-AuthenticodeSignature $exe.FullName
+            Write-Host "$($exe.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') { throw "$($exe.Name) Authenticode status is $($sig.Status)" }
+          }
+      - id: cargo-dist
+        name: Post-build
+};
+p('windows verify step', 1, sub { $y =~ s{      - id: cargo-dist\n        name: Post-build\n}{$win_verify} });
 
 open my $out, '>', $f or die $!; print $out $y; close $out;
 PERL

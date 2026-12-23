@@ -84,7 +84,7 @@ The platform packages and the wrapper are published with npm provenance. After a
 npm audit signatures
 ```
 
-## What is not signed yet
+## Code signing
 
 The macOS binaries of releases built after 7.2.4 are signed with the Developer ID Application certificate of Happy Technologies LLC (team `HAYGU8WYU3`), with the hardened runtime and a secure timestamp, and are notarised by Apple. The release workflow fails if any binary in a macOS archive is not. Extract the archive and check a binary:
 
@@ -96,9 +96,17 @@ spctl -a -vvv -t install happy-platform-mcp
 
 `spctl` should report `accepted` with `source=Notarized Developer ID`. (`-t install` is the type that assesses a bare command-line binary; `-t exec` only assesses app bundles.) A ticket cannot be stapled to a bare binary, so Gatekeeper looks the notarisation up online.
 
-For maintainers: the macOS build legs of the Release workflow run in the `release` GitHub environment, which holds the Apple signing secrets and requires reviewer approval. A release run therefore has one more approval round than before: the macOS builds, then the supply-chain job, then the npm and image publish jobs. The sign step waits for Apple's notary service for up to 60 minutes.
+For maintainers: every build leg of the Release workflow waits for reviewer approval. The macOS legs run in the `release` GitHub environment, which holds the Apple signing secrets; the Linux and Windows legs run in `release-signing`, which holds the Azure signing secrets. Approve both, then the supply-chain job, then the npm and image publish jobs, and, for a release that is not a prerelease, the Homebrew job. The macOS sign step waits for Apple's notary service for up to 60 minutes.
 
-Windows Authenticode signatures are not published yet, and the preview binaries up to 7.2.4 (macOS included) are not code-signed. Where a binary is unsigned, macOS and Windows may warn about it (see [MIGRATING_TO_7.md](MIGRATING_TO_7.md)); the checks above are how you establish where it came from.
+The Windows binaries of releases from 7.3.1 are signed with Authenticode through Azure Artifact Signing and carry an RFC 3161 timestamp. The release workflow fails if any `.exe` in the Windows zip does not verify. Extract the archive and check the binaries in PowerShell:
+
+```powershell
+Get-ChildItem -Recurse -Filter *.exe | Get-AuthenticodeSignature | Format-List Path, Status, SignerCertificate, TimeStamperCertificate
+```
+
+`Status` should be `Valid`.
+
+Windows binaries of releases before 7.3.1, and macOS binaries up to 7.2.4, are not code-signed. Where a binary is unsigned, macOS and Windows may warn about it (see [MIGRATING_TO_7.md](MIGRATING_TO_7.md)); the checks above are how you establish where it came from.
 
 ## Related
 

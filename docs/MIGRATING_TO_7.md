@@ -49,7 +49,7 @@ The npm package is a small Node launcher that starts the Rust binary for your pl
 
 ### F. Windows
 
-Credentials are kept in Windows Credential Manager. The preview binary is not signed yet, so Windows may warn when you first run it.
+Credentials are kept in Windows Credential Manager. The Windows binaries are Authenticode-signed from 7.3.1; earlier 7.x previews are not, so Windows may warn when you first run one.
 
 ### G. Homebrew and release archives
 
