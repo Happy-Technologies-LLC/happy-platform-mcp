@@ -277,7 +277,11 @@ When 7.0 saves a credential it deletes the old keychain item and then creates a 
 - `NODE_EXTRA_CA_CERTS`, the variable you may already have set for 6.x.
 - `SSL_CERT_FILE`.
 
-The certificates are **added** to the built-in ones, never used instead of them, for every outbound connection (ServiceNow, docs sync, telemetry, `instance` connection tests). Set the variable in the process environment; a `.env` file cannot set it. An unset or blank variable changes nothing. If the file cannot be read or holds no usable certificate, the server prints one warning on stderr with the variable name and the path, and starts without it.
+The certificates are **added** to the built-in ones, never used instead of them, for every outbound connection (ServiceNow, docs sync, telemetry, `instance` connection tests). Set the variable in the process environment; a `.env` file cannot set it. An unset or blank variable changes nothing.
+
+Only CA certificates are used: those with `basicConstraints` `CA:TRUE` and, as with OpenSSL, self-signed X.509 version 1 roots. Any other certificate in the file is skipped with a warning that names its subject. A **self-signed server certificate does not work** when you list it directly, whether it is marked `CA:TRUE` or `CA:FALSE` (6.x accepted it): issue the server certificate from a separate CA and list that CA.
+
+Problems with the file are warnings on stderr that name the variable and the path, never a start-up error. A malformed or unusable block is skipped and the other certificates are still used. A file that cannot be read, or holds no certificate, is ignored.
 
 The default key-exchange list is `MLKEM1024`, `X25519MLKEM768`, `X25519`, `P-256`, `P-384`, in that order, so an endpoint or proxy that offers only the NIST curves is still reached.
 

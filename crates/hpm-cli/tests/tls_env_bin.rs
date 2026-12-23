@@ -11,7 +11,10 @@ use std::sync::Arc;
 use std::thread;
 
 use base64::Engine as _;
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
+    PublicKeyData as _, SigningKey as _,
+};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection};
@@ -19,27 +22,97 @@ use serde_json::{Value, json};
 
 const MARKER: &str = "record-behind-private-ca";
 
-/// A TLS stub speaking only `groups`; writes its CA to `ca.pem` in `dir`. Returns the port. The
-/// accept thread lives until the test process exits.
+fn pem(der: &[u8]) -> String {
+    format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        base64::engine::general_purpose::STANDARD.encode(der)
+    )
+}
+
+/// A self-signed certificate with the given basicConstraints, as the DER and as an issuer.
+fn authority(is_ca: IsCa) -> (Vec<u8>, Issuer<'static, KeyPair>) {
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.distinguished_name = DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "stub authority");
+    params.is_ca = is_ca;
+    let key = KeyPair::generate().unwrap();
+    let der = params.self_signed(&key).unwrap().der().to_vec();
+    (der, Issuer::new(params, key))
+}
+
+fn private_ca() -> (Vec<u8>, Issuer<'static, KeyPair>) {
+    authority(IsCa::Ca(BasicConstraints::Unconstrained))
+}
+
+fn tlv(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+    let content = parts.concat();
+    let mut out = vec![tag];
+    match u16::try_from(content.len()).unwrap().to_be_bytes() {
+        [0, low] if low < 128 => out.push(low),
+        [0, low] => out.extend([0x81, low]),
+        [high, low] => out.extend([0x82, high, low]),
+    }
+    out.extend(content);
+    out
+}
+
+/// A self-signed X.509 **v1** root (no version field, no extensions), which rcgen cannot make.
+fn v1_ca() -> (Vec<u8>, Issuer<'static, KeyPair>) {
+    let key = KeyPair::generate().unwrap();
+    let common_name = tlv(0x06, &[&[0x55, 0x04, 0x03]]);
+    let value = tlv(0x0c, &[b"v1 root"]);
+    let name = tlv(0x30, &[&tlv(0x31, &[&tlv(0x30, &[&common_name, &value])])]);
+    // ecdsa-with-SHA256, the algorithm of rcgen's default key.
+    let algorithm = tlv(
+        0x30,
+        &[&tlv(0x06, &[&[0x2a, 0x86, 0x48, 0xce, 0x3d, 4, 3, 2]])],
+    );
+    let validity = tlv(
+        0x30,
+        &[
+            &tlv(0x17, &[b"200101000000Z"]),
+            &tlv(0x17, &[b"490101000000Z"]),
+        ],
+    );
+    let tbs = tlv(
+        0x30,
+        &[
+            &tlv(0x02, &[&[1]]),
+            &algorithm,
+            &name,
+            &validity,
+            &name,
+            &key.subject_public_key_info(),
+        ],
+    );
+    let signature = key.sign(&tbs).unwrap();
+    let der = tlv(0x30, &[&tbs, &algorithm, &tlv(0x03, &[&[0], &signature])]);
+
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.distinguished_name = DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "v1 root");
+    (der, Issuer::new(params, key))
+}
+
+/// A private-CA stub speaking only `groups`; writes the CA to `ca.pem` in `dir`.
 fn spawn_stub(dir: &Path, groups: Vec<&'static dyn SupportedKxGroup>) -> u16 {
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca_key = KeyPair::generate().unwrap();
-    let ca = ca_params.self_signed(&ca_key).unwrap();
-    let issuer = Issuer::new(ca_params, ca_key);
+    let (ca, issuer) = private_ca();
+    std::fs::write(dir.join("ca.pem"), pem(&ca)).unwrap();
+    serve(&issuer, groups)
+}
+
+/// A TLS stub for `localhost` with a certificate from `issuer`. Returns the port. The accept
+/// thread lives until the test process exits.
+fn serve(issuer: &Issuer<'_, KeyPair>, groups: Vec<&'static dyn SupportedKxGroup>) -> u16 {
     let leaf_key = KeyPair::generate().unwrap();
     let leaf = CertificateParams::new(vec!["localhost".to_owned()])
         .unwrap()
-        .signed_by(&leaf_key, &issuer)
+        .signed_by(&leaf_key, issuer)
         .unwrap();
-    std::fs::write(
-        dir.join("ca.pem"),
-        format!(
-            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
-            base64::engine::general_purpose::STANDARD.encode(ca.der())
-        ),
-    )
-    .unwrap();
 
     let provider = CryptoProvider {
         kx_groups: groups,
@@ -187,6 +260,59 @@ fn an_unusable_ca_file_is_named_once_and_does_not_hide_the_other_variable() {
             "{stderr}"
         );
     }
+}
+
+/// `body` written to `ca.pem`, and one query against a stub certified by `issuer` with it.
+fn query_with_ca_file(issuer: &Issuer<'_, KeyPair>, body: &str) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let port = serve(issuer, aws_lc_rs::default_provider().kx_groups);
+    let ca = dir.path().join("ca.pem");
+    std::fs::write(&ca, body).unwrap();
+    query(
+        dir.path(),
+        port,
+        &[("NODE_EXTRA_CA_CERTS", ca.to_str().unwrap())],
+    )
+}
+
+#[test]
+fn a_byte_order_mark_and_a_bad_block_do_not_lose_the_needed_ca() {
+    let (needed, issuer) = private_ca();
+    let (other, _) = private_ca();
+    let bad = "-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----\n";
+    let body = format!("\u{feff}{}{bad}{}", pem(&needed), pem(&other));
+    let (text, stderr) = query_with_ca_file(&issuer, &body);
+    assert!(text.contains(MARKER), "{text}\n{stderr}");
+    assert!(
+        stderr.contains("skipped 1 certificate block(s) that are malformed"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_listed_certificate_that_is_not_a_ca_cannot_sign_for_other_hosts() {
+    let (not_a_ca, issuer) = authority(IsCa::ExplicitNoCa);
+    let (text, stderr) = query_with_ca_file(&issuer, &pem(&not_a_ca));
+    assert!(text.contains("UnknownIssuer"), "{text}\n{stderr}");
+    let warning = stderr
+        .lines()
+        .find(|line| line.contains("it is not a CA certificate"))
+        .unwrap_or_else(|| panic!("no warning: {stderr}"));
+    for part in [
+        "NODE_EXTRA_CA_CERTS file",
+        "ca.pem",
+        "\"CN=stub authority\"",
+    ] {
+        assert!(warning.contains(part), "{part}: {warning}");
+    }
+}
+
+#[test]
+fn a_version_1_root_is_a_ca() {
+    let (root, issuer) = v1_ca();
+    let (text, stderr) = query_with_ca_file(&issuer, &pem(&root));
+    assert!(text.contains(MARKER), "{text}\n{stderr}");
+    assert!(!stderr.contains("skipped"), "{stderr}");
 }
 
 #[test]

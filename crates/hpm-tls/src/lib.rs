@@ -4,13 +4,12 @@
 //! `*-no-provider` feature, so it takes whatever rustls crypto provider is the process default.
 //! This crate builds that provider and installs it once: the `aws-lc-rs` provider (the `ring`
 //! provider has no ML-KEM) with the key-exchange groups
-//! `[MLKEM1024, X25519MLKEM768, X25519, SECP256R1, SECP384R1]` in that preference order. The hello
-//! leads with an ML-KEM-1024 key share and carries an X25519 one; a server that speaks only another
-//! listed group (the NIST curves are for endpoints and proxies that offer nothing else) answers
-//! with a HelloRetryRequest and the handshake continues on that group. ServiceNow, GitHub (docs
-//! sync) and the usage-telemetry endpoint are third parties, so the classical fallback stays until
-//! the founder sets a removal date. The enterprise edition installs the same list in the same
-//! process, so the two must stay identical.
+//! `[MLKEM1024, X25519MLKEM768, X25519, SECP256R1, SECP384R1]` in that preference order. The hello then
+//! leads with an ML-KEM-1024 key share; a server that only speaks a classical group answers with a
+//! HelloRetryRequest and the handshake continues on X25519, or on a NIST curve for endpoints and
+//! proxies that offer nothing else. ServiceNow, GitHub (docs sync) and the usage-telemetry endpoint
+//! are third parties, so the classical fallback stays until the founder sets a removal date. The
+//! enterprise edition installs the same list in the same process, so the two must stay identical.
 //!
 //! Every reqwest client is built from [`client_builder`], which installs the provider first. Without
 //! a process default reqwest panics, so forgetting it fails loudly instead of silently dropping to

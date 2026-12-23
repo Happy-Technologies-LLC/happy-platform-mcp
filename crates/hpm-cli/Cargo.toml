@@ -47,6 +47,7 @@ tokio = { workspace = true, features = ["net", "signal"] }
 serde_json.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
+x509-parser.workspace = true
 inquire.workspace = true
 zeroize.workspace = true
 url.workspace = true

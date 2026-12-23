@@ -8,10 +8,13 @@ use rustls::RootCertStore;
 use rustls::crypto::{SupportedKxGroup, aws_lc_rs::kx_group};
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject;
+use x509_parser::certificate::X509Certificate;
+use x509_parser::prelude::FromDer;
+use x509_parser::x509::X509Version;
 
 use crate::NAME;
 
-/// PEM files whose certificates are ADDED to the built-in roots. `NODE_EXTRA_CA_CERTS` is what
+/// PEM files whose CA certificates are ADDED to the built-in roots. `NODE_EXTRA_CA_CERTS` is what
 /// 6.x (Node) users already set; `SSL_CERT_FILE` is the OpenSSL name.
 const CA_FILE_VARS: [&str; 2] = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"];
 
@@ -37,15 +40,28 @@ pub(crate) fn apply_process_env() -> Result<(), String> {
         // certificate that would otherwise be refused.
         let path = Path::new(&value);
         match read_roots(path) {
-            Ok((found, refused)) => {
-                if refused > 0 {
+            Ok(file) => {
+                let shown = path.display();
+                for subject in &file.not_ca {
                     eprintln!(
-                        "{NAME}: {var} file {}: skipped {refused} certificate(s) that cannot be \
-                         used as a certificate authority.",
-                        path.display()
+                        "{NAME}: {var} file {shown}: skipped {subject:?}: it is not a CA \
+                         certificate."
                     );
                 }
-                roots.extend(found);
+                if file.unusable > 0 {
+                    eprintln!(
+                        "{NAME}: {var} file {shown}: skipped {} certificate block(s) that are \
+                         malformed or cannot be used.",
+                        file.unusable
+                    );
+                }
+                if file.roots.is_empty() && file.not_ca.is_empty() && file.unusable == 0 {
+                    eprintln!(
+                        "{NAME}: cannot load {var} file {shown}: it holds no PEM certificate. Its \
+                         certificates are not trusted."
+                    );
+                }
+                roots.extend(file.roots);
             }
             Err(why) => eprintln!(
                 "{NAME}: cannot load {var} file {}: {why}. Its certificates are not trusted.",
@@ -106,29 +122,84 @@ fn group(name: &str) -> Option<&'static dyn SupportedKxGroup> {
     })
 }
 
-/// The certificates of a PEM file that rustls accepts as trust anchors, and how many it refused.
-/// Checked here because one bad anchor would otherwise make every client fail to build.
-fn read_roots(path: &Path) -> Result<(Vec<reqwest::Certificate>, usize), String> {
-    let pem = std::fs::read(path).map_err(|e| e.to_string())?;
+/// What one CA file yields.
+#[derive(Default)]
+struct CaFile {
+    roots: Vec<reqwest::Certificate>,
+    /// Subjects of the certificates left out because they are not CA certificates.
+    not_ca: Vec<String>,
+    /// Malformed PEM blocks, and certificates that cannot be parsed or used.
+    unusable: usize,
+}
+
+/// The CA certificates of a PEM file. rustls does not look at basicConstraints on a trust anchor,
+/// so a server certificate listed here would be able to sign for every host: only [`is_ca`]
+/// certificates are kept. Each anchor is also checked, because one bad one would otherwise make
+/// every client fail to build.
+fn read_roots(path: &Path) -> Result<CaFile, String> {
+    let pem = without_line_boms(&std::fs::read(path).map_err(|e| e.to_string())?);
     let mut store = RootCertStore::empty();
-    let mut roots = Vec::new();
-    let mut refused = 0;
+    let mut file = CaFile::default();
     for der in CertificateDer::pem_slice_iter(&pem) {
-        let der = der.map_err(|e| format!("invalid PEM: {e}"))?;
+        // The iterator resumes after a malformed block, so the other certificates still count.
+        let Ok(der) = der else {
+            file.unusable += 1;
+            continue;
+        };
+        match X509Certificate::from_der(&der) {
+            Ok((_, cert)) if is_ca(&cert) => {}
+            Ok((_, cert)) => {
+                file.not_ca.push(cert.subject().to_string());
+                continue;
+            }
+            Err(_) => {
+                file.unusable += 1;
+                continue;
+            }
+        }
         let root = reqwest::Certificate::from_der(&der).map_err(|e| e.to_string())?;
         match store.add(der) {
-            Ok(()) => roots.push(root),
-            Err(_) => refused += 1,
+            Ok(()) => file.roots.push(root),
+            Err(_) => file.unusable += 1,
         }
     }
-    if roots.is_empty() {
-        return Err("it holds no usable PEM certificate".to_owned());
-    }
-    Ok((roots, refused))
+    Ok(file)
+}
+
+/// `pem` without the UTF-8 byte-order marks that start a line (an editor's, or one per joined
+/// file): the PEM reader does not see a `-----BEGIN` behind one.
+fn without_line_boms(pem: &[u8]) -> Vec<u8> {
+    pem.split_inclusive(|byte| matches!(byte, b'\n' | b'\r'))
+        .flat_map(|line| line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line))
+        .copied()
+        .collect()
+}
+
+/// What OpenSSL's `X509_check_ca` accepts: basicConstraints CA:TRUE, or a self-signed X.509 v1
+/// certificate (old corporate roots). A keyUsage without keyCertSign rules a certificate out.
+fn is_ca(cert: &X509Certificate<'_>) -> bool {
+    let may_sign = cert
+        .key_usage()
+        .is_ok_and(|usage| usage.is_none_or(|usage| usage.value.key_cert_sign()));
+    may_sign
+        && match cert.basic_constraints() {
+            Ok(Some(constraints)) => constraints.value.ca,
+            Ok(None) => {
+                cert.version() == X509Version::V1
+                    && cert.subject().as_raw() == cert.issuer().as_raw()
+            }
+            Err(_) => false,
+        }
 }
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use rcgen::{
+        BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair,
+        KeyUsagePurpose,
+    };
+
     use super::*;
 
     fn names(list: &str) -> Result<Vec<String>, String> {
@@ -153,5 +224,98 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    fn pem(der: &[u8]) -> String {
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            base64::engine::general_purpose::STANDARD.encode(der)
+        )
+    }
+
+    fn certificate(name: &str, is_ca: IsCa, usages: &[KeyUsagePurpose]) -> String {
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name = DistinguishedName::new();
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.is_ca = is_ca;
+        params.key_usages = usages.to_vec();
+        pem(params
+            .self_signed(&KeyPair::generate().unwrap())
+            .unwrap()
+            .der())
+    }
+
+    fn ca(name: &str) -> String {
+        certificate(name, ca_true(), &[])
+    }
+
+    fn read(text: &str) -> CaFile {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ca.pem");
+        std::fs::write(&path, text).unwrap();
+        read_roots(&path).unwrap()
+    }
+
+    #[test]
+    fn a_byte_order_mark_hides_no_certificate() {
+        let (one, two) = (ca("one"), ca("two"));
+        for (text, expected) in [
+            (format!("\u{feff}{one}"), 1),
+            (format!("\u{feff}{one}{two}"), 2),
+            (format!("{one}\u{feff}{two}"), 2),
+            (format!("{one}\u{feff}{two}").replace('\n', "\r\n"), 2),
+        ] {
+            let file = read(&text);
+            assert_eq!(file.roots.len(), expected, "{text:?}");
+            assert_eq!(file.unusable, 0, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_block_costs_only_itself() {
+        let good = ca("good");
+        let bad = "-----BEGIN CERTIFICATE-----\n!!not base64!!\n-----END CERTIFICATE-----\n";
+        let not_der = pem(b"not a certificate");
+        let truncated = &good[..good.len() / 2];
+        for (text, unusable) in [
+            (format!("{bad}{good}{bad}"), 2),
+            (format!("{not_der}{good}"), 1),
+            (format!("{good}{truncated}"), 1),
+        ] {
+            let file = read(&text);
+            assert_eq!(file.roots.len(), 1, "{text:?}");
+            assert_eq!(file.unusable, unusable, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn only_ca_certificates_are_kept() {
+        let signing = [KeyUsagePurpose::KeyCertSign];
+        let serving = [KeyUsagePurpose::DigitalSignature];
+        let constrained = IsCa::Ca(BasicConstraints::Constrained(0));
+        let file = read(
+            &[
+                certificate("no extensions", IsCa::NoCa, &[]),
+                certificate("ca false", IsCa::ExplicitNoCa, &[]),
+                certificate("signing without constraints", IsCa::NoCa, &signing),
+                certificate("ca that may not sign", ca_true(), &serving),
+                certificate("signing ca", constrained, &signing),
+            ]
+            .concat(),
+        );
+        assert_eq!(file.roots.len(), 1);
+        assert_eq!(
+            file.not_ca,
+            [
+                "CN=no extensions",
+                "CN=ca false",
+                "CN=signing without constraints",
+                "CN=ca that may not sign",
+            ]
+        );
+    }
+
+    fn ca_true() -> IsCa {
+        IsCa::Ca(BasicConstraints::Unconstrained)
     }
 }
