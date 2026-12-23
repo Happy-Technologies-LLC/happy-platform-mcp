@@ -42,6 +42,11 @@ A new entry that has not completed a first successful use within **2 days** expi
 3. Before the 6.2.1 publish: create the `publish.yml` entry on `happy-platform-mcp` fresh (environment `release`, tick **npm publish**). The old entry is already deleted (2026-12-12), so until it exists `publish.yml` fails at npm (fail-closed).
 4. Check all 6 packages after the first release and after the first promotion.
 
+What 7.3.1 showed:
+
+- A missing `release.yml` trusted publisher entry appears as `E404` on the `PUT` of the first platform package, and nothing is published.
+- When you tick **npm publish**, npm adds the **npm stage publish** permission itself.
+
 Evidence that a dist-tag-only entry validates without a publish: live test 2026-12-12, run [48979396048](https://github.com/Happy-Technologies-LLC/happy-platform-mcp/actions/runs/48979396048) on a temporary `promote.yml` branch against `@happy-technologies/happy-platform-mcp-win32-x64`. With an entry limited to `promote.yml`, dist-tag only, no environment, `npm dist-tag add ... oidc-probe` over OIDC succeeded and `dist-tag rm` succeeded; the entry went from "Pending validation" to Valid after the dist-tag. When checking a tag after `npm dist-tag rm`, retry: `npm view` can show the removed tag for about a second (CDN cache).
 
 ### Docker Hub Publishing
@@ -53,6 +58,20 @@ Evidence that a dist-tag-only entry validates without a publish: live test 2026-
    - Go to https://hub.docker.com/settings/security
    - Create a new access token with "Read, Write, Delete" permissions
    - Copy the token and add it to GitHub Secrets as `DOCKERHUB_TOKEN`
+
+### Homebrew Publishing
+
+`release.yml` (job `publish-homebrew-formula`) pushes the formula to `Happy-Technologies-LLC/homebrew-tap` with a short-lived token that each run mints from a GitHub App. No personal access token is stored.
+
+- **App:** `happytech-homebrew-tap`, installed on `homebrew-tap` only, repository permission **Contents: read and write**, no webhook.
+- **Variable:** `HOMEBREW_APP_CLIENT_ID` (the app's Client ID), in the `release` environment.
+- **Secret:** `HOMEBREW_APP_PRIVATE_KEY` (the whole `.pem` file), in the `release` environment.
+
+To rotate the private key:
+
+1. In the organization settings, open Developer settings → GitHub Apps → `happytech-homebrew-tap` → **Private keys** and generate a new key. A `.pem` file downloads.
+2. Store it and delete the download: `gh secret set HOMEBREW_APP_PRIVATE_KEY --env release < key.pem && rm key.pem`
+3. Delete the old key on the same app page once a `publish-homebrew-formula` run has succeeded with the new one. If the old key may have leaked, delete it right away.
 
 ## Workflows
 

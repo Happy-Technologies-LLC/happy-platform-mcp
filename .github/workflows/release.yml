@@ -462,11 +462,24 @@ jobs:
 
 
             git add "Formula/${filename}"
-            git commit -m "${name} ${version}"
+            if git diff --cached --quiet; then
+              echo "Formula/${filename} is already identical in the tap; nothing to commit for ${name} ${version}"
+            else
+              git commit -m "${name} ${version}"
+            fi
           done
+      - name: Mint a tap token from the GitHub App
+        id: tap-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+          owner: Happy-Technologies-LLC
+          repositories: homebrew-tap
+          permission-contents: write
       - name: Push formula to the tap
         env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_TOKEN: ${{ steps.tap-token.outputs.token }}
         run: git push "https://x-access-token:${TAP_TOKEN}@github.com/Happy-Technologies-LLC/homebrew-tap.git" HEAD
 
   custom-publish-npm:
