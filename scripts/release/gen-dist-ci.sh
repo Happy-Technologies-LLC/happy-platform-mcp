@@ -183,40 +183,36 @@ p('macos keychain cleanup', 1, sub { $y =~ s{(          name: artifacts-build-lo
 
 # 14. Windows Authenticode (Azure Artifact Signing), same shape as the macOS signing above. `dist build`
 #     compiles and zips in one step, so the Windows runner first builds the same binaries with dist's
-#     exact cargo invocation (dist sets RUSTFLAGS=-Ctarget-feature=+crt-static for msvc; any other value
-#     makes dist recompile and drop the signatures), signs them in place, and `dist build` then reuses
-#     them and zips the signed files. The verify step (in the build job, after `dist build` and before
-#     the upload) fails unless every exe in the zip is validly signed.
+#     exact cargo invocation, signs them in place, and `dist build` then reuses them and zips the signed
+#     files. A different build makes dist recompile and drop the signatures, so the prebuild step matches
+#     `dist build` in the value of RUSTFLAGS (dist 0.34.0 appends " -Ctarget-feature=+crt-static" for
+#     msvc, leading space included) and in the shell (the runner's default, pwsh: Git bash would give
+#     build scripts a different environment). The verify step (in the build job, after `dist build` and
+#     before the upload) fails unless every exe in the zip is validly signed.
 #     The Azure OIDC login runs in the `release-signing` environment (see #13; no reviewers, v* tags
 #     only), which is also the Entra federated-credential subject. `id-token: write` is job-level and
 #     therefore also granted to the macOS legs, which never request a token. Account `happytech-signing`,
 #     profile `happytech-public`.
-#     Skip behaviour: until the Azure identity validation completes, the AZURE_* secrets do not exist.
-#     A detect step reads them through env (secrets cannot appear in `if:`) and every other Windows
-#     signing step is gated on its output, so a run without them builds unsigned Windows binaries with a
-#     warning instead of failing; with the secrets present, any signing or verification failure fails.
+#     No unsigned fallback: as on macOS, a missing secret fails the leg (checked before the prebuild,
+#     so it fails in seconds). The workflow runs on `v*` tag pushes only (pr-run-mode = "skip").
 p('build permissions (azure oidc)', 1, sub { $y =~ s{^(    environment: \$\{\{ startsWith\(matrix\.runner, 'macos'\) && 'release' \|\| 'release-signing' \}\}\n)}{$1    permissions:\n      "contents": "read"\n      "id-token": "write"\n}m });
-my $win_gate = q{if: ${{ runner.os == 'Windows' && steps.winsign.outputs.enabled == 'true' }}};
-my $win_sign = q{      - name: Detect Azure Artifact Signing configuration
-        id: winsign
-        if: ${{ runner.os == 'Windows' }}
+my $win_gate = q{if: ${{ runner.os == 'Windows' }}};
+my $win_sign = q{      - name: Require the Azure Artifact Signing configuration
+        } . $win_gate . q{
         shell: bash
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
         run: |
-          if [ -n "$AZURE_CLIENT_ID" ] && [ -n "$AZURE_TENANT_ID" ] && [ -n "$AZURE_SUBSCRIPTION_ID" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::AZURE_CLIENT_ID/AZURE_TENANT_ID/AZURE_SUBSCRIPTION_ID are not set: the Windows binaries are NOT Authenticode-signed"
-          fi
+          : "${AZURE_CLIENT_ID:?AZURE_CLIENT_ID not set}"
+          : "${AZURE_TENANT_ID:?AZURE_TENANT_ID not set}"
+          : "${AZURE_SUBSCRIPTION_ID:?AZURE_SUBSCRIPTION_ID not set}"
       - name: Prebuild Windows binaries for signing
         } . $win_gate . q{
-        shell: bash
+        shell: pwsh
         env:
-          RUSTFLAGS: "-Ctarget-feature=+crt-static"
+          RUSTFLAGS: " -Ctarget-feature=+crt-static"
         run: cargo auditable build --locked --profile dist --workspace --target x86_64-pc-windows-msvc
       - name: Azure login (OIDC)
         } . $win_gate . q{

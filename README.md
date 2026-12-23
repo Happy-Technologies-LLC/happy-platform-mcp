@@ -761,9 +761,9 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md). Do not open public is
 
 ## Code signing policy
 
-Windows release binaries are to be signed through SignPath. Our application to the SignPath Foundation open-source program is pending; until it is accepted, the Windows binaries are unsigned (see [Migrating to 7.0](docs/MIGRATING_TO_7.md), section F). Once accepted: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+From 7.3.1, the release workflow signs the Windows release binaries with Authenticode (Azure Artifact Signing) and signs and notarizes the macOS release binaries with the Developer ID of Happy Technologies LLC. A release fails if a binary cannot be signed. See [Verifying releases](docs/VERIFYING_RELEASES.md#code-signing).
 
-Only binaries built by this repository's GitHub Actions release workflow from this repository's source are signed. Every signing request is approved by hand.
+Only binaries built by this repository's GitHub Actions release workflow from this repository's source are signed.
 
 - Committers and reviewers: [repository collaborators](https://github.com/Happy-Technologies-LLC/happy-platform-mcp/graphs/contributors) with write access. A change from anyone else is merged only after a committer reviews it.
 - Approvers: [@nickzitzer](https://github.com/nickzitzer).
