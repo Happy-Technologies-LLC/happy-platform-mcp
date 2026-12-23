@@ -886,6 +886,7 @@ name = "happy-platform-mcp"
 version = "7.3.1-rc.1"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "hpm-core",
  "hpm-docs",
  "hpm-protocol",
@@ -893,7 +894,9 @@ dependencies = [
  "hpm-tools",
  "hpm-types",
  "inquire",
+ "rcgen",
  "reqwest",
+ "rustls",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1018,6 +1021,7 @@ name = "hpm-tls"
 version = "7.3.1-rc.1"
 dependencies = [
  "rcgen",
+ "reqwest",
  "rustls",
  "thiserror",
 ]

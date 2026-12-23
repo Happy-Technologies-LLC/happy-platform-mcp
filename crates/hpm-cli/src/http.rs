@@ -54,6 +54,7 @@ pub fn main() -> ExitCode {
         let _ = writeln!(std::io::stdout(), "{}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
+    crate::tls_env::apply_process_env();
     load_dotenv();
     let runtime = match multi_thread_runtime() {
         Ok(rt) => rt,

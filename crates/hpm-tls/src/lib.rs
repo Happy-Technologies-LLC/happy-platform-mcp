@@ -10,8 +10,10 @@
 //! usage-telemetry endpoint are third parties, so the classical fallback stays until the founder
 //! sets a removal date.
 //!
-//! Call [`ensure_default`] before building any reqwest client. Without a process default reqwest
-//! panics, so forgetting it fails loudly instead of silently dropping to a classical group.
+//! Every reqwest client is built from [`client_builder`], which installs the provider first. Without
+//! a process default reqwest panics, so forgetting it fails loudly instead of silently dropping to
+//! a classical group. This crate reads no environment variable and no file: a binary that wants
+//! extra trust anchors passes them to [`add_root_certificates`].
 
 use std::sync::{Arc, OnceLock};
 
@@ -74,6 +76,28 @@ pub fn ensure_default() -> Result<(), ProviderConflict> {
         })
         .clone()
         .map_err(|found| ProviderConflict { found })
+}
+
+static EXTRA_ROOTS: OnceLock<Vec<reqwest::Certificate>> = OnceLock::new();
+
+/// Trust `roots` in addition to the built-in webpki roots in every client [`client_builder`] builds
+/// from now on. For a binary's composition root, before its first client; only the first call takes
+/// effect. A process that never calls it trusts the built-in roots only.
+pub fn add_root_certificates(roots: Vec<reqwest::Certificate>) {
+    let _ = EXTRA_ROOTS.set(roots);
+}
+
+/// The builder every outbound client of this workspace starts from: the policy provider is the
+/// process default and the [`add_root_certificates`] anchors are trusted.
+pub fn client_builder() -> Result<reqwest::ClientBuilder, ProviderConflict> {
+    ensure_default()?;
+    Ok(EXTRA_ROOTS
+        .get()
+        .into_iter()
+        .flatten()
+        .fold(reqwest::Client::builder(), |builder, root| {
+            builder.add_root_certificate(root.clone())
+        }))
 }
 
 /// The installed process default; for tests and diagnostics.

@@ -269,3 +269,12 @@ These are about the MCP wire protocol. Normal clients do not notice them.
 ### 17. Known risk we accept for now
 
 When 7.0 saves a credential it deletes the old keychain item and then creates a new one. The `keyring` library has no create-only write (the macOS `SecItemAdd` call that fails if the item exists). So there is a short gap between delete and create. A local program running as the same user could create the item in that gap, and 7.0 would then write into an item that program made. We accept this for 7.0. The fix is a create-only write, planned for a later release.
+
+### 18. TLS: private certificate authorities
+
+7.x ships its own list of public certificate authorities and does not read the operating system's trust store. If your connection goes through a TLS-inspecting proxy, or your endpoint has a certificate from a private CA, point one of these variables at a PEM file that holds the CA certificate:
+
+- `NODE_EXTRA_CA_CERTS`, the variable you may already have set for 6.x.
+- `SSL_CERT_FILE`.
+
+The certificates are **added** to the built-in ones, never used instead of them, for every outbound connection (ServiceNow, docs sync, telemetry, `instance` connection tests). Set the variable in the process environment; a `.env` file cannot set it. An unset or blank variable changes nothing. If the file cannot be read or holds no usable certificate, the server prints one warning on stderr with the variable name and the path, and starts without it.
