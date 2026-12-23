@@ -188,3 +188,49 @@ fn an_unusable_ca_file_is_named_once_and_does_not_hide_the_other_variable() {
         );
     }
 }
+
+/// 6.2.0 `TLS_GROUPS`: the binaries offer exactly the listed groups.
+#[test]
+fn tls_groups_replaces_the_offered_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = spawn_stub(dir.path(), vec![aws_lc_rs::kx_group::SECP256R1]);
+    let ca = dir.path().join("ca.pem");
+    let ca = ("NODE_EXTRA_CA_CERTS", ca.to_str().unwrap());
+
+    let (text, stderr) = query(dir.path(), port, &[ca, ("TLS_GROUPS", "MLKEM1024:P-256")]);
+    assert!(text.contains(MARKER), "{text}\n{stderr}");
+    assert!(!stderr.contains("TLS_GROUPS"), "{stderr}");
+
+    let (text, stderr) = query(dir.path(), port, &[ca, ("TLS_GROUPS", "X25519")]);
+    assert!(text.contains("HandshakeFailure"), "{text}");
+    assert!(
+        stderr.contains("TLS_GROUPS \"X25519\" has no ML-KEM group"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_unknown_tls_group_stops_every_binary_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    for (exe, args) in [
+        (env!("CARGO_BIN_EXE_happy-platform-mcp"), &[][..]),
+        (
+            env!("CARGO_BIN_EXE_happy-platform-mcp"),
+            &["instance", "list"],
+        ),
+        (env!("CARGO_BIN_EXE_servicenow-mcp-server"), &[]),
+        (env!("CARGO_BIN_EXE_happy-platform-mcp-http"), &[]),
+    ] {
+        let output = command(exe, dir.path(), &[("TLS_GROUPS", "X25519:Kyber")])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{exe} {args:?}: {stderr}");
+        assert!(
+            stderr.contains("unknown group \"Kyber\""),
+            "{exe} {args:?}: {stderr}"
+        );
+    }
+}

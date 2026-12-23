@@ -41,41 +41,64 @@ pub fn provider() -> CryptoProvider {
 #[derive(Debug, thiserror::Error)]
 #[error(
     "a different rustls crypto provider is already the process default (key-exchange groups: {found}); \
-     expected [MLKEM1024, X25519MLKEM768, X25519]"
+     expected {expected}"
 )]
 pub struct ProviderConflict {
     found: String,
+    expected: String,
 }
 
-fn group_names(provider: &CryptoProvider) -> Vec<String> {
-    provider
-        .kx_groups
+fn group_names(groups: &[&'static dyn SupportedKxGroup]) -> Vec<String> {
+    groups
         .iter()
         .map(|group| format!("{:?}", group.name()))
         .collect()
 }
 
-static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
+/// The group names asked for by the first install, and those of the resulting process default.
+static INSTALLED: OnceLock<(Vec<String>, Vec<String>)> = OnceLock::new();
+
+fn install(groups: Vec<&'static dyn SupportedKxGroup>) -> (Vec<String>, Vec<String>) {
+    let requested = group_names(&groups);
+    // `Err` from install_default means a default already exists; that is fine only when it
+    // carries the same groups (for example another call site beat us to it).
+    let _ = CryptoProvider {
+        kx_groups: groups,
+        ..aws_lc_rs::default_provider()
+    }
+    .install_default();
+    let found = CryptoProvider::get_default().map_or_else(Vec::new, |p| group_names(&p.kx_groups));
+    (requested, found)
+}
+
+fn verdict(found: &[String], expected: &[String]) -> Result<(), ProviderConflict> {
+    if found == expected {
+        Ok(())
+    } else {
+        Err(ProviderConflict {
+            found: format!("[{}]", found.join(", ")),
+            expected: format!("[{}]", expected.join(", ")),
+        })
+    }
+}
 
 /// Install the policy provider as the rustls process default, once per process. Idempotent and
-/// thread-safe. Fails only when something else installed a different provider first.
+/// thread-safe. Fails only when something else installed a different provider first; after
+/// [`ensure_default_with`] the groups chosen there are the policy.
 pub fn ensure_default() -> Result<(), ProviderConflict> {
-    INSTALLED
-        .get_or_init(|| {
-            let ours = provider();
-            let expected = group_names(&ours);
-            // `Err` from install_default means a default already exists; that is fine only when it
-            // carries the same groups (for example another call site beat us to it).
-            let _ = ours.install_default();
-            let found = CryptoProvider::get_default().map_or_else(Vec::new, |p| group_names(p));
-            if found == expected {
-                Ok(())
-            } else {
-                Err(format!("{found:?}"))
-            }
-        })
-        .clone()
-        .map_err(|found| ProviderConflict { found })
+    let (requested, found) = INSTALLED.get_or_init(|| install(kx_groups()));
+    verdict(found, requested)
+}
+
+/// [`ensure_default`] with an operator's group list in place of the policy's, for a binary's
+/// composition root: call it before anything else installs a provider. Fails when the process
+/// default already has other groups.
+pub fn ensure_default_with(
+    groups: Vec<&'static dyn SupportedKxGroup>,
+) -> Result<(), ProviderConflict> {
+    let expected = group_names(&groups);
+    let (_, found) = INSTALLED.get_or_init(|| install(groups));
+    verdict(found, &expected)
 }
 
 static EXTRA_ROOTS: OnceLock<Vec<reqwest::Certificate>> = OnceLock::new();

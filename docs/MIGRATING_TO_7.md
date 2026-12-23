@@ -270,7 +270,7 @@ These are about the MCP wire protocol. Normal clients do not notice them.
 
 When 7.0 saves a credential it deletes the old keychain item and then creates a new one. The `keyring` library has no create-only write (the macOS `SecItemAdd` call that fails if the item exists). So there is a short gap between delete and create. A local program running as the same user could create the item in that gap, and 7.0 would then write into an item that program made. We accept this for 7.0. The fix is a create-only write, planned for a later release.
 
-### 18. TLS: private certificate authorities
+### 18. TLS: private certificate authorities and key-exchange groups
 
 7.x ships its own list of public certificate authorities and does not read the operating system's trust store. If your connection goes through a TLS-inspecting proxy, or your endpoint has a certificate from a private CA, point one of these variables at a PEM file that holds the CA certificate:
 
@@ -278,3 +278,5 @@ When 7.0 saves a credential it deletes the old keychain item and then creates a 
 - `SSL_CERT_FILE`.
 
 The certificates are **added** to the built-in ones, never used instead of them, for every outbound connection (ServiceNow, docs sync, telemetry, `instance` connection tests). Set the variable in the process environment; a `.env` file cannot set it. An unset or blank variable changes nothing. If the file cannot be read or holds no usable certificate, the server prints one warning on stderr with the variable name and the path, and starts without it.
+
+`TLS_GROUPS` still replaces the key-exchange list: group names separated by colons, in order of preference. The names are `MLKEM1024`, `X25519MLKEM768`, `SecP256r1MLKEM768`, `MLKEM768`, `X25519`, `P-256` (or `prime256v1`, `secp256r1`) and `P-384` (or `secp384r1`). Any other name, including the OpenSSL groups 7.x does not have (such as `P-521` or `X448`), stops the server at start-up. A list without an ML-KEM group works but prints a warning.
