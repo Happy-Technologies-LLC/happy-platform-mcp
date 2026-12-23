@@ -290,6 +290,20 @@ fn a_byte_order_mark_and_a_bad_block_do_not_lose_the_needed_ca() {
 }
 
 #[test]
+fn a_certificate_joined_to_the_line_before_is_reported() {
+    let (needed, issuer) = private_ca();
+    let (other, _) = private_ca();
+    // END and BEGIN on one line: the PEM reader never sees the second certificate.
+    let body = format!("{}{}", pem(&other).trim_end(), pem(&needed));
+    let (text, stderr) = query_with_ca_file(&issuer, &body);
+    assert!(
+        text.contains("certificate: BadSignature"),
+        "{text}\n{stderr}"
+    );
+    assert!(stderr.contains("did not read 1 certificate(s)"), "{stderr}");
+}
+
+#[test]
 fn a_listed_certificate_that_is_not_a_ca_cannot_sign_for_other_hosts() {
     let (not_a_ca, issuer) = authority(IsCa::ExplicitNoCa);
     let (text, stderr) = query_with_ca_file(&issuer, &pem(&not_a_ca));

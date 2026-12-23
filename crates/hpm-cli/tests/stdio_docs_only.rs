@@ -8,6 +8,54 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
+mod common;
+
+/// RUSTSEC-2026-0650: one 26 KB line overflowed a worker's stack and killed the server.
+#[test]
+fn a_nested_raw_value_line_is_an_error_not_a_crash() {
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"t","version":"0"}}});
+    let initialized = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let hostile = common::nested_raw_value(40);
+    let ping = json!({"jsonrpc":"2.0","id":3,"method":"ping"});
+    let home = tempfile::tempdir().unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_happy-platform-mcp"));
+    cmd.env_clear();
+    for keep in ["PATH", "SystemRoot", "SYSTEMROOT", "TEMP", "TMP"] {
+        if let Some(v) = std::env::var_os(keep) {
+            cmd.env(keep, v);
+        }
+    }
+    let mut child = cmd
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("HAPPY_CONFIG_PATH", home.path().join("instances.json"))
+        .env("HAPPY_MCP_DOCS_ONLY", "true")
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // A server that has crashed closes the pipe: the assertions below report it.
+    let _ = writeln!(stdin, "{init}\n{initialized}\n{hostile}\n{ping}");
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        replies.iter().any(|r| r["error"]["code"] == -32600),
+        "{replies:?}"
+    );
+    assert!(replies.iter().any(|r| r["id"] == 3), "{replies:?}");
+}
+
 fn golden_tool_names(name: &str) -> Vec<String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/golden/surface")
