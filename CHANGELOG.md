@@ -1,6 +1,6 @@
 # Changelog
 
-## 7.3.1 - YYYY-MM-DD (npm `next` first; `latest` moves when promoted)
+## 7.3.1 - 2026-12-23 (npm `next` first; `latest` moves when promoted)
 
 7.3.0 was tagged but never published to npm, so this is the first published release with the 7.3.0 changes below. It is also the first release on npm, Docker and Homebrew whose macOS and Windows binaries are code-signed.
 
@@ -37,6 +37,7 @@
 ### Changed
 
 - The default TLS key exchange also offers P-256 and P-384, after the ML-KEM and X25519 groups, so servers that accept only those curves can be reached.
+- Support for 6.x ends when 7.x becomes npm `latest`: you can still pin `happy-platform-mcp@6`, but it gets no more fixes, security fixes included (see [SECURITY.md](SECURITY.md#supported-versions)).
 
 ## 7.3.1-rc.2 - 2026-12-23 (GitHub prerelease only: proves Windows signing in CI; npm, image and MCP registry are not published)
 
