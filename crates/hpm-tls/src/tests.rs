@@ -83,16 +83,18 @@ fn connect(addr: std::net::SocketAddr, config: Arc<ClientConfig>) -> Result<(), 
 }
 
 #[test]
-fn policy_groups_are_mlkem1024_then_hybrid_then_classical() {
+fn policy_groups_are_mlkem1024_then_hybrid_then_classical_then_nist() {
     assert_eq!(
         group_ids(&kx_groups()),
         group_ids(&[
             aws_lc_rs::kx_group::MLKEM1024,
             aws_lc_rs::kx_group::X25519MLKEM768,
             aws_lc_rs::kx_group::X25519,
+            aws_lc_rs::kx_group::SECP256R1,
+            aws_lc_rs::kx_group::SECP384R1,
         ])
     );
-    assert_eq!(provider().kx_groups.len(), 3);
+    assert_eq!(group_ids(&provider().kx_groups), group_ids(&kx_groups()));
 }
 
 #[test]
@@ -113,6 +115,18 @@ fn client_falls_back_to_x25519_for_a_classical_only_third_party() {
         server.join().expect("server thread").as_deref(),
         Ok("X25519")
     );
+}
+
+#[test]
+fn client_reaches_a_server_that_offers_only_a_nist_curve() {
+    for (group, name) in [
+        (aws_lc_rs::kx_group::SECP256R1, "secp256r1"),
+        (aws_lc_rs::kx_group::SECP384R1, "secp384r1"),
+    ] {
+        let (addr, cert, server) = spawn_server(vec![group]);
+        connect(addr, client_config(provider(), cert)).expect("client handshake");
+        assert_eq!(server.join().expect("server thread").as_deref(), Ok(name));
+    }
 }
 
 #[test]

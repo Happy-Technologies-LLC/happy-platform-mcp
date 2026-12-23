@@ -189,6 +189,19 @@ fn an_unusable_ca_file_is_named_once_and_does_not_hide_the_other_variable() {
     }
 }
 
+#[test]
+fn a_p256_only_server_is_reached_without_tls_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = spawn_stub(dir.path(), vec![aws_lc_rs::kx_group::SECP256R1]);
+    let ca = dir.path().join("ca.pem");
+    let (text, stderr) = query(
+        dir.path(),
+        port,
+        &[("NODE_EXTRA_CA_CERTS", ca.to_str().unwrap())],
+    );
+    assert!(text.contains(MARKER), "{text}\n{stderr}");
+}
+
 /// 6.2.0 `TLS_GROUPS`: the binaries offer exactly the listed groups.
 #[test]
 fn tls_groups_replaces_the_offered_groups() {

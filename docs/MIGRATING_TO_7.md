@@ -279,4 +279,6 @@ When 7.0 saves a credential it deletes the old keychain item and then creates a 
 
 The certificates are **added** to the built-in ones, never used instead of them, for every outbound connection (ServiceNow, docs sync, telemetry, `instance` connection tests). Set the variable in the process environment; a `.env` file cannot set it. An unset or blank variable changes nothing. If the file cannot be read or holds no usable certificate, the server prints one warning on stderr with the variable name and the path, and starts without it.
 
+The default key-exchange list is `MLKEM1024`, `X25519MLKEM768`, `X25519`, `P-256`, `P-384`, in that order, so an endpoint or proxy that offers only the NIST curves is still reached.
+
 `TLS_GROUPS` still replaces the key-exchange list: group names separated by colons, in order of preference. The names are `MLKEM1024`, `X25519MLKEM768`, `SecP256r1MLKEM768`, `MLKEM768`, `X25519`, `P-256` (or `prime256v1`, `secp256r1`) and `P-384` (or `secp384r1`). Any other name, including the OpenSSL groups 7.x does not have (such as `P-521` or `X448`), stops the server at start-up. A list without an ML-KEM group works but prints a warning.
