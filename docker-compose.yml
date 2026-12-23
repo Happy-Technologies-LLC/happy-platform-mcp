@@ -2,8 +2,8 @@ version: '3.8'
 
 services:
   happy-platform-mcp:
-    # 7.3.1 or newer (the health check below needs it); `docker compose pull` updates a cached image.
-    image: nczitzer/happy-platform-mcp:latest
+    # Pinned: the health check below needs 7.3.1 or newer, and `latest` is 6.x until 7.x is promoted.
+    image: nczitzer/happy-platform-mcp:7.3.1
     container_name: happy-platform-mcp
     ports:
       # Published on loopback only. Put a TLS reverse proxy in front for remote use.

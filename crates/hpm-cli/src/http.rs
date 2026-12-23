@@ -10,7 +10,7 @@
 //! ([`healthcheck`]).
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -155,9 +155,10 @@ pub fn bind_host(value: Option<String>) -> String {
 
 /// One authenticated `GET /health` against the server that runs with the same
 /// environment, for container probes (the image has no shell and no `node`).
-/// The connection goes to loopback when the server listens on every interface,
-/// else to `HAPPY_MCP_BIND_HOST`. `Host` is the address connected to, which the
-/// server accepts whatever `HAPPY_MCP_ALLOWED_HOSTS` lists. Ok only for `200`.
+/// The connection goes to loopback when the server listens on every interface
+/// (for `::`, to `::1` and then `127.0.0.1`), else to `HAPPY_MCP_BIND_HOST`.
+/// `Host` is the address connected to, which the server accepts whatever
+/// `HAPPY_MCP_ALLOWED_HOSTS` lists. Ok only for `200`.
 pub fn healthcheck(env: &Env) -> Result<(), String> {
     let port = parse_port(env.get("PORT"))?;
     if port == 0 {
@@ -172,16 +173,21 @@ pub fn healthcheck(env: &Env) -> Result<(), String> {
         .map_err(|e| format!("cannot resolve {host}:{port}: {e}"))?;
     let mut last = format!("{host} resolves to no address");
     for mut addr in addrs {
-        if addr.ip().is_unspecified() {
-            addr.set_ip(if addr.is_ipv4() {
-                Ipv4Addr::LOCALHOST.into()
-            } else {
-                Ipv6Addr::LOCALHOST.into()
-            });
-        }
-        match TcpStream::connect_timeout(&addr, HEALTHCHECK_TIMEOUT) {
-            Ok(stream) => return get_health(stream, addr, &token),
-            Err(e) => last = format!("cannot connect to {addr}: {e}"),
+        let targets: [Option<IpAddr>; 2] = match addr.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => [Some(Ipv4Addr::LOCALHOST.into()), None],
+            // With IPv6 loopback off, a dual-stack listener still answers on IPv4.
+            IpAddr::V6(ip) if ip.is_unspecified() => [
+                Some(Ipv6Addr::LOCALHOST.into()),
+                Some(Ipv4Addr::LOCALHOST.into()),
+            ],
+            ip => [Some(ip), None],
+        };
+        for ip in targets.into_iter().flatten() {
+            addr.set_ip(ip);
+            match TcpStream::connect_timeout(&addr, HEALTHCHECK_TIMEOUT) {
+                Ok(stream) => return get_health(stream, addr, &token),
+                Err(e) => last = format!("cannot connect to {addr}: {e}"),
+            }
         }
     }
     Err(last)
