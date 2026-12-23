@@ -70,6 +70,12 @@ ENV HAPPY_MCP_BIND_HOST=0.0.0.0
 
 USER nonroot:nonroot
 
+# No shell or node in this image: the HTTP binary probes its own /health on
+# loopback (PORT, HAPPY_MCP_API_TOKEN). A stdio container serves no HTTP and is
+# reported unhealthy unless it runs with --no-healthcheck.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+  CMD ["happy-platform-mcp-http", "healthcheck"]
+
 # Same default as the 6.x image (node src/server.js): the HTTP transport.
 # Stdio: docker run -i --rm <image> servicenow-mcp-server
 CMD ["happy-platform-mcp-http"]

@@ -482,7 +482,7 @@ docs/
 
 ### Key Features
 - **Multi-Instance Support**: Single server manages multiple ServiceNow instances
-- **60 MCP Tools**: Generic tools work on any ServiceNow table (94 with built-in schema)
+- **64 MCP Tools** (Rust 7.x; the Node server in `src/` has 60): Generic tools work on any ServiceNow table (94 with built-in schema)
 - **Metadata-Driven**: Table schemas discovered dynamically
 - **Session Management**: Separate MCP sessions per client
 - **Background Script Automation**: Automated execution via sys_trigger
@@ -762,7 +762,7 @@ SN-Execute-Background-Script({ script: "...", description: "..." });
 
 ## 📊 Statistics
 
-- **MCP Tools:** 60 tools
+- **MCP Tools:** 64 tools (Rust 7.x; 60 in the Node server)
 - **Tables Supported:** Any ServiceNow table via generic tools (94 with built-in schema metadata)
 - **Batch Operations:** 43+ parallel calls tested successfully
 - **Script Execution:** ~1 second automated via sys_trigger

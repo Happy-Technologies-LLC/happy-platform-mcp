@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
 const binDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'happy-platform-mcp', 'bin');
-const { detectLibc, packageId, resolveBinary } = require(path.join(binDir, 'launch.js'));
+const { detectLibc, packageId, resolveBinary, loaderHint } = require(path.join(binDir, 'launch.js'));
 const isWin = process.platform === 'win32';
 
 test('detectLibc: glibc when the report carries glibcVersionRuntime, musl otherwise', () => {
@@ -37,6 +37,46 @@ test('musl is refused with exit 127 and a message naming the libc', () => {
   assert.equal(r.code, 127);
   assert.match(r.error, /unsupported C library "musl"/);
   assert.match(r.error, /glibc/);
+});
+
+test('glibc older than 2.34 is refused with the required version', () => {
+  const resolve = (version) =>
+    resolveBinary('happy-platform-mcp', {
+      env: {},
+      platform: 'linux',
+      arch: 'arm64',
+      report: { header: { glibcVersionRuntime: version } },
+      from: os.tmpdir()
+    });
+  for (const version of ['2.17', '2.31', '2.33']) {
+    const r = resolve(version);
+    assert.equal(r.code, 127);
+    assert.match(r.error, new RegExp(`glibc ${version.replace('.', '\\.')} on linux/arm64 is too old`));
+    assert.match(r.error, /glibc 2\.34 or newer/);
+  }
+  for (const version of ['2.34', '2.41', '3.0']) {
+    assert.doesNotMatch(resolve(version).error, /too old/);
+  }
+});
+
+test('a missing libdbus-1.so.3 is named with the package to install', { skip: isWin }, () => {
+  const loader = (lib) =>
+    fakeBinary(
+      `echo "$0: error while loading shared libraries: ${lib}: cannot open shared object file: ` +
+        'No such file or directory" >&2; exit 127'
+    );
+  assert.match(loaderHint(loader('libdbus-1.so.3'), 'linux'), /apt-get install libdbus-1-3/);
+  assert.equal(loaderHint(loader('libfoo.so.1'), 'linux'), undefined);
+  assert.equal(loaderHint(loader('libdbus-1.so.3'), 'darwin'), undefined);
+});
+
+test('the wrapper adds the libdbus hint after the loader exit', { skip: process.platform !== 'linux' }, () => {
+  const fake = fakeBinary(
+    'echo "libdbus-1.so.3: cannot open shared object file: No such file or directory" >&2; exit 127'
+  );
+  const r = runShim('happy-platform-mcp', fake);
+  assert.equal(r.status, 127);
+  assert.match(r.stderr, /apt-get install libdbus-1-3/);
 });
 
 test('HPM_BINARY_PATH overrides resolution (also on musl)', () => {

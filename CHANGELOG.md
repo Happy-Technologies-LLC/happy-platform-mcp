@@ -2,8 +2,15 @@
 
 ## Unreleased (7.3.1)
 
+7.3.0 was tagged but never published to npm, so this is the first published release with the 7.3.0 changes below. It is also the first release on npm, Docker and Homebrew whose macOS and Windows binaries are code-signed.
+
+### Security
+
+- Fixes a crash in 7.0.0 to 7.2.4. A crafted message of about 26 KB (nested `$serde_json::private::RawValue` strings) overflowed the stack and terminated the server (RUSTSEC-2026-0650). Over stdio one line was enough; over HTTP it needed a valid API token. `serde_json` is now 1.0.157 (which also fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0659), and the yanked `serde` and `pin-project-lite` versions are replaced.
+
 ### Added
 
+- `happy-platform-mcp-http healthcheck`: a health probe for containers that have no shell or `node`. It sends the authenticated `GET /health` over loopback using the server's `PORT`, `HAPPY_MCP_BIND_HOST` and `HAPPY_MCP_API_TOKEN`, and exits 0 for `200`, else 1. The native image declares it as its `HEALTHCHECK`, and `docker-compose.yml` uses it. A Kubernetes `exec` probe that ran `node` must call it instead (see [Migrating to 7.0](docs/MIGRATING_TO_7.md)).
 - `SN-Aggregate` (read-only): counts, sums, averages, minimums and maximums over a table, optionally grouped (`group_by`, `having`, `order_by`, `display_value`), through the Aggregate API (`GET /api/now/stats/{table}`). It returns JSON with numbers instead of the API's decimal strings, for both grouped (array) and ungrouped answers, so a model does not write a `GlideAggregate` background script for a number. Adds `PinnedClient::aggregate`.
 - `SN-Upsert-Records`: create or update a JSON manifest of records by key fields, so deploys do not need a hand-rolled GlideRecord upsert. Every key field must be present and non-empty (else the call is refused before any request); each record is looked up on all key fields (no match creates, one updates only the fields that differ, more than one is refused as ambiguous); values for reference fields must be sys_ids that exist in the referenced table, with inherited reference fields read through the `super_class` chain (a display string such as `ux_data_broker` is refused with the field and table); a match owned by another application scope is refused unless `allow_cross_scope` is true; `dry_run` returns the plan; key and written fields must be real table columns; a row counts as the match only when its key text is identical (not merely equal ignoring case or trailing spaces); one refused record refuses the whole call with no writes. After writing it reports, per record, whether a `sys_update_xml` row exists in the user's current update set (`captured`, `not_captured`, `not_tracked`, `unverified`). Adds `ServiceNowClient::get_session_context` (current update set and application scope from one picker session). Limits: 100 records and 8 key fields per call.
 - Release: the Windows binaries (`x86_64-pc-windows-msvc`) are Authenticode-signed with Azure Artifact Signing (account `happytech-signing`, certificate profile `happytech-public`) in the Windows build leg of `release.yml`, before `dist build` zips them, so the release zip, and the npm `win32-x64` package that is assembled from it, carry the signed files. The leg runs in the `release-signing` environment, which requires reviewer approval (so the Linux build legs, which share it, wait for approval too), and logs in to Azure with OIDC (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`). It fails if any of those secrets is missing, if signing fails, or if any `.exe` in the zip does not have a `Valid` signature.
@@ -14,9 +21,28 @@
 - `SN-Batch-Create` with `transaction: true` now deletes the records the call already created, in reverse order, when an operation fails (#104). The error keeps the 6.2.0 sentence and adds a best-effort rollback report: the failed operation, the sys_ids that were rolled back (`rolled_back`), any it could not delete (`rollback_failed`), and records it left alone (`not_rolled_back`). If the failed create itself ended with an unknown result (a 5xx or a timeout), `failed_operation` carries `"outcome": "unknown"` and a note: that record may exist on the instance. It never deletes a record whose operation supplied its own `sys_id` (directly or through a `${ref}`; reported with the reason "caller-supplied sys_id"), nor a record whose generated sys_id equals a sys_id any operation of the batch supplied, in any form (a string, or an object such as `{"value": ...}`) and compared without regard to case (it may have existed before the call; both go under `not_rolled_back`), never uses a sys_id that is not 32 lowercase hex characters in a delete, and deletes a sys_id returned twice only once. It is not a database transaction: a delete can fail, and the report says which. The 7.0 "Already created and not rolled back" error is gone.
 - `SN-Batch-Create` rollback (follow-up to HAP-3509): when an operation supplied its own `sys_id` and the server answered with a different one, that response id (a string or an object such as `{"value": ...}`) is protected too, and a `sys_id` key in any letter case counts as supplied (every operation's supplied ids are collected before the first request, so an operation that never ran still protects the record it names), so another operation's record with the same id is not deleted; both go under `not_rolled_back`.
 - `SN-Set-Current-Application` now also saves the scope as the ServiceNow user preference `apps.current_app` for the session user (#103). The picker call alone lasted only for the session, so a later session came back in the old scope. The preference is written only after the picker change is verified (otherwise `persistence.persisted` is false, "not attempted"). If several rows exist, the most recently updated one is updated by its sys_id and read back by that sys_id; if none exists it is inserted. The user needs write access to `sys_user_preference`. If the write or read-back fails, the result says the change is not verified.
-- `--docs-only` now takes effect (#105): the server lists only the docs and no-instance tools (`SN-Register-Instance`, `SN-Docs-Families`, `SN-Docs-Status`, `SN-Docs-Sync`, `SN-Docs-Search`, `SN-Docs-Get`; 6 of 62), even when instance credentials are set. It also wins over `HAPPY_MCP_DOCS_ONLY=false`. 6.2.0 accepted the flag and ignored it.
+- `--docs-only` now takes effect (#105): the server lists only the docs and no-instance tools (`SN-Register-Instance`, `SN-Docs-Families`, `SN-Docs-Status`, `SN-Docs-Sync`, `SN-Docs-Search`, `SN-Docs-Get`; 6 of 64), even when instance credentials are set. It also wins over `HAPPY_MCP_DOCS_ONLY=false`. 6.2.0 accepted the flag and ignored it.
 - The stdio server answers a line that is not JSON with `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}` and keeps serving later lines (#102). rmcp drops such a line silently, so the stdio transport reads stdin through a small line filter (`hpm-protocol` `serve_io`). Valid JSON of the wrong shape still gets `-32600`, as before.
-- `SN-Query-Table` rejects a missing `table_name` and a non-number `limit` with `-32602` (#101); 7.0 already did this, and the golden deviations pin it.
+- `SN-Query-Table` rejects a missing `table_name` and a non-numeric `limit` such as `"abc"` with `-32602` (#101); 7.0 already did this, and the golden deviations pin it. A numeric string such as `"10"` is still accepted, as in 6.2.0; 6.2.1 rejects it.
+- The npm launcher says what is wrong on an unsupported Linux system instead of printing only the loader's error: glibc older than 2.34, or a missing `libdbus-1.so.3` (with the package to install).
+- `docker-compose.yml` runs the published 7.3.1 image (`nczitzer/happy-platform-mcp:7.3.1`) instead of building the 6.x Node `Dockerfile`, and its health check no longer needs `node`.
+- Release: preflight fails a release tag (not a prerelease) when any version in `server.json` differs from the tag, before anything is built or published.
+- `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE` add private certificate authorities to the built-in roots, so TLS-inspecting proxies and private CAs work again. Only CA certificates are used: unlike 6.x, a self-signed server certificate listed directly does not work. Issue the server certificate from a separate CA and list that CA.
+- A CA file with a `BEGIN CERTIFICATE` marker that does not start its own line now prints a warning instead of silently skipping that certificate.
+- `TLS_GROUPS` works as in 6.2.1 for the groups 7.x supports.
+- Bulk update and delete, upsert schema reads and update-set record selection no longer stop at a page that access controls left short or empty. Pages are sorted by `sys_id`, after any `ORDERBY` of your own. If a move or clone cannot read the whole selection, it now fails instead of acting on part of it.
+- `SN-Upsert-Records` marks a write that timed out or got a 5xx with `"outcome": "unknown"`.
+- A transactional `SN-Batch-Create` that is cancelled, or runs out of time between operations, now deletes the records it had already created. The rollback is limited to 120 s and lists anything it could not delete.
+
+### Changed
+
+- The default TLS key exchange also offers P-256 and P-384, after the ML-KEM and X25519 groups, so servers that accept only those curves can be reached.
+
+## 7.3.1-rc.2 - 2026-12-23 (GitHub prerelease only: proves Windows signing in CI; npm, image and MCP registry are not published)
+
+### Changed
+
+- Release candidate of 7.3.1, with the changes listed under "Unreleased (7.3.1)".
 
 ## 6.2.1 - 2026-12-12 (Node 6.x patch; npm `latest` while 6.x still owns it)
 
@@ -43,7 +69,7 @@
 
 - Outbound TLS offers the ML-KEM-1024 key exchange (HAP-3288, #138): `reqwest` uses rustls with the aws-lc-rs provider and the key-exchange groups `MLKEM1024`, `X25519MLKEM768`, `X25519` (new crate `hpm-tls`), and the Node entry points preload `src/tls-groups.js`. The code is `0aa815e1` of `main`; this tag only changes the version.
 
-## 7.3.0 - 2026-12-01 (npm `next` only; `latest` stays 6.2.0)
+## 7.3.0 - 2026-12-01 (tagged but never published: no npm package, image or GitHub Release; use 7.3.1)
 
 ### Added
 
@@ -98,7 +124,7 @@
 - `hpm-tools`/`hpm-core`: a connect-phase transport failure (DNS, TCP or TLS never completed, including a connect timeout) now ends a REST mutation as `NotSent`, as it already did for the `/sys.scripts.do` processor. It was `Unknown` because the REST error mapping dropped `TransportError::connect`. `TransportError::request_not_sent` is the one rule both paths use, and `ClientError::pre_send` carries it. A timeout or reset once connected, and every failure after the `sys_trigger` fallback inserted its trigger, stay `Unknown`.
 - `hpm-tools`: the encoded-query analyser trims leading whitespace and control characters at the start of each condition and after the `OR`, `NQ`, `ORDERBY`, `ORDERBYDESC` and `GROUPBY` prefixes (any Unicode whitespace, `%20` and the other escapes through the decoded pass). ServiceNow trims them, so `" descriptionSTARTSWITHa"` and `"ORDERBY description"` filter and order by `description`; the analyser used to report no field for them, which let a field-based data-protection guard miss the condition. A non-empty condition whose field still cannot be read (`=1`, a raw `%20…` form) is now reported as unanalyzable (`*`) instead of being dropped. Empty conditions (`a=1^^b=2`) still add nothing.
 
-## 7.2.0 - unreleased (npm `next` only; `latest` stays 6.2.0)
+## 7.2.0 - 2026-11-24 (npm `next` only; `latest` stays 6.2.0)
 
 7.2.0 adds the seams an embedding application needs to run the server as a multi-user service: visible tool and resource lists, extended audit events, a data-protection tally, an admission limiter for calls, sessions and streams, list-changed notifications, per-principal `/instances`, and an inline fix-script mode. All additions are additive. In the stdio and single-user HTTP servers nothing changes: it has the same 60 tools as 7.1.0, with the same arguments and output. It is published to the npm `next` tag only; `latest` stays on 6.2.0.
 
@@ -119,7 +145,7 @@
 
 - `hpm-tools`: the encoded-query analyser reports exact field names for operator-suffixed conditions. `descriptionLIKEx`, `short_descriptionSTARTSWITHx`, `priorityIN1,2` and `priorityNOT IN1,2` now give `description`, `short_description` and `priority` (they gave the whole token before). A condition whose field is followed by an uppercase run that starts no known operator (`u_Foo=1`) is reported as unanalyzable (`*`). No tool output changes: these fields only feed the policy and data-protection hooks, which allow everything in single-user mode.
 
-## 7.1.0 - unreleased (npm `next` only; `latest` stays 6.2.0)
+## 7.1.0 - 2026-11-24 (npm `next` only; `latest` stays 6.2.0)
 
 7.1.0 adds the enterprise authentication seam and stream expiry. There are no tool changes: it has the same 60 tools as 7.0.3. It is published to the npm `next` tag only; `latest` stays on 6.2.0.
 
@@ -133,7 +159,7 @@
 - Bump `url` to 2.5.9 (RUSTSEC-2026-0592: stack overflow in `Url::origin()` on nested `blob:` URLs).
 - Bump the transitive `cookie` (via `reqwest`'s cookie store) to 0.18.3 in `Cargo.lock` (RUSTSEC-2026-0594: private-cookie nonces can repeat after `fork()`; the server does not fork, so it was not exposed).
 
-## 7.0.3 - unreleased (npm `next` first; `latest` stays 6.2.0 until a separate promotion)
+## 7.0.3 - 2026-11-15 (npm `next` first; `latest` stays 6.2.0 until a separate promotion)
 
 7.0.3 has the same code as 7.0.2. It fixes the promotion workflow, which skipped every promotion step when the signing gate was waived, so 7.0.2 could not be promoted. 7.0.0 and 7.0.1 were tagged but never published: their release runs failed at the npm publish step. The stray, unverified Docker `7.0.0` and `7.0.1` tags are not supported.
 

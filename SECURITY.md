@@ -4,6 +4,7 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
+| 7.3.x   | Yes                |
 | 7.2.x   | Yes                |
 | < 7.2   | No                 |
 
@@ -51,3 +52,16 @@ This security policy covers the Happy MCP Server source code and its direct depe
 - Your ServiceNow® instance configuration or security posture
 - Third-party plugins or extensions
 - Forked or modified versions of this project
+
+## Enterprise release signing key
+
+Releases of the commercial `hpm-enterprise` edition are signed with the key below. Save it as `cosign.pub`. A copy that arrives with a release is not a trust anchor.
+
+```
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEYopJwmeLAz75SGi7j5iSSBdUvaaS
+9/Zix49+F46mqnvfF8LdM8Oc1lPSaP8ZnbwCKyaR4J14SvpwHMBQO4d3ag==
+-----END PUBLIC KEY-----
+```
+
+SHA-256 of the file: `d616d8fd809f6aa51c0bfaaeee5569e4de7d38312fd7d1f41de64c2f4cdea777`

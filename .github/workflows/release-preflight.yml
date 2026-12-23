@@ -1,6 +1,8 @@
 # Release preflight (design §2.9 stage 0, gate R-1). Called by release.yml (dist `plan-jobs`)
 # before any build. Refuses the release unless:
-#   1. the tag equals v<[workspace.package].version> of the tagged commit;
+#   1. the tag equals v<[workspace.package].version> of the tagged commit, and for a release
+#      (not a prerelease) every version in server.json equals it too (promote.yml publishes
+#      server.json to the MCP registry, after npm publish when the tag can no longer move);
 #   2. the tagged commit is on origin/main's FIRST-PARENT history (a commit main itself pointed at,
 #      not an intermediate commit of a merged branch);
 #   3. Rust CI and Rust conformance succeeded on exactly that commit, in a push run on main.
@@ -38,6 +40,13 @@ jobs:
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
           [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG does not match workspace version v$version"; exit 1; }
           echo "tag $TAG matches workspace version $version"
+          [[ "$version" != *-* ]] || exit 0
+          # Same reading as promote.yml's registry preflight: the OCI entry carries its version in the image tag.
+          found="$(jq -r '.version, (.packages[] | .version // (.identifier | sub("^.*:"; "")))' server.json)"
+          while read -r v; do
+            [ "$v" = "$version" ] || { echo "::error::server.json carries version '$v', the tag is $TAG"; exit 1; }
+          done <<<"$found"
+          echo "server.json versions match $version"
 
       - name: Tagged commit is on main (first-parent)
         run: |

@@ -3,7 +3,7 @@
 // per-platform package installed through optionalDependencies and runs the native binary with
 // inherited stdio (the MCP stdio transport must pass through untouched), forwarding signals and
 // passing the child's exit code or terminating signal through to the caller.
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -18,23 +18,34 @@ const FORWARDED_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const RERAISE_SIGNALS = new Set(['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT', 'SIGABRT', 'SIGKILL']);
 // Hosts with a published platform package (npm/platforms.json).
 const SUPPORTED = new Set(['darwin-arm64', 'darwin-x64', 'linux-x64', 'linux-arm64', 'win32-x64']);
+// Highest GLIBC_ symbol version the released Linux binaries require (release.yml builds them).
+const MIN_GLIBC = [2, 34];
+const IMAGE_HINT = 'use the nczitzer/happy-platform-mcp container image';
 
-// glibcVersionRuntime is only present in Node's diagnostic report header on glibc hosts.
-function detectLibc(report) {
+function glibcTooOld(version) {
+  const [major, minor] = version.split('.').map(Number);
+  return major < MIN_GLIBC[0] || (major === MIN_GLIBC[0] && minor < MIN_GLIBC[1]);
+}
+
+// Node's diagnostic report, or undefined when it cannot be produced.
+function hostReport() {
   try {
-    let r = report;
-    if (r === undefined) {
-      process.report.excludeNetwork = true; // network enumeration can take seconds
-      r = process.report.getReport();
-    }
-    return r && r.header && r.header.glibcVersionRuntime ? 'glibc' : 'musl';
+    process.report.excludeNetwork = true; // network enumeration can take seconds
+    return process.report.getReport();
   } catch {
-    return 'glibc';
+    return undefined;
   }
 }
 
+// glibcVersionRuntime is only present in Node's diagnostic report header on glibc hosts.
+function detectLibc(report) {
+  if (report === undefined) return 'glibc'; // no report: let the loader decide
+  return report && report.header && report.header.glibcVersionRuntime ? 'glibc' : 'musl';
+}
+
 // npm package id for a host, or an error string when the host is unsupported.
-function packageId(platform, arch, libc) {
+// `glibc` is the host's glibc version when it is known.
+function packageId(platform, arch, libc, glibc) {
   if (!SUPPORTED.has(`${platform}-${arch}`)) {
     return {
       error:
@@ -53,6 +64,14 @@ function packageId(platform, arch, libc) {
           'nczitzer/happy-platform-mcp container image, or set HPM_BINARY_PATH.'
       };
     }
+    if (glibc && glibcTooOld(glibc)) {
+      return {
+        error:
+          `happy-platform-mcp: glibc ${glibc} on linux/${arch} is too old. The native build needs ` +
+          `glibc ${MIN_GLIBC.join('.')} or newer (for example Ubuntu 22.04, Debian 12 or RHEL 9). ` +
+          `Upgrade the system, ${IMAGE_HINT}, or set HPM_BINARY_PATH to a build from source.`
+      };
+    }
     return { id: `linux-${arch}-gnu` };
   }
   return { id: `${platform}-${arch}` };
@@ -64,8 +83,14 @@ function resolveBinary(name, ctx = {}) {
   if (env.HPM_BINARY_PATH) return { bin: env.HPM_BINARY_PATH };
   const platform = ctx.platform || process.platform;
   const arch = ctx.arch || process.arch;
-  const libc = platform === 'linux' ? detectLibc(ctx.report) : undefined;
-  const p = packageId(platform, arch, libc);
+  let libc;
+  let glibc;
+  if (platform === 'linux') {
+    const report = ctx.report === undefined ? hostReport() : ctx.report;
+    libc = detectLibc(report);
+    glibc = report?.header?.glibcVersionRuntime;
+  }
+  const p = packageId(platform, arch, libc, glibc);
   if (p.error) return { error: p.error, code: EXIT_NOT_FOUND };
   const pkg = `${PACKAGE_PREFIX}${p.id}`;
   const exe = platform === 'win32' ? `${name}.exe` : name;
@@ -84,6 +109,23 @@ function resolveBinary(name, ctx = {}) {
       'Reinstall without --no-optional / --omit=optional, or set HPM_BINARY_PATH.',
     code: EXIT_NOT_FOUND
   };
+}
+
+// The Linux dynamic loader exits 127 when a shared library is missing. Its own message went to
+// the inherited stderr, so run the binary once more to read it and say what to install.
+function loaderHint(bin, platform = process.platform) {
+  if (platform !== 'linux') return undefined;
+  const probe = spawnSync(bin, ['--version'], {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    encoding: 'utf8',
+    timeout: 5000
+  });
+  if (!/libdbus-1\.so\.3: cannot open shared object file/.test(probe.stderr || '')) return undefined;
+  return (
+    'happy-platform-mcp: the system library libdbus-1.so.3 is missing. Install it with ' +
+    '`apt-get install libdbus-1-3` (Debian, Ubuntu) or `dnf install dbus-libs` (Fedora, RHEL), ' +
+    `or ${IMAGE_HINT}.`
+  );
 }
 
 function main(name) {
@@ -118,8 +160,12 @@ function main(name) {
       }
       process.exit(status);
     }
+    if (code === EXIT_NOT_FOUND) {
+      const hint = loaderHint(r.bin);
+      if (hint) process.stderr.write(hint + '\n');
+    }
     process.exit(code === null ? 1 : code);
   });
 }
 
-module.exports = { detectLibc, packageId, resolveBinary, main, PACKAGE_PREFIX };
+module.exports = { detectLibc, packageId, resolveBinary, loaderHint, main, PACKAGE_PREFIX };

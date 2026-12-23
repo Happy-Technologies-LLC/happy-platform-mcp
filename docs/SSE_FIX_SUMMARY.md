@@ -61,7 +61,7 @@ docker run -d \
   -e SERVICENOW_INSTANCE_URL=https://dev12345.service-now.com \
   -e SERVICENOW_USERNAME=admin \
   -e SERVICENOW_PASSWORD=password \
-  nczitzer/mcp-servicenow-nodejs:latest
+  nczitzer/happy-platform-mcp:latest
 ```
 
 The server refuses to start without `HAPPY_MCP_API_TOKEN`, and every request must send it as `Authorization: Bearer <token>`. See [HTTP Transport Security](../README.md#http-transport-security).
@@ -269,7 +269,7 @@ All 183 tests pass:
 
 ## Next Steps
 
-1. Pull latest image: `docker pull nczitzer/mcp-servicenow-nodejs:latest`
+1. Pull latest image: `docker pull nczitzer/happy-platform-mcp:latest`
 2. Update deployment with new environment variable (optional)
 3. Test SSE connection: `curl -N -H "Authorization: Bearer $HAPPY_MCP_API_TOKEN" http://localhost:3000/mcp`
 4. Monitor logs for keepalive messages

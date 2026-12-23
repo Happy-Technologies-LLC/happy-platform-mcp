@@ -401,6 +401,46 @@ fn health_and_instances_report_the_default_instance() {
     }
 }
 
+/// The image's probe: a wildcard listener, `HAPPY_MCP_ALLOWED_HOSTS` naming only
+/// a public name, and the same environment as the server.
+#[test]
+fn healthcheck_exits_zero_only_for_a_healthy_server() {
+    let vars = [
+        ("HAPPY_MCP_BIND_HOST", "0.0.0.0"),
+        ("HAPPY_MCP_ALLOWED_HOSTS", "mcp.example.com"),
+    ];
+    let s = start(&vars);
+    let port = s.addr.port().to_string();
+    let probe = |token: &str| {
+        let home = tempfile::tempdir().unwrap();
+        let mut cmd = command(home.path(), &vars);
+        cmd.env("PORT", &port)
+            .env("HAPPY_MCP_API_TOKEN", token)
+            .arg("healthcheck");
+        run_bounded(cmd)
+    };
+    assert_eq!(probe(TOKEN), (0, String::new(), String::new()));
+    let (code, _, err) = probe(&"f".repeat(64));
+    assert_eq!(code, 1);
+    assert!(err.contains("answered 401"), "{err}");
+    drop(s);
+    let (code, _, err) = probe(TOKEN);
+    assert_eq!(code, 1);
+    assert!(err.contains("cannot connect"), "{err}");
+}
+
+/// With IPv6 loopback off, a server bound to `::` answers on IPv4 only. An IPv4
+/// listener stands in for that: `[::1]` refuses the connection here too.
+#[test]
+fn healthcheck_for_an_unspecified_ipv6_bind_host_falls_back_to_ipv4_loopback() {
+    let s = start(&[("HAPPY_MCP_BIND_HOST", "0.0.0.0")]);
+    let home = tempfile::tempdir().unwrap();
+    let mut cmd = command(home.path(), &[("HAPPY_MCP_BIND_HOST", "::")]);
+    cmd.env("PORT", s.addr.port().to_string())
+        .arg("healthcheck");
+    assert_eq!(run_bounded(cmd), (0, String::new(), String::new()));
+}
+
 #[test]
 fn streamable_http_initialize_and_tools_list() {
     const V: &str = "2025-11-25";

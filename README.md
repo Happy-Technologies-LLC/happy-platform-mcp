@@ -38,6 +38,7 @@
 > # Docker
 > docker pull nczitzer/happy-platform-mcp:latest
 > ```
+> The old image `nczitzer/mcp-servicenow-nodejs` gets 6.x updates only; 7.x is published only as `nczitzer/happy-platform-mcp`.
 
 ## Stay in the loop
 
@@ -67,7 +68,7 @@ If you find this project useful, consider supporting its development. Contributi
 - **OAuth 2.0 & Basic Auth** — Per-instance Client Credentials, Resource Owner Password Credentials, and per-user Authorization Code with PKCE
 - **Intelligent Schema Discovery** — Automatically discovers table structures and relationships at runtime
 - **Any Table** — Generic tools work on any table, with built-in schema metadata for 94 core tables across ITSM, CMDB, Service Catalog, Platform Development, and Flow Designer
-- **62 MCP Tools** — Generic CRUD operations that work on any table, plus specialized convenience tools
+- **64 MCP Tools** — Generic CRUD operations that work on any table, plus specialized convenience tools (the 6.x server has 60)
 - **Batch Operations** — 43+ parallel operations tested successfully
 - **Local Script Development** — Sync scripts with Git, watch mode for continuous development
 - **Natural Language Search** — Query using plain English instead of encoded queries
@@ -98,6 +99,8 @@ npm install -g happy-platform-mcp
 
 ### Install from Source
 
+The source commands below run the 6.x JavaScript server in `src/`. The 7.x server builds with `cargo build --release -p happy-platform-mcp`.
+
 ```bash
 git clone https://github.com/Happy-Technologies-LLC/happy-platform-mcp.git
 cd happy-platform-mcp
@@ -106,14 +109,18 @@ npm install
 node src/cli.js instance list
 ```
 
-### Install 7.0 (preview)
+### Install 7.x
 
-7.0 is a Rust rewrite with the same 60 tools as 6.2.0 (62 with the two bulk tools added in 7.3, 64 with `SN-Aggregate` and `SN-Upsert-Records`). It is released on the npm `next` channel first; `latest` and the Docker `:latest` tag stay on 6.x until 7.0 is promoted, so everything above keeps working unchanged. 7.0 needs a one-time step for credentials saved by 6.x and changes a few behaviours: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
+7.x is a Rust rewrite of the server with 64 tools: the 60 of 6.2.0 plus `SN-Bulk-Update`, `SN-Bulk-Delete`, `SN-Aggregate` and `SN-Upsert-Records`. Each 7.x release goes to the npm `next` tag and the Docker `:next` tag first; `latest` moves when the release is promoted, and stays on 6.x until then (`npm view happy-platform-mcp dist-tags` shows what each tag gets today). 7.3.0 was tagged but never published to npm; use 7.3.1 or newer. 7.x needs a one-time step for credentials saved by 6.x and changes some behaviour: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
 
 ```bash
-# npm (Node is only needed to run the small launcher; 7.0 itself is a native binary)
+# npm (Node is only needed to run the small launcher; 7.x itself is a native binary)
 npx -y happy-platform-mcp@next instance list
 npm install -g happy-platform-mcp@next
+
+# Credentials saved by 6.x: bind each one once, in a terminal.
+# Without a global install (drop @next once latest is 7.x):
+npx -y happy-platform-mcp@next instance credential bind <name>
 
 # Homebrew
 brew install happy-technologies-llc/tap/happy-platform-mcp
@@ -124,9 +131,9 @@ docker pull nczitzer/happy-platform-mcp:next
 docker pull nczitzer/happy-platform-mcp@sha256:<digest>
 ```
 
-Release archives (`happy-platform-mcp-<target>.tar.xz`, `.zip` on Windows) for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64, glibc only) and Windows (x86_64) are attached to the GitHub Release `v7.3.0`. Each release has checksums, a signed checksum file, build provenance and an SBOM; see [Verifying releases](docs/VERIFYING_RELEASES.md).
+Release archives (`happy-platform-mcp-<target>.tar.xz`, `.zip` on Windows) for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64, glibc only) and Windows (x86_64) are attached to each GitHub Release, for example `v7.3.1`. Each release has checksums, a signed checksum file, build provenance and an SBOM; see [Verifying releases](docs/VERIFYING_RELEASES.md). From 7.3.1 the macOS and Windows binaries are code-signed.
 
-To stay on 6.x, pin it: `npx -y happy-platform-mcp@6`. Linux needs glibc and the `libdbus-1` library (no Alpine or musl). On macOS the unsigned preview binary may make the keychain ask for permission once per upgrade.
+To stay on 6.x, pin it: `npx -y happy-platform-mcp@6`. Linux needs glibc 2.34 or newer and the `libdbus-1` library (no Alpine or musl). There is no native Windows ARM64 build.
 
 ### Start the stdio server
 
@@ -296,6 +303,7 @@ This release requires the bearer token for all HTTP use, loopback included.
 - **MCP SSE clients:** configure the client to send the header on both the SSE `GET` and message `POST` requests. With the TypeScript SDK, that's `new SSEClientTransport(url, { requestInit: { headers: { Authorization: 'Bearer ' + token } } })`.
 - **Clients that send `Origin`** (for example web views or proxies that forward it): add that exact origin to `HAPPY_MCP_ALLOWED_ORIGINS`. The server sends no CORS headers, so cross-origin browser pages still can't read its responses.
 - **Docker:** supply `HAPPY_MCP_API_TOKEN` at run time and set `HAPPY_MCP_ALLOWED_HOSTS` to the authority clients use, for example `localhost:3000,127.0.0.1:3000`. Health checks must authenticate; the image's `HEALTHCHECK` and `docker-compose.yml` already do. See [docs/DOCKER_DEPLOYMENT.md](docs/DOCKER_DEPLOYMENT.md).
+- **7.x health probes:** the 7.x image has no shell and no Node.js. `happy-platform-mcp-http healthcheck` (7.3.1 and newer) makes the authenticated `GET /health` on loopback using the server's own `PORT`, `HAPPY_MCP_BIND_HOST` and `HAPPY_MCP_API_TOKEN`, and exits 0 when healthy, 1 otherwise.
 
 ### Verify
 

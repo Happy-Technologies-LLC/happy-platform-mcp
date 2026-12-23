@@ -31,6 +31,8 @@ The ServiceNow MCP Server now includes:
 
 > **Authentication required.** Every HTTP request, including `/health` and the SSE stream, must send `Authorization: Bearer $HAPPY_MCP_API_TOKEN`. The server refuses to start without a valid token (`openssl rand -hex 32`) and only accepts `Host` values that name the listener or appear in `HAPPY_MCP_ALLOWED_HOSTS`. See [HTTP Transport Security](../README.md#http-transport-security).
 
+> **Images.** The examples are for `nczitzer/happy-platform-mcp` 7.3.1 or newer; while `latest` is still 6.x, use the `next` tag. The old `nczitzer/mcp-servicenow-nodejs` image gets no 7.x releases. The 7.x image has no shell and no Node.js, so health probes run `happy-platform-mcp-http healthcheck`.
+
 ## 🚀 Quick Start (Docker)
 
 ### 1. Basic Docker Run
@@ -46,7 +48,7 @@ docker run -d \
   -e SERVICENOW_USERNAME=admin \
   -e SERVICENOW_PASSWORD=password \
   -e SSE_KEEPALIVE_INTERVAL=15000 \
-  nczitzer/mcp-servicenow-nodejs:latest
+  nczitzer/happy-platform-mcp:latest
 ```
 
 ### 2. Docker Compose
@@ -56,7 +58,7 @@ version: '3.8'
 
 services:
   servicenow-mcp-server:
-    image: nczitzer/mcp-servicenow-nodejs:latest
+    image: nczitzer/happy-platform-mcp:7.3.1
     container_name: servicenow-mcp-server
     ports:
       - "127.0.0.1:3000:3000"
@@ -74,8 +76,8 @@ services:
       - ./config/servicenow-instances.json:/app/config/servicenow-instances.json:ro
     restart: unless-stopped
     healthcheck:
-      # /health requires the bearer; read it from the container environment
-      test: ["CMD", "node", "-e", "require('http').get({host:'127.0.0.1',port:process.env.PORT||3000,path:'/health',headers:{authorization:'Bearer '+process.env.HAPPY_MCP_API_TOKEN}},(r)=>{r.resume();process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
+      # /health requires the bearer; the binary reads it from the container environment
+      test: ["CMD", "happy-platform-mcp-http", "healthcheck"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -371,14 +373,14 @@ version: '3.8'
 
 services:
   servicenow-mcp-1:
-    image: nczitzer/mcp-servicenow-nodejs:latest
+    image: nczitzer/happy-platform-mcp:latest
     environment:
       - HAPPY_MCP_API_TOKEN=${HAPPY_MCP_API_TOKEN:?Set HAPPY_MCP_API_TOKEN}
       - HAPPY_MCP_ALLOWED_HOSTS=your-domain.com
       - SSE_KEEPALIVE_INTERVAL=10000
 
   servicenow-mcp-2:
-    image: nczitzer/mcp-servicenow-nodejs:latest
+    image: nczitzer/happy-platform-mcp:latest
     environment:
       - HAPPY_MCP_API_TOKEN=${HAPPY_MCP_API_TOKEN:?Set HAPPY_MCP_API_TOKEN}
       - HAPPY_MCP_ALLOWED_HOSTS=your-domain.com
@@ -444,7 +446,7 @@ spec:
     spec:
       containers:
       - name: servicenow-mcp
-        image: nczitzer/mcp-servicenow-nodejs:latest
+        image: nczitzer/happy-platform-mcp:7.3.1
         ports:
         - containerPort: 3000
         env:
@@ -466,14 +468,16 @@ spec:
         # secret into a header, so run the authenticated check in-container.
         livenessProbe:
           exec:
-            command: ["node", "-e", "require('http').get({host:'127.0.0.1',port:process.env.PORT||3000,path:'/health',headers:{authorization:'Bearer '+process.env.HAPPY_MCP_API_TOKEN}},(r)=>{r.resume();process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
+            command: ["happy-platform-mcp-http", "healthcheck"]
           initialDelaySeconds: 10
           periodSeconds: 30
+          timeoutSeconds: 5
         readinessProbe:
           exec:
-            command: ["node", "-e", "require('http').get({host:'127.0.0.1',port:process.env.PORT||3000,path:'/health',headers:{authorization:'Bearer '+process.env.HAPPY_MCP_API_TOKEN}},(r)=>{r.resume();process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
+            command: ["happy-platform-mcp-http", "healthcheck"]
           initialDelaySeconds: 5
           periodSeconds: 10
+          timeoutSeconds: 5
 ---
 apiVersion: v1
 kind: Service
@@ -548,7 +552,7 @@ These comments:
 4. Check proxy config: Ensure buffering disabled
 
 **Still having problems?**
-- GitHub Issues: https://github.com/Happy-Technologies-LLC/mcp-servicenow-nodejs/issues
+- GitHub Issues: https://github.com/Happy-Technologies-LLC/happy-platform-mcp/issues
 - Include: Server logs, proxy config, keepalive interval
 
 ---

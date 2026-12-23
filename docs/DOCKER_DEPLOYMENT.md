@@ -2,6 +2,8 @@
 
 Deploy ServiceNow MCP Server using Docker for easy, consistent, and portable deployment.
 
+This guide is for the 7.x image, 7.3.1 or newer. While `latest` is still 6.x, use the `next` tag or a version tag such as `7.3.1`. The 7.x image has no shell and no Node.js, and runs as uid 65532.
+
 The container runs the HTTP/SSE transport for **one trusted operator**. Every request, health checks included, must carry `Authorization: Bearer <HAPPY_MCP_API_TOKEN>`, and the container refuses to start without a valid token. Shared multi-user hosting (several people or tenants behind one container or token) isn't supported. See [HTTP Transport Security](../README.md#http-transport-security) for the full contract.
 
 ## 🔑 Generate the HTTP token
@@ -107,7 +109,7 @@ services:
 
 ## 🔍 Health Check
 
-`/health` requires the bearer token like every other route. The image's `HEALTHCHECK` (and the one in `docker-compose.yml`) reads `HAPPY_MCP_API_TOKEN` from the container environment at run time and calls `http://127.0.0.1:${PORT:-3000}/health`. Neither the image nor the health check command embeds the token. The running container's environment does hold it, though, so `docker inspect <container>` (its `Config.Env`) and anyone with access to the Docker socket can read it. Restrict Docker socket access, or use your orchestrator's secrets mechanism.
+`/health` requires the bearer token like every other route. The image's `HEALTHCHECK` (and the one in `docker-compose.yml`) runs `happy-platform-mcp-http healthcheck`, which reads `HAPPY_MCP_API_TOKEN` from the container environment at run time, calls `http://127.0.0.1:${PORT:-3000}/health` and exits 0 or 1. A stdio container serves no HTTP, so run it with `--no-healthcheck`. Neither the image nor the health check command embeds the token. The running container's environment does hold it, though, so `docker inspect <container>` (its `Config.Env`) and anyone with access to the Docker socket can read it. Restrict Docker socket access, or use your orchestrator's secrets mechanism.
 
 ```bash
 # Check container health
@@ -283,7 +285,7 @@ spec:
     spec:
       containers:
       - name: servicenow-mcp-server
-        image: nczitzer/happy-platform-mcp:latest
+        image: nczitzer/happy-platform-mcp:7.3.1
         ports:
         - containerPort: 3000
         env:
@@ -316,14 +318,19 @@ spec:
           limits:
             memory: "512Mi"
             cpu: "500m"
+        # Kubernetes ignores the image's HEALTHCHECK. httpGet probes can't read a
+        # secret into a header, so run the binary's authenticated check.
         livenessProbe:
           exec:
-            command:
-            - node
-            - -e
-            - "require('http').get({host:'127.0.0.1',port:process.env.PORT||3000,path:'/health',headers:{authorization:'Bearer '+process.env.HAPPY_MCP_API_TOKEN}},(r)=>{r.resume();process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"
+            command: ["happy-platform-mcp-http", "healthcheck"]
           initialDelaySeconds: 10
           periodSeconds: 30
+          timeoutSeconds: 5
+        readinessProbe:
+          exec:
+            command: ["happy-platform-mcp-http", "healthcheck"]
+          periodSeconds: 10
+          timeoutSeconds: 5
 ---
 apiVersion: v1
 kind: Service
@@ -361,14 +368,8 @@ docker stack deploy -c docker-compose.yml servicenow-mcp
 # "HTTP startup refused: HAPPY_MCP_API_TOKEN ..."
 docker logs servicenow-mcp-server
 
-# Check which variables are set without printing their values
-docker exec servicenow-mcp-server sh -c 'env | cut -d= -f1 | sort'
-
-# Run interactively
-docker run -it --rm \
-  -e SERVICENOW_INSTANCE_URL=... \
-  nczitzer/happy-platform-mcp:latest \
-  sh
+# Check which variables are set without printing their values (the image has no shell)
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' servicenow-mcp-server | cut -d= -f1 | sort
 ```
 
 ### Health Check Failing
@@ -378,7 +379,7 @@ docker run -it --rm \
 docker inspect --format '{{json .State.Health}}' servicenow-mcp-server
 
 # Run the authenticated check manually inside the container
-docker exec servicenow-mcp-server node -e "require('http').get({host:'127.0.0.1',port:process.env.PORT||3000,path:'/health',headers:{authorization:'Bearer '+process.env.HAPPY_MCP_API_TOKEN}},(r)=>console.log(r.statusCode))"
+docker exec servicenow-mcp-server happy-platform-mcp-http healthcheck; echo $?
 ```
 
 ### Connection Issues
@@ -398,18 +399,18 @@ curl -i -H "Authorization: Bearer $HAPPY_MCP_API_TOKEN" http://localhost:3000/he
 
 ## 📦 Available Tags
 
-- `latest` - Latest stable release
-- `2.1.1` - Specific version
-- `2.1` - Minor version (auto-updates patch releases)
-- `2` - Major version (auto-updates minor/patch releases)
+- `latest` - Latest promoted release
+- `next` - Newest 7.x release, before promotion
+- `X.Y.Z` (for example `7.3.1`) - Specific version
+- `X.Y` and `X` - Move when a release of that line is promoted
 
 ## 🔗 Links
 
-- **Docker Hub:** https://hub.docker.com/r/nczitzer/mcp-servicenow-nodejs
-- **GitHub:** https://github.com/Happy-Technologies-LLC/mcp-servicenow-nodejs
-- **npm:** https://www.npmjs.com/package/servicenow-mcp-server
-- **MCP Registry:** https://registry.modelcontextprotocol.io/servers/io.github.nickzitzer/servicenow-nodejs
+- **Docker Hub:** https://hub.docker.com/r/nczitzer/happy-platform-mcp (the old `nczitzer/mcp-servicenow-nodejs` image gets no 7.x releases)
+- **GitHub:** https://github.com/Happy-Technologies-LLC/happy-platform-mcp
+- **npm:** https://www.npmjs.com/package/happy-platform-mcp
+- **MCP Registry:** `io.github.nickzitzer/happy-platform-mcp`
 
 ## 📄 License
 
-MIT License - Copyright © 2025 Happy Technologies LLC
+Apache License 2.0 - Copyright © 2025 Happy Technologies LLC

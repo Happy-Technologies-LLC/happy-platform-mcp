@@ -2,10 +2,8 @@ version: '3.8'
 
 services:
   happy-platform-mcp:
-    image: nczitzer/happy-platform-mcp:latest
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # Pinned: the health check below needs 7.3.1 or newer, and `latest` is 6.x until 7.x is promoted.
+    image: nczitzer/happy-platform-mcp:7.3.1
     container_name: happy-platform-mcp
     ports:
       # Published on loopback only. Put a TLS reverse proxy in front for remote use.
@@ -36,9 +34,9 @@ services:
       - ./config/servicenow-instances.json:/app/config/servicenow-instances.json:ro
     restart: unless-stopped
     healthcheck:
-      # Authenticates with the container's own HAPPY_MCP_API_TOKEN; /health requires the bearer.
-      test: ["CMD", "node", "-e", "require('http').get({host:'127.0.0.1',port:process.env.PORT||3000,path:'/health',headers:{authorization:'Bearer '+process.env.HAPPY_MCP_API_TOKEN}},(r)=>{r.resume();process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
+      # /health requires the bearer; the binary reads the container's own HAPPY_MCP_API_TOKEN and PORT.
+      test: ["CMD", "happy-platform-mcp-http", "healthcheck"]
       interval: 30s
-      timeout: 3s
+      timeout: 5s
       retries: 3
       start_period: 5s
