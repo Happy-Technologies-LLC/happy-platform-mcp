@@ -14,6 +14,7 @@ mod normalize;
 mod upsert;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use hpm_core::client::PinnedClient;
 use hpm_types::BoxFut;
@@ -99,7 +100,23 @@ impl Handler {
             Tool::ExplainField => handlers::explain_field(api, &args).await,
             Tool::NaturalLanguageSearch => handlers::natural_language_search(api, &args).await,
             Tool::BatchCreate => {
-                handlers::batch_create(api, &args, &mut Progress::new(&emit), &cancelled).await
+                // In a transaction a cancel takes effect between operations
+                // (see `batch_create`); otherwise it abandons the request.
+                let uncancellable;
+                let api: &dyn handlers::Api = if handlers::is_transaction(&args) {
+                    uncancellable = client.without_cancel();
+                    &uncancellable
+                } else {
+                    &client
+                };
+                handlers::batch_create(
+                    api,
+                    &args,
+                    &mut Progress::new(&emit),
+                    &|| ctx.cancel().is_cancelled(),
+                    &|| Instant::now() >= ctx.deadline(),
+                )
+                .await
             }
             Tool::BatchUpdate => {
                 handlers::batch_update(api, &args, &mut Progress::new(&emit), &cancelled).await
