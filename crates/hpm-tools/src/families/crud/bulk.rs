@@ -7,8 +7,9 @@
 //! collects every matching sys_id BEFORE the first write (an update can change
 //! which records the query matches, which would break pagination mid-run) and
 //! refuses again if that set is not exactly `expected_count` records. Pages are
-//! sorted by sys_id unless the query orders them itself, and a short page does
-//! not end the read, because ACLs hide rows after a page is cut. Writes then
+//! sorted by sys_id (after the query's own order, if it has one), and a short or
+//! empty page does not end the read, because ACLs hide rows after a page is cut.
+//! Writes then
 //! run one request at a time, so cancellation and `stop_on_error` end the run
 //! between requests and the result names what already changed. Neither tool
 //! touches more than [`MAX_BULK_RECORDS`] records per call and neither rolls back.

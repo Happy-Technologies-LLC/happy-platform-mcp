@@ -17,6 +17,8 @@ use super::handlers::{self, Api, Done, Progress};
 struct Fake {
     answers: Mutex<Vec<Result<Value, ClientError>>>,
     calls: Mutex<Vec<String>>,
+    /// Every delete is sent and never answered.
+    hang_deletes: bool,
 }
 
 impl Fake {
@@ -26,6 +28,7 @@ impl Fake {
         Self {
             answers: Mutex::new(answers),
             calls: Mutex::default(),
+            hang_deletes: false,
         }
     }
     fn next(&self, call: String) -> BoxFut<'_, Result<Value, ClientError>> {
@@ -111,7 +114,11 @@ impl Api for Fake {
         table: &'a str,
         sys_id: &'a str,
     ) -> BoxFut<'a, Result<Value, ClientError>> {
-        self.next(format!("DELETE {table}/{sys_id}"))
+        let answer = self.next(format!("DELETE {table}/{sys_id}"));
+        if self.hang_deletes {
+            return Box::pin(std::future::pending());
+        }
+        answer
     }
     fn aggregate<'a>(
         &'a self,
@@ -172,7 +179,7 @@ async fn batch(
     let mut progress = Progress::new(&emit);
     let is_cancelled = move || cancelled;
     let done = if create {
-        handlers::batch_create(fake, args, &mut progress, &is_cancelled).await
+        handlers::batch_create(fake, args, &mut progress, &is_cancelled, &|| false).await
     } else {
         handlers::batch_update(fake, args, &mut progress, &is_cancelled).await
     };
@@ -1019,7 +1026,7 @@ async fn batch_create_cancelled_between_operations_rolls_back_and_lists_the_reco
     let emit = |_: f64, _: Option<f64>, _: String| -> BoxFut<'_, ()> { Box::pin(async {}) };
     let mut progress = Progress::new(&emit);
     let cancelled = || !fake.calls().is_empty();
-    let done = handlers::batch_create(&fake, &args, &mut progress, &cancelled).await;
+    let done = handlers::batch_create(&fake, &args, &mut progress, &cancelled, &|| false).await;
     assert_eq!(
         fake.calls()[1..],
         [format!("DELETE incident/{ID1}")],
@@ -1033,6 +1040,55 @@ async fn batch_create_cancelled_between_operations_rolls_back_and_lists_the_reco
     let report = rollback_report(&text);
     assert_eq!(report["rolled_back"][0]["sys_id"], ID1, "{text}");
     assert_eq!(done.outcome, MutationOutcome::Failed);
+}
+
+#[tokio::test]
+async fn batch_create_past_the_deadline_rolls_back_without_calling_it_a_cancel() {
+    let fake = Fake::new(vec![Ok(json!({"sys_id": ID1})), Ok(json!({}))]);
+    let args = json!({"operations": [
+        {"table": "incident", "data": {"short_description": "a"}},
+        {"table": "incident", "data": {"short_description": "b"}}
+    ]});
+    let emit = |_: f64, _: Option<f64>, _: String| -> BoxFut<'_, ()> { Box::pin(async {}) };
+    let mut progress = Progress::new(&emit);
+    let expired = || !fake.calls().is_empty();
+    let done = handlers::batch_create(&fake, &args, &mut progress, &|| false, &expired).await;
+    assert_eq!(fake.calls()[1..], [format!("DELETE incident/{ID1}")]);
+    let text = err_text(&done);
+    assert!(
+        text.starts_with("Error: Batch create reached the call time limit after 1 of 2"),
+        "{text}"
+    );
+    assert!(!text.contains("cancel"), "{text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_rollback_gives_up_after_its_time_limit_and_lists_what_it_did_not_delete() {
+    let fake = Fake {
+        hang_deletes: true,
+        ..Fake::new(vec![
+            Ok(json!({"sys_id": ID1})),
+            Ok(json!({"sys_id": ID2})),
+            Err(http(403, "403 ACL exception")),
+        ])
+    };
+    let op = json!({"table": "incident", "data": {"a": "x"}});
+    let args = json!({"operations": [op, op, op]});
+    let (done, _) = batch(true, &fake, &args, false).await;
+    assert_eq!(
+        fake.calls()[3..],
+        [format!("DELETE incident/{ID2}")],
+        "no delete is sent once the limit has passed"
+    );
+    let report = rollback_report(&err_text(&done));
+    assert_eq!(report["rolled_back"], json!([]));
+    let failed: Vec<_> = report["rollback_failed"]
+        .as_array()
+        .expect("rollback_failed")
+        .iter()
+        .map(|f| f["sys_id"].clone())
+        .collect();
+    assert_eq!(failed, [json!(ID2), json!(ID1)]);
 }
 
 #[test]

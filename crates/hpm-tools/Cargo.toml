@@ -35,7 +35,8 @@ hpm-protocol.workspace = true
 base64.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-tokio = { workspace = true, features = ["net", "io-util", "time", "sync"] }
+tokio = { workspace = true, features = ["net", "io-util", "time", "sync", "test-util"] }
+tokio-util.workspace = true # tests build a RequestContext with its own deadline
 
 # Custom runner: one named case per golden (`<group>::<tool>__<case>`), and a
 # filter that selects no golden fails instead of passing with 0 tests.

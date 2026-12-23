@@ -29,9 +29,15 @@ use hpm_protocol::McpHandler;
 use hpm_tools::dispatcher::Dispatcher;
 use hpm_tools::families::FixScriptMode;
 use hpm_types::BoxFut;
-use hpm_types::context::{AdmissionKey, TrustedRoot};
+use hpm_types::context::{
+    AdmissionInput, AdmissionKey, Principal, ProgressSink, ProtocolVersion, TrustedRoot,
+};
+use hpm_types::dispatch::DispatchOutcome;
+use hpm_types::registry::RegistryStore;
+use hpm_types::tool::ToolError;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio_util::sync::CancellationToken;
 
 use super::scenarios::{self, Endpoints, FAKE_PASSWORD, FAKE_USER, Scenario};
 use super::scrub::Scrubber;
@@ -772,6 +778,58 @@ pub async fn cancel_tool(
     drop(client);
     let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
     Ok(outbound)
+}
+
+struct NoProgress;
+
+impl ProgressSink for NoProgress {
+    fn emit(&self, _: f64, _: Option<f64>, _: Option<String>) -> BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// One dispatcher call that must finish within `deadline` (the stdio handler
+/// always gives a call its full ten minutes), and what ServiceNow received.
+pub async fn call_with_deadline(
+    world: &World,
+    id: &str,
+    sc: Scenario,
+    tool: &str,
+    args: Value,
+    deadline: Duration,
+) -> Result<
+    (
+        Result<DispatchOutcome, ToolError>,
+        Vec<super::http::Described>,
+    ),
+    String,
+> {
+    let sandbox = make_sandbox(world, id, &sc)?;
+    let dispatcher = production(&sandbox, *KEY)?;
+    world.stub.reset(sc.stub.clone());
+    let instance = sandbox
+        .config
+        .snapshot_for(&Principal::LocalOperator)
+        .resolve_requested(None)
+        .map_err(|e| format!("{e:?}"))?;
+    let ctx = TrustedRoot::single_user_stdio()
+        .admit(
+            AdmissionInput {
+                mcp_request_id: "deadline-1".into(),
+                protocol_version: ProtocolVersion::new(PROTOCOL_VERSION),
+                client_capabilities: Value::Null,
+                client_name: "flow-test".into(),
+                instance,
+                instance_miss: None,
+                cancel: CancellationToken::new(),
+                deadline: std::time::Instant::now() + deadline,
+                progress: Arc::new(NoProgress),
+            },
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    let outcome = dispatcher.call_tool(&ctx, tool, args).await;
+    Ok((outcome, world.stub.take()))
 }
 
 /// `tools/list` through the real composition with the given fix-script mode.

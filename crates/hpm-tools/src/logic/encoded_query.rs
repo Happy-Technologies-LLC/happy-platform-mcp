@@ -42,15 +42,16 @@ pub fn query_value<'a>(arg_name: &str, value: &'a str) -> Result<&'a str, ToolEr
     Ok(value)
 }
 
-/// `query` with a stable order for offset pagination: sorted by `sys_id` unless
-/// it already orders, so successive pages neither overlap nor skip. A trailing
-/// unpaired `^` is dropped first, because `^^` reads as a literal caret.
+/// `query` with a stable order for offset pagination, so successive pages neither
+/// overlap nor skip: `sys_id` is added as the last sort key, after any `ORDERBY`
+/// of the query's own, unless the query already sorts by it. A trailing unpaired
+/// `^` is dropped first, because `^^` reads as a literal caret.
 pub fn stable_order(query: &str) -> String {
-    let orders = query
+    let by_sys_id = query
         .replace("^^", "")
         .split('^')
-        .any(|condition| condition.starts_with("ORDERBY"));
-    if orders {
+        .any(|condition| matches!(condition, "ORDERBYsys_id" | "ORDERBYDESCsys_id"));
+    if by_sys_id {
         return query.to_owned();
     }
     let carets = query.len() - query.trim_end_matches('^').len();
@@ -253,9 +254,23 @@ mod tests {
             ("active=true", "active=true^ORDERBYsys_id"),
             ("active=true^", "active=true^ORDERBYsys_id"),
             ("name=a^^", "name=a^^^ORDERBYsys_id"),
-            ("name=a^^ORDERBYx", "name=a^^ORDERBYx^ORDERBYsys_id"),
-            ("active=true^ORDERBYnumber", "active=true^ORDERBYnumber"),
-            ("ORDERBYDESCsys_created_on", "ORDERBYDESCsys_created_on"),
+            (
+                "name=a^^ORDERBYsys_id",
+                "name=a^^ORDERBYsys_id^ORDERBYsys_id",
+            ),
+            (
+                "active=true^ORDERBYpriority",
+                "active=true^ORDERBYpriority^ORDERBYsys_id",
+            ),
+            (
+                "ORDERBYDESCsys_created_on",
+                "ORDERBYDESCsys_created_on^ORDERBYsys_id",
+            ),
+            ("ORDERBYnumber^ORDERBYsys_id", "ORDERBYnumber^ORDERBYsys_id"),
+            (
+                "active=true^ORDERBYDESCsys_id",
+                "active=true^ORDERBYDESCsys_id",
+            ),
         ] {
             assert_eq!(stable_order(query), want, "{query}");
         }

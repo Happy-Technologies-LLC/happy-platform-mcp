@@ -42,11 +42,21 @@ async fn all_records_bounded(
             .await?;
         // The cursor moves instead of the offset, so the total is what remains.
         let done = page.is_last(0, UPDATE_SET_QUERY_PAGE_SIZE);
+        let total = page.total.unwrap_or(0);
         let Value::Array(page) = page.rows else {
             return Err(ClientError::plain(format!(
                 "Unexpected {table} query response"
             )));
         };
+        if page.is_empty() {
+            // Nothing to move the cursor past.
+            if total > 0 {
+                return Err(ClientError::plain(format!(
+                    "ServiceNow counts {total} more matching {table} records but returned none of them (access controls hide them), so the selection cannot be read completely"
+                )));
+            }
+            return Ok(records);
+        }
         let last = page
             .last()
             .and_then(|r| r.get("sys_id"))

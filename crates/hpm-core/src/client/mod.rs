@@ -624,14 +624,16 @@ pub struct RecordPage {
 
 impl RecordPage {
     /// Whether a pager that asked for `limit` rows at `offset` has read the whole
-    /// result: an empty page, or `X-Total-Count` reached. A short page alone says
-    /// nothing; the next page starts at `offset + limit`.
+    /// result. `X-Total-Count` decides when the response has it: a short or even
+    /// empty page says nothing, because every row of a page can be hidden. Only
+    /// without it does an empty page end the read. The next page starts at
+    /// `offset + limit`.
     #[must_use]
     pub fn is_last(&self, offset: usize, limit: usize) -> bool {
-        self.rows.as_array().is_none_or(Vec::is_empty)
-            || self
-                .total
-                .is_some_and(|total| total <= (offset + limit) as u64)
+        match self.total {
+            Some(total) => total <= (offset + limit) as u64,
+            None => self.rows.as_array().is_none_or(Vec::is_empty),
+        }
     }
 }
 

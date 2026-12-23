@@ -5,7 +5,7 @@
 //! runs on the call's instance generation.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hpm_core::client::{
     AggregateQuery, ClientError, PinnedClient, RecordPage, RecordParams, RecordQuery,
@@ -949,8 +949,12 @@ struct Made {
     supplied_sys_id: bool,
 }
 
-/// Heading of the rollback report in a failed or cancelled transactional batch.
+/// Heading of the rollback report in a failed or stopped transactional batch.
 pub(super) const ROLLBACK_HEADING: &str = "\nBest-effort rollback of the records this call created (deleted in reverse order; ServiceNow has no multi-record transaction):\n";
+
+/// Total time one rollback may take. Its deletes ignore a cancel, so a hung
+/// instance must not hold the call for one HTTP timeout per record.
+const ROLLBACK_TIME_LIMIT: Duration = Duration::from_secs(120);
 
 /// 32 lowercase hex characters, the only form that may go into a DELETE path.
 fn is_sys_id(value: &str) -> bool {
@@ -1017,6 +1021,7 @@ async fn roll_back(
     };
     // (table, sys_id) -> op_index of the delete that already handled it.
     let mut handled: HashMap<(&str, &str), usize> = HashMap::new();
+    let until = tokio::time::Instant::now() + ROLLBACK_TIME_LIMIT;
     for m in made.iter().rev() {
         let entry = |note: Option<(&str, String)>| {
             let mut e = json!({
@@ -1075,24 +1080,44 @@ async fn roll_back(
             continue;
         }
         handled.insert((m.table.as_str(), sys_id.as_str()), m.op_index);
-        match api.delete_record(&m.table, sys_id).await {
-            Ok(_) => {
+        let limit = ROLLBACK_TIME_LIMIT.as_secs();
+        if tokio::time::Instant::now() >= until {
+            out.rollback_failed.push(entry(Some((
+                "error",
+                format!("not deleted: the rollback time limit of {limit} s was reached"),
+            ))));
+            continue;
+        }
+        match tokio::time::timeout_at(until, api.delete_record(&m.table, sys_id)).await {
+            Ok(Ok(_)) => {
                 done[m.op_index] = MutationOutcome::Failed;
                 out.rolled_back.push(entry(None));
             }
-            Err(e) => out
+            Ok(Err(e)) => out
                 .rollback_failed
                 .push(entry(Some(("error", message(&e))))),
+            Err(_) => out.rollback_failed.push(entry(Some((
+                "error",
+                format!("no answer within the rollback time limit of {limit} s; the record may still exist"),
+            )))),
         }
     }
     out
 }
 
-/// A transactional batch cancelled after `done.len()` of `total` operations:
-/// rolls back what it created, like a failed one. A cancel from the MCP client
-/// drops this response, so the rollback matters more than the report.
-async fn cancel_batch(
+/// Why a batch stopped before its last operation.
+#[derive(Clone, Copy)]
+enum Stop {
+    Cancelled,
+    Deadline,
+}
+
+/// A transactional batch stopped after `done.len()` of `total` operations: rolls
+/// back what it created, like a failed one. A cancel from the MCP client drops
+/// this response, so the rollback matters more than the report.
+async fn stopped_batch(
     api: &dyn Api,
+    stop: Stop,
     made: &[Made],
     supplied: &HashSet<String>,
     mut done: Vec<MutationOutcome>,
@@ -1101,32 +1126,42 @@ async fn cancel_batch(
     let sent = done.len();
     let rollback = roll_back(api, made, supplied, &mut done).await;
     let report = json!({
-        "cancelled": true,
         "rolled_back": rollback.rolled_back,
         "rollback_failed": rollback.rollback_failed,
         "not_rolled_back": rollback.not_rolled_back,
     });
+    let why = match stop {
+        Stop::Cancelled => "was cancelled",
+        Stop::Deadline => "reached the call time limit",
+    };
     let text = format!(
-        "Error: Batch create was cancelled after {sent} of {total} operations{ROLLBACK_HEADING}{}",
+        "Error: Batch create {why} after {sent} of {total} operations{ROLLBACK_HEADING}{}",
         pretty(&report)
     );
     batch_done(&done, total, Err(ToolError::Text(text)))
 }
 
+/// `transaction` (default true): all the operations, or a rollback.
+pub fn is_transaction(args: &Value) -> bool {
+    truthy(Some(&arg_or(args, "transaction", json!(true))))
+}
+
 /// `batchCreate(operations, transaction, progress)` and its tool wrapper. With
-/// `transaction` the batch stops at the first failure, or once cancelled, and
-/// then deletes the records it already created, in reverse order (best effort: a
-/// delete can fail, and what could not be deleted is reported; #104). Without
-/// `transaction` it carries on past failures and keeps what it created.
+/// `transaction` the batch stops at the first failure, once cancelled, or past
+/// the call deadline, and then deletes the records it already created, in
+/// reverse order (best effort: a delete can fail, and what could not be deleted
+/// is reported; #104). Without `transaction` it carries on past failures and
+/// keeps what it created.
 ///
-/// Cancellation is checked between operations, so `api` must not abandon a
-/// request when the call is cancelled: the create in flight has to return its
-/// sys_id, and the rollback deletes have to be sent.
+/// `cancelled` and `expired` are checked between operations. A transactional
+/// `api` must not abandon a request when the call is cancelled: the create in
+/// flight has to return its sys_id, and the rollback deletes have to be sent.
 pub async fn batch_create(
     api: &dyn Api,
     args: &Value,
     progress: &mut Progress<'_>,
     cancelled: &(dyn Fn() -> bool + Send + Sync),
+    expired: &(dyn Fn() -> bool + Send + Sync),
 ) -> Done {
     let operations = args.get("operations");
     let serialized = match validate_batch_create_operations(operations) {
@@ -1136,7 +1171,7 @@ pub async fn batch_create(
     let ops = operations
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
-    let transaction = truthy(Some(&arg_or(args, "transaction", json!(true))));
+    let transaction = is_transaction(args);
     let report = truthy(Some(&arg_or(args, "progress", json!(true))));
     let total = ops.len();
     let start = Instant::now();
@@ -1160,11 +1195,18 @@ pub async fn batch_create(
     }
 
     for (i, op) in ops.iter().enumerate() {
-        if cancelled() {
+        let stop = if cancelled() {
+            Some((Stop::Cancelled, ToolError::Cancelled))
+        } else if expired() {
+            Some((Stop::Deadline, ToolError::Deadline))
+        } else {
+            None
+        };
+        if let Some((stop, error)) = stop {
             if transaction && !made.is_empty() {
-                return cancel_batch(api, &made, &supplied, done, total).await;
+                return stopped_batch(api, stop, &made, &supplied, done, total).await;
             }
-            return batch_done(&done, total, Err(ToolError::Cancelled));
+            return batch_done(&done, total, Err(error));
         }
         let table = op.get("table").and_then(Value::as_str).unwrap_or_default();
         let resolved = resolve_batch_placeholders(&serialized[i], &saved);
@@ -1273,9 +1315,10 @@ pub async fn batch_create(
         }
         earlier.push(key);
     }
-    // A cancel during the last operation: the caller never sees the sys_ids.
+    // A cancel during the last operation: the caller never sees the sys_ids. A
+    // deadline does not count here, because every operation ran.
     if transaction && !made.is_empty() && cancelled() {
-        return cancel_batch(api, &made, &supplied, done, total).await;
+        return stopped_batch(api, Stop::Cancelled, &made, &supplied, done, total).await;
     }
     if report {
         let summary = if errors.is_empty() {
