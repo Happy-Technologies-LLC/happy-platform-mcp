@@ -240,6 +240,45 @@ pub fn scenario(id: &str) -> Scenario {
                 })
             }));
         }
+        // #103: SN-Set-Current-Application also writes the user preference
+        // `apps.current_app`; the stub plays the session user and a one-row
+        // `sys_user_preference` table that starts empty.
+        "SN-Set-Current-Application/global" | "SN-Set-Current-Application/verified" => {
+            s.stub = Some(routes(|req, state| {
+                let (m, p) = (req.method.as_str(), req.path.as_str());
+                if m == "GET" && p == "/api/now/ui/user/current_user" {
+                    return Some(json_answer(
+                        200,
+                        json!({"result": {"user_name": FAKE_USER, "user_sys_id": sys_id("sys_user", 1)}}),
+                    ));
+                }
+                match (m, p) {
+                    ("GET", "/api/now/table/sys_user_preference") => {
+                        let rows: Vec<Value> = state.app_preference.iter().cloned().collect();
+                        Some(json_answer(200, json!({ "result": rows })))
+                    }
+                    ("POST", "/api/now/table/sys_user_preference") => {
+                        let mut row = req.body.clone().unwrap_or_else(|| json!({}));
+                        row["sys_id"] = json!(sys_id("sys_user_preference", 1));
+                        state.app_preference = Some(row.clone());
+                        Some(json_answer(201, json!({ "result": row })))
+                    }
+                    ("GET", path)
+                        if path
+                            == format!(
+                                "/api/now/table/sys_user_preference/{}",
+                                sys_id("sys_user_preference", 1)
+                            ) =>
+                    {
+                        state
+                            .app_preference
+                            .clone()
+                            .map(|row| json_answer(200, json!({ "result": row })))
+                    }
+                    _ => None,
+                }
+            }));
+        }
         "SN-Set-Update-Set/picker-fails-fix-script" => {
             s.stub = Some(routes(|req, _| {
                 req.path

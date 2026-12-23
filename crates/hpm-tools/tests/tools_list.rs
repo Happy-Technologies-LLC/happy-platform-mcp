@@ -8,7 +8,7 @@
 //! tools_list`, then update `tools70.fixture.sha256` in `fixtures/compat-manifest.json`.
 //!
 //! Against the immutable 6.2.0 list (`fixtures/tools-list-6.2.0.json`, name-sorted):
-//! the same 60 names plus the tools in [`ADDED_AFTER_6_2_0`] (62), and with
+//! the same 60 names plus the tools in [`ADDED_AFTER_6_2_0`] (64), and with
 //! `annotations` removed every 6.2.0 tool is byte-equal, except the entries in
 //! [`DEVIATIONS_FROM_6_2_0`]. Registration order is the 6.2.0 source order
 //! (compat-manifest `tools.items`) with the added tools beside their siblings.
@@ -47,8 +47,17 @@ const DEVIATIONS_FROM_6_2_0: &[(&str, &str, Option<&str>, &str)] = &[
         "SN-Batch-Create",
         "/inputSchema/properties/transaction/description",
         Some("All-or-nothing transaction (default: true)"),
-        "owner decision 11: 6.2.0 never rolls back; the 7.0 text says a mid-batch \
-         failure can leave earlier records created and that the error reports them",
+        "owner decision 11: 6.2.0 never rolls back, so the 7.0 text stopped calling it \
+         all-or-nothing; #104: it now says a failed batch makes a best-effort rollback \
+         (deletes what this call created) and the error reports what could not be deleted",
+    ),
+    (
+        "SN-Set-Current-Application",
+        "/description",
+        Some(SET_CURRENT_APPLICATION_DESC_620),
+        "#103: 6.2.0 only set the scope for the picker session, so a later session was \
+         back in `global`; 7.x also saves it as the user preference apps.current_app and \
+         verifies that",
     ),
     (
         "SN-Execute-Background-Script",
@@ -68,6 +77,7 @@ const DEVIATIONS_FROM_6_2_0: &[(&str, &str, Option<&str>, &str)] = &[
 ];
 
 const BATCH_CREATE_DESC_620: &str = "Create multiple related records in one operation with variable references and transactional support. Reports progress during execution.";
+const SET_CURRENT_APPLICATION_DESC_620: &str = "Set the current application scope using the UI picker and verify the change in the same session. Reports the previous scope; returns an error if the change cannot be verified.";
 const BATCH_UPDATE_DESC_620: &str =
     "Update multiple records efficiently in a single operation. Reports progress during execution.";
 
@@ -93,7 +103,7 @@ fn registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new().expect("registry");
     // Registration rejects any tool whose declared classes differ from its D-05 row
     // (`RegistrationError::ClassificationMismatch`), so success here is the exit-gate
-    // check "all 62 tools match D-05 classification at registration".
+    // check "all 64 tools match D-05 classification at registration".
     families::register_all(&mut registry, &family_deps).expect("register");
     registry
 }
@@ -139,7 +149,7 @@ fn pretty(v: &Value) -> String {
 #[test]
 fn registry_renders_the_7_0_tools_list_byte_for_byte() {
     let mut registry = registry();
-    assert_eq!(registry.tools().len(), 62);
+    assert_eq!(registry.tools().len(), 64);
     let listed: Vec<&str> = registry.tools().iter().map(|t| t.name).collect();
     assert_eq!(listed, TOOLS_LIST_ORDER, "registration order");
     let manifest = read_json("compat-manifest.json");

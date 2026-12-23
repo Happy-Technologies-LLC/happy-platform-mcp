@@ -8,7 +8,7 @@
   <strong>Model Context Protocol Server for the ServiceNow&reg; Platform</strong></p>
 
 <p align="center">
-  A metadata-driven MCP server with 62 tools that work on any table, built-in schema for 94 core tables, multi-instance support, natural language search, and local script development.
+  A metadata-driven MCP server with 64 tools that work on any table, built-in schema for 94 core tables, multi-instance support, natural language search, and local script development.
 </p>
 
 <p align="center">
@@ -108,7 +108,7 @@ node src/cli.js instance list
 
 ### Install 7.0 (preview)
 
-7.0 is a Rust rewrite with the same 60 tools as 6.2.0 (62 with the two bulk tools added in 7.3). It is released on the npm `next` channel first; `latest` and the Docker `:latest` tag stay on 6.x until 7.0 is promoted, so everything above keeps working unchanged. 7.0 needs a one-time step for credentials saved by 6.x and changes a few behaviours: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
+7.0 is a Rust rewrite with the same 60 tools as 6.2.0 (62 with the two bulk tools added in 7.3, 64 with `SN-Aggregate` and `SN-Upsert-Records`). It is released on the npm `next` channel first; `latest` and the Docker `:latest` tag stay on 6.x until 7.0 is promoted, so everything above keeps working unchanged. 7.0 needs a one-time step for credentials saved by 6.x and changes a few behaviours: read [Migrating to 7.0](docs/MIGRATING_TO_7.md) first.
 
 ```bash
 # npm (Node is only needed to run the small launcher; 7.0 itself is a native binary)
@@ -378,6 +378,12 @@ SN-Batch-Update
 SN-Bulk-Update
 { "table": "incident", "query": "active=true^priority=5", "data": { "state": 7 } }
 
+SN-Aggregate
+{ "table_name": "incident", "query": "active=true", "group_by": "priority" }
+
+SN-Upsert-Records
+{ "table_name": "sys_properties", "key_fields": ["name"], "records": [{ "name": "my.app.flag", "value": "true", "type": "boolean" }], "dry_run": true }
+
 SN-Catalog-Search-Items
 { "keyword": "VPN access" }
 SN-Catalog-Get-Item
@@ -456,7 +462,7 @@ docs-only server must be restarted before live ServiceNow tools are enabled.
 
 SQLite local indexing is optional and disabled by default. Vector search is also optional; enable local indexing, set `HAPPY_DOCS_ENABLE_VECTOR=true`, and use `HAPPY_DOCS_EMBEDDING_PROVIDER=local` to build a sqlite-vec index with deterministic local embeddings. See [ServiceNow Docs Search](docs/SERVICENOW_DOCS_SEARCH.md).
 
-For docs-only deployments without ServiceNow credentials, set `HAPPY_MCP_DOCS_ONLY=true`. If no config file or ServiceNow environment credentials are present, the stdio server falls back to docs-only mode automatically.
+For docs-only deployments without ServiceNow credentials, set `HAPPY_MCP_DOCS_ONLY=true` or run `happy-platform-mcp --docs-only` (the flag keeps instance tools off even when credentials are in the environment; the server lists six tools: `SN-Register-Instance` and the five `SN-Docs-*` tools). If no config file or ServiceNow environment credentials are present, the stdio server falls back to docs-only mode automatically.
 
 ### Runtime instance selection
 
@@ -707,7 +713,7 @@ DEBUG=true npm run dev
 
 ## Telemetry (opt-in, off by default)
 
-The server sends nothing unless you turn it on. If you want to help us see which of the 62 tools people actually use, set:
+The server sends nothing unless you turn it on. If you want to help us see which of the 64 tools people actually use, set:
 
 ```bash
 HAPPY_MCP_TELEMETRY=on
@@ -752,6 +758,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines. All contributors must sig
 ## Security
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md). Do not open public issues for security concerns.
+
+## Code signing policy
+
+Windows release binaries are to be signed through SignPath. Our application to the SignPath Foundation open-source program is pending; until it is accepted, the Windows binaries are unsigned (see [Migrating to 7.0](docs/MIGRATING_TO_7.md), section F). Once accepted: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Only binaries built by this repository's GitHub Actions release workflow from this repository's source are signed. Every signing request is approved by hand.
+
+- Committers and reviewers: [repository collaborators](https://github.com/Happy-Technologies-LLC/happy-platform-mcp/graphs/contributors) with write access. A change from anyone else is merged only after a committer reviews it.
+- Approvers: [@nickzitzer](https://github.com/nickzitzer).
+
+Privacy: this program does not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. It connects only to the ServiceNow instances you configure and, when you use the documentation tools, to the public ServiceNow documentation on `raw.githubusercontent.com`. Usage telemetry is off by default and sent only if you set `HAPPY_MCP_TELEMETRY=on`; see [Telemetry](#telemetry-opt-in-off-by-default) for exactly what is sent and how to point it at your own collector.
 
 ## License
 

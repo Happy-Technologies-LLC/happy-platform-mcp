@@ -120,9 +120,11 @@ Answer No and nothing changes. This is on purpose: it stops anyone who edits the
 
 ### 4. Tool annotations
 
-`tools/list` now carries MCP annotations (such as `readOnlyHint`) on all 62 tools. 29 tools are marked read-only. The 60 names from 6.2.0 are unchanged. One input schema gains an optional argument: `allow_trigger_fallback` on SN-Execute-Background-Script (section 6). Three descriptions change for 7.0/7.3: SN-Batch-Create (section 5), SN-Batch-Update and SN-Execute-Background-Script (section 6).
+`tools/list` now carries MCP annotations (such as `readOnlyHint`) on all 64 tools. 30 tools are marked read-only. The 60 names from 6.2.0 are unchanged. One input schema gains an optional argument: `allow_trigger_fallback` on SN-Execute-Background-Script (section 6). Three descriptions change for 7.0/7.3: SN-Batch-Create (section 5), SN-Batch-Update and SN-Execute-Background-Script (section 6).
 
 **7.3 adds two tools.** `SN-Bulk-Update` and `SN-Bulk-Delete` change or delete every record that an encoded query matches, so a model no longer has to write a background script for "update/delete all records where ...". They are two-step: a dry run (the default) returns the match count and a sample; a real run (`dry_run: false`) must pass `expected_count`, and the server refuses, writing nothing, if the recount differs. At most 1000 records per call. To steer models away from background scripts for data changes, the descriptions of SN-Batch-Create, SN-Batch-Update and SN-Execute-Background-Script now say what the batch and bulk tools take and when to use them. Nothing else about those three tools changes. See [API_REFERENCE.md](API_REFERENCE.md).
+
+**After 7.3, two more tools.** `SN-Aggregate` (read-only) returns counts, sums, averages, minimums and maximums over a table, optionally grouped, through the Aggregate API, so a model does not write a `GlideAggregate` script for a number. `SN-Upsert-Records` creates or updates a JSON manifest of records by key fields: it matches on every key field, refuses ambiguous matches, display strings in reference fields and records owned by another application scope, can run as a dry run, and reports whether each written record was captured in the current update set. See [API_REFERENCE.md](API_REFERENCE.md).
 
 The hints are advice for the client, for example to skip a confirmation for a read. The server never uses them to decide what is allowed. Older clients ignore them.
 
@@ -132,14 +134,19 @@ The 6.2.0 description called `transaction` "All-or-nothing". It never was. 6.2.0
 
 > Stop at the first failed operation (default: true). Not all-or-nothing: a mid-batch failure can leave records created by earlier operations in place; the error reports them.
 
-The behaviour is the same. The error text is longer. It keeps the 6.2.0 sentence and adds the records that stay created:
+The error text is longer. It keeps the 6.2.0 sentence. From 7.3.1 the server also deletes the records the call had already created, in reverse order, and reports the outcome. This is a best-effort rollback, not a database transaction:
 
 ```
 Error: Batch create failed at operation 2: <reason>
-Already created and not rolled back: {"first": "<sys_id>", ...}. Do not re-run the whole batch.
+Best-effort rollback of the records this call created (deleted in reverse order; ServiceNow has no multi-record transaction):
+{
+  "failed_operation": {"operation_index": 2, "table": "<table>", "error": "<reason>"},
+  "rolled_back": [{"operation_index": 1, "name": "<save_as>", "table": "<table>", "sys_id": "<sys_id>"}],
+  "rollback_failed": []
+}
 ```
 
-Do not re-run the whole batch after this error: it would create the earlier records a second time.
+`rolled_back` lists the records that were deleted. `rollback_failed` lists any record that could not be deleted (with the reason), which is still in ServiceNow. `not_rolled_back` lists records the rollback left alone on purpose: an operation whose data supplied its own `sys_id` (directly or through a `${ref}`) may point at a record that existed before the call, so it is never deleted (reason `caller-supplied sys_id`). A record whose generated sys_id equals a sys_id that any operation of the batch supplied itself (a string or an object such as `{"value": ...}`, compared without regard to case) is left alone too, because it may have existed before the call; both records are listed. A sys_id that is not 32 lowercase hex characters is never used in a delete, and a sys_id returned twice is deleted once. If the failed create itself had an unknown result (a 5xx or a timeout), `failed_operation` has `"outcome": "unknown"` and a note: that record may exist, and nothing deleted it. Check these lists before you re-run the batch. In 7.0 to 7.3.0 the error said `Already created and not rolled back: {...}`; that text no longer appears.
 
 ### 6. "Outcome unknown" for 408 and 5xx on writes
 
@@ -184,6 +191,8 @@ Refused: `^`, line breaks, tabs and all other control characters, including the 
 In 6.2.0, a transition whose `from` or `to` was a number (an activity position) got past the input check. The tool then wrote seven records and crashed with `Cannot read properties of undefined`, leaving a half-built workflow.
 
 7.0 refuses the call up front with an invalid-parameters error (code -32602) and writes nothing. Give `from` and `to` as strings: a declared activity `id`, a unique activity name, or an existing activity sys_id.
+
+A valid call also differs from 6.2.0, which crashed with the same `Cannot read properties of undefined` after creating everything, even when the input was fine. From 7.3.1 it reports the sys_ids it created: the workflow, its version, each activity and each transition.
 
 ### 9. Smaller changes
 
@@ -245,6 +254,7 @@ These are about the MCP wire protocol. Normal clients do not notice them.
 - **`prompts/list`.** The server declares no prompts. A client on the new protocol version (`2026-07-28`) gets `-32601` (method not found), as 6.2.0 always answered. Older clients get an empty list.
 - **Unknown session id.** A request that carries a session id the server does not know (or has not bound) gets HTTP 404.
 - **Connections that never authenticate.** An HTTP connection must send an authenticated request within 10 seconds or it is closed. One remote address may hold at most 16 connections that have not authenticated yet; a new one evicts the oldest. IPv6 addresses count by /64. `X-Forwarded-For` is never trusted, so behind a reverse proxy all clients share the proxy's address. Connections that did authenticate (a proxy's keep-alive pool) count only against the overall connection cap.
+- **SN-Set-Current-Application keeps the scope (7.3.1).** 6.2.0 moved only the application picker, which lasts for the session, so the next session came back in the old scope (verified against a live instance). 7.3.1 also writes the user preference `apps.current_app` (value = the app's sys_id) once the picker change is verified: the most recently updated row is updated by its sys_id, or a row is inserted, and the same row is read back by its sys_id. The user needs write access to `sys_user_preference`. If the write or read-back fails, the tool reports the change as not verified.
 - **Legacy SSE.** Closing the event stream does not cancel running tool calls. A `notifications/cancelled` message does.
 
 ### 16. Start-up messages and docs-only mode
@@ -252,6 +262,8 @@ These are about the MCP wire protocol. Normal clients do not notice them.
 - The stdio server prints the same start-up lines on stderr as 6.2.0: the default instance, "started", the mode and instance, and the release-notes hint. An instance URL with a `user:password@` part is refused when the configuration loads, so these lines never show one.
 - Two 6.2.0 stderr lines are **not** printed in 7.0: `✅ Loaded metadata for 94 ServiceNow tables` and the per-request `📋 Tool list requested…` lines. They were diagnostics only. Nothing reads them on stdout, and stdout is unchanged.
 - `HAPPY_MCP_DOCS_ONLY` applies to the stdio server only, as in 6.2.0. The HTTP server does not read it.
+- **`--docs-only` now works (7.3.1).** In 6.2.0 the flag was accepted as the only argument and ignored: with credentials in the environment the server still listed all tools. In 7.3.1 it lists only the docs and no-instance tools, `SN-Register-Instance`, `SN-Docs-Families`, `SN-Docs-Status`, `SN-Docs-Sync`, `SN-Docs-Search` and `SN-Docs-Get` (6 of 62), whatever the credentials say, and it wins over `HAPPY_MCP_DOCS_ONLY=false`. Without the flag nothing changes.
+- **A line on stdin that is not JSON now gets an answer (7.3.1).** The server replies `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}` and keeps reading. 6.2.0 and 7.0 to 7.3.0 stayed silent. Valid JSON of the wrong shape still gets `-32600`.
 - Claude Code skips the `oneOf` form of the `SN-Register-Instance` schema. This is the same as with 6.2.0; the schema is unchanged.
 
 ### 17. Known risk we accept for now

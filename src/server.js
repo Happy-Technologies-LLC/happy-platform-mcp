@@ -5,6 +5,7 @@
  * Licensed under the MIT License - see LICENSE file for details
  */
 
+import './tls-groups.js';
 import dotenv from 'dotenv';
 import { configManager } from './config-manager.js';
 import { createHttpApp, loadHttpSecurityConfig } from './http-server.js';

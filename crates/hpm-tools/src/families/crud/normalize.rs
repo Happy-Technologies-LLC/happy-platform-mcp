@@ -405,6 +405,135 @@ pub fn bulk_delete(args: &Value, input: &NormalizeInput<'_>) -> Result<Operation
     bulk("SN-Bulk-Delete", Action::Delete, args, input)
 }
 
+pub fn aggregate(args: &Value, input: &NormalizeInput<'_>) -> Result<OperationSet, ToolError> {
+    let table = table_arg(args, "table_name")?;
+    let info = args
+        .get("query")
+        .and_then(Value::as_str)
+        .map(analyze_query)
+        .unwrap_or_default();
+    let mut returned = csv(args.get("group_by"));
+    for key in ["sum_fields", "avg_fields", "min_fields", "max_fields"] {
+        returned.extend(csv(args.get(key)));
+    }
+    let mut predicates = info.predicate_fields;
+    let mut ordering = info.ordering_fields;
+    let mut scripts = info.script_operands;
+    if let Some(having) = args.get("having").and_then(Value::as_str) {
+        for field in having_fields(having) {
+            if !predicates.contains(&field) {
+                predicates.push(field);
+            }
+        }
+        scripts.extend(analyze_query(having).script_operands);
+    }
+    if let Some(order_by) = args.get("order_by").and_then(Value::as_str) {
+        for field in order_by_fields(order_by) {
+            if !ordering.contains(&field) {
+                ordering.push(field);
+            }
+        }
+    }
+    one(base("SN-Aggregate", Action::Read, input)
+        .on_table(table, input.classification)
+        .returned_fields(returned)
+        .predicate_fields(predicates)
+        .ordering_fields(ordering)
+        .query_script_operands(scripts))
+}
+
+/// The fields a `having` clause (`count^priority^>^3,avg^field^<^2`) filters
+/// groups on: the second `^` part of each comma-separated condition. A
+/// condition that does not read that way is reported as the all-fields wildcard.
+fn having_fields(having: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for condition in having.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+        let parts: Vec<&str> = condition.split('^').collect();
+        let field = match parts.as_slice() {
+            [_, field, _, ..] if field_like(field) => (*field).to_owned(),
+            _ => "*".to_owned(),
+        };
+        if !out.contains(&field) {
+            out.push(field);
+        }
+    }
+    out
+}
+
+/// The fields an `order_by` (`priority^DESC,COUNT^DESC,avg(field)`) sorts on.
+/// `COUNT` is not a field; `agg(field)` names its field; anything else that is
+/// not a field name is the all-fields wildcard.
+fn order_by_fields(order_by: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for entry in order_by.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let head = entry.split('^').next().unwrap_or_default().trim();
+        let field = if head.eq_ignore_ascii_case("count") {
+            continue;
+        } else if let Some(inner) = head
+            .split_once('(')
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+        {
+            inner.trim()
+        } else {
+            head
+        };
+        let field = if field_like(field) { field } else { "*" };
+        if !out.iter().any(|f| f == field) {
+            out.push(field.to_owned());
+        }
+    }
+    out
+}
+
+fn field_like(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+}
+
+/// One operation for the whole call: the table, the key fields the lookups
+/// filter on, and the union of fields the manifest writes (with the ones that
+/// carry script values flagged).
+pub fn upsert_records(args: &Value, input: &NormalizeInput<'_>) -> Result<OperationSet, ToolError> {
+    let table = table_arg(args, "table_name")?;
+    let keys: Vec<String> = args
+        .get("key_fields")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|k| k.as_str().map(str::to_owned))
+        .collect();
+    let mut fields: Vec<String> = Vec::new();
+    let mut scripts: Vec<String> = Vec::new();
+    for record in args
+        .get("records")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (names, flagged) = written(Some(record));
+        for name in names {
+            if !fields.contains(&name) {
+                fields.push(name);
+            }
+        }
+        for name in flagged {
+            if !scripts.contains(&name) {
+                scripts.push(name);
+            }
+        }
+    }
+    let mut returned = vec!["sys_id".to_owned(), "sys_scope".to_owned()];
+    returned.extend(fields.iter().cloned());
+    one(base("SN-Upsert-Records", Action::Update, input)
+        .on_table(table, input.classification)
+        .returned_fields(returned)
+        .predicate_fields(keys)
+        .written_fields(fields)
+        .written_script_fields(scripts))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -443,6 +572,34 @@ mod tests {
         assert_eq!(op.query_script_operands, ["gs.setProperty('a','b')"]);
         assert_eq!(op.ordering_fields, ["priority"]);
         assert_eq!(op.returned_fields, ["number", "state"]);
+    }
+
+    #[test]
+    fn aggregate_reports_having_and_order_by_fields_and_screens_having_scripts() {
+        let set = run(
+            aggregate,
+            json!({
+                "table_name": "incident",
+                "query": "active=true",
+                "group_by": "priority",
+                "having": "count^caller_id.u_secret^>^3,avg^reassignment_count^<^JavaScript:gs.getUserID()",
+                "order_by": "u_rank^DESC,COUNT^DESC,sum(business_duration)"
+            }),
+        );
+        let op = &set.0[0];
+        assert_eq!(op.action, Action::Read);
+        assert_eq!(
+            op.predicate_fields,
+            ["active", "caller_id.u_secret", "reassignment_count"]
+        );
+        assert_eq!(op.ordering_fields, ["u_rank", "business_duration"]);
+        assert_eq!(op.query_script_operands, ["gs.getUserID()"]);
+        let odd = run(
+            aggregate,
+            json!({"table_name": "incident", "having": "count^>^3", "order_by": "(x)^DESC"}),
+        );
+        assert_eq!(odd.0[0].predicate_fields, ["*"]);
+        assert_eq!(odd.0[0].ordering_fields, ["x"]);
     }
 
     #[test]

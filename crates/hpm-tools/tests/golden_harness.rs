@@ -410,21 +410,32 @@ mod selftest {
         let text = |t: &str| json!({"response": {"result": {"isError": true, "content": [{"type": "text", "text": t}]}}});
         let want = text("Error: Batch create failed at operation 1: 403 ACL");
         let out = [json!({"path": "/api/now/table/incident"})];
-        let batch = Expected::RecordedTextThenNotRolledBack { created: 1 };
-        let good = text(
-            "Error: Batch create failed at operation 1: 403 ACL\nAlready created and not rolled back: {\"operation_0\":\"abc\"}. Do not re-run the whole batch.",
-        );
-        assert!(batch.check(&good, &out, &want, &out).is_empty());
-        assert!(!batch.check(&good, &[], &want, &out).is_empty());
+        let batch = Expected::RecordedTextThenRolledBack { created: 1 };
+        let heading = "\nBest-effort rollback of the records this call created (deleted in reverse order; ServiceNow has no multi-record transaction):\n";
+        let report = |op: u64, rolled: Value, failed: Value| {
+            let r = json!({"failed_operation": {"operation_index": op}, "rolled_back": rolled, "rollback_failed": failed});
+            text(&format!(
+                "Error: Batch create failed at operation 1: 403 ACL{heading}{}",
+                serde_json::to_string_pretty(&r).unwrap()
+            ))
+        };
+        let deleted = json!([{"sys_id": "abc"}]);
+        let delete = [
+            out[0].clone(),
+            json!({"method": "DELETE", "path": "/api/now/table/incident/abc"}),
+        ];
+        let good = report(1, deleted.clone(), json!([]));
+        assert!(batch.check(&good, &delete, &want, &out).is_empty());
+        // No DELETE sent, a DELETE of the wrong kind, or a report that is not the
+        // rollback outcome all fail.
+        assert!(!batch.check(&good, &out, &want, &out).is_empty());
         for bad in [
-            "Error: Batch create failed at operation 1: 403 ACL",
-            "Error: Batch create failed at operation 1: 403 ACL\nAlready created and not rolled back: {}. Do not re-run the whole batch.",
-            "Error: Batch create failed at operation 1: 403 ACL\nAlready created and not rolled back: {\"operation_0\":\"abc\"}. Do not re-run the whole batch. extra",
+            text("Error: Batch create failed at operation 1: 403 ACL"),
+            report(0, deleted.clone(), json!([])),
+            report(1, json!([]), json!([])),
+            report(1, deleted.clone(), json!([{"sys_id": "abc"}])),
         ] {
-            assert!(
-                !batch.check(&text(bad), &out, &want, &out).is_empty(),
-                "{bad}"
-            );
+            assert!(!batch.check(&bad, &delete, &want, &out).is_empty(), "{bad}");
         }
 
         // OutboundPrefixThenErrorText (review L-3).
@@ -546,6 +557,7 @@ mod stub_selftest {
     }
 
     async fn call(base: &str, method: &str, path: &str, body: Option<&str>) -> Got {
+        hpm_tls::ensure_default().expect("TLS policy provider");
         let client = reqwest::Client::new();
         let mut req = client.request(
             reqwest::Method::from_bytes(method.as_bytes()).expect("method"),

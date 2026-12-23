@@ -5,10 +5,15 @@
 //! is name-sorted and is compared by name, never for order.
 
 /// Tools with no 6.2.0 counterpart (so no 6.2.0 golden), in list order.
-pub const ADDED_AFTER_6_2_0: [&str; 2] = ["SN-Bulk-Update", "SN-Bulk-Delete"];
+pub const ADDED_AFTER_6_2_0: [&str; 4] = [
+    "SN-Bulk-Update",
+    "SN-Bulk-Delete",
+    "SN-Aggregate",
+    "SN-Upsert-Records",
+];
 
 /// Full server, list order.
-pub const TOOLS_LIST_ORDER: [&str; 62] = [
+pub const TOOLS_LIST_ORDER: [&str; 64] = [
     "SN-Set-Instance",
     "SN-Get-Current-Instance",
     "SN-Query-Table",
@@ -42,6 +47,8 @@ pub const TOOLS_LIST_ORDER: [&str; 62] = [
     "SN-Batch-Update",
     "SN-Bulk-Update",
     "SN-Bulk-Delete",
+    "SN-Aggregate",
+    "SN-Upsert-Records",
     "SN-Explain-Field",
     "SN-Validate-Configuration",
     "SN-Inspect-Update-Set",
@@ -124,7 +131,7 @@ mod tests {
             .expect("SN-Batch-Update")
             + 1;
         assert_eq!(
-            TOOLS_LIST_ORDER[after_batch_update..after_batch_update + 2],
+            TOOLS_LIST_ORDER[after_batch_update..after_batch_update + ADDED_AFTER_6_2_0.len()],
             ADDED_AFTER_6_2_0
         );
         let docs: Vec<&str> = items

@@ -178,7 +178,8 @@ describe('SN-Batch-Create runtime bounds', () => {
       return original(table, data);
     };
     await expect(client.batchCreate(createOps(5), true, false)).rejects.toThrow(/operation 1/);
-    expect(state.writes).toHaveLength(1);
+    // One record was created; the rollback then deleted it. Nothing after the failure ran.
+    expect(state.writes.map(write => write.method)).toEqual(['POST', 'DELETE']);
   });
 
   test('placeholder-dense operations resolve correctly and scale linearly', async () => {

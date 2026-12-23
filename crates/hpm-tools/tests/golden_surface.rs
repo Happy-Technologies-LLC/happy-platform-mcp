@@ -5,6 +5,7 @@
 //!
 //! Every exchange is compared exactly, except:
 //! - [`DEVIATIONS`]: documented 7.0 behavior that replaces the recorded one;
+//! - malformed (non-JSON) wire lines: `-32700` with a null id (#102; 6.2.0 stayed silent);
 //! - `servicenow://instance`: `instance_info` is `{}` (GHSA-cmrc-rrgj-4v7m), and the
 //!   version is this package's;
 //! - `initialize`: `serverInfo.version` is this package's version (7.0 reports
@@ -142,6 +143,10 @@ const INVALID_REQUEST_WIRE: &[&str] = &[
     r#"{"jsonrpc":"2.0","id":902}"#,
     r#"{"jsonrpc":"1.0","id":903,"method":"ping"}"#,
 ];
+
+/// Wire lines 6.2.0 dropped silently that 7.x answers with `-32700` and a null id
+/// (#102: not JSON, here a truncated request). The server keeps serving afterwards.
+const PARSE_ERROR_WIRE: &[&str] = &[r#"{"jsonrpc":"2.0","id":901,"method":"tools/list""#];
 
 fn deviation(id: &str, i: usize, method: &str, params: &Value) -> Option<&'static Deviation> {
     let name = params["name"].as_str().unwrap_or("");
@@ -371,7 +376,9 @@ async fn check(world: &World, file: &std::path::Path) -> Vec<String> {
         .unwrap_or_default();
     for (i, (got, want)) in run.wire.iter().zip(&wire).enumerate() {
         let sent = want["sentRaw"].as_str().unwrap_or_default();
-        let expected = if INVALID_REQUEST_WIRE.contains(&sent) {
+        let expected = if PARSE_ERROR_WIRE.contains(&sent) {
+            json!([{"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}])
+        } else if INVALID_REQUEST_WIRE.contains(&sent) {
             json!([{"jsonrpc": "2.0", "error": {"code": -32600, "message": "Invalid request"}}])
         } else {
             want["received"].clone()

@@ -145,6 +145,41 @@ fn docs_only_flag_lists_golden_docs_only_flag_tools() {
     assert_in_order(&r.stderr, DOCS_ONLY_STARTUP);
 }
 
+/// #105: the flag exposes only the docs tools even when instance credentials
+/// are configured (6.2.0 ignored it and served all 64 tools).
+#[test]
+fn docs_only_flag_hides_instance_tools_even_with_credentials() {
+    let creds = [
+        ("SERVICENOW_INSTANCE_URL", "https://dev.example.invalid"),
+        ("SERVICENOW_USERNAME", "u"),
+        ("SERVICENOW_PASSWORD", "p"),
+    ];
+    let r = run(&["--docs-only"], &creds);
+    let result = r.result.unwrap_or_else(|e| panic!("{e}\n{}", r.stderr));
+    assert_eq!(
+        tool_names(&result),
+        [
+            "SN-Register-Instance",
+            "SN-Docs-Families",
+            "SN-Docs-Status",
+            "SN-Docs-Sync",
+            "SN-Docs-Search",
+            "SN-Docs-Get"
+        ]
+    );
+    assert_in_order(&r.stderr, DOCS_ONLY_STARTUP);
+    assert!(
+        !r.stderr.contains("Default ServiceNow instance"),
+        "{}",
+        r.stderr
+    );
+    // The flag also wins over an explicit HAPPY_MCP_DOCS_ONLY=false.
+    let mut vars = creds.to_vec();
+    vars.push(("HAPPY_MCP_DOCS_ONLY", "false"));
+    let r = run(&["--docs-only"], &vars);
+    assert_eq!(tool_names(&r.result.unwrap()).len(), 6);
+}
+
 #[test]
 fn no_config_falls_back_to_docs_only() {
     let r = run(&[], &[]);
@@ -215,7 +250,7 @@ fn full_mode_prints_instance_startup_lines() {
         ],
     );
     let result = r.result.unwrap_or_else(|e| panic!("{e}\n{}", r.stderr));
-    assert_eq!(tool_names(&result).len(), 62);
+    assert_eq!(tool_names(&result).len(), 64);
     assert_in_order(
         &r.stderr,
         &[

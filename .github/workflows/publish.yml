@@ -10,14 +10,13 @@ on:
       - 'Dockerfile'
   workflow_dispatch:
     inputs:
-      npm_publish_mode:
-        description: 'npm publish authentication mode'
-        required: true
-        default: trusted
-        type: choice
-        options:
-          - trusted
-          - token
+      promote_only:
+        description: >-
+          Recovery only: build and publish nothing; point the Docker moving tags (major.minor, major,
+          latest) at the existing images of package.json's version, after checking npm latest equals it.
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: publish-${{ github.repository }}
@@ -32,7 +31,7 @@ jobs:
     outputs:
       version: ${{ steps.package-version.outputs.version }}
       should-publish: ${{ steps.check.outputs.should-publish }}
-      npm_publish_mode: ${{ steps.publish-mode.outputs.mode }}
+      promote-only: ${{ steps.check.outputs.promote-only }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -44,11 +43,21 @@ jobs:
 
       - name: Check if version changed
         id: check
+        env:
+          PROMOTE_ONLY_INPUT: ${{ inputs.promote_only }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "should-publish=true" >> "$GITHUB_OUTPUT"
-            echo "Manual dispatch, will publish"
+            if [ "$PROMOTE_ONLY_INPUT" = "true" ]; then
+              echo "should-publish=false" >> "$GITHUB_OUTPUT"
+              echo "promote-only=true" >> "$GITHUB_OUTPUT"
+              echo "Manual promote-only dispatch, will retag existing Docker images and publish nothing"
+            else
+              echo "should-publish=true" >> "$GITHUB_OUTPUT"
+              echo "promote-only=false" >> "$GITHUB_OUTPUT"
+              echo "Manual dispatch, will publish"
+            fi
           else
+            echo "promote-only=false" >> "$GITHUB_OUTPUT"
             changed="$(git show "${{ github.event.before }}:package.json" | node scripts/package-version-changed.mjs package.json)"
             if [ "$changed" = "true" ]; then
               echo "should-publish=true" >> "$GITHUB_OUTPUT"
@@ -62,16 +71,9 @@ jobs:
             fi
           fi
 
-      - name: Select npm publish mode
-        id: publish-mode
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "mode=${{ inputs.npm_publish_mode }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "mode=trusted" >> "$GITHUB_OUTPUT"
-          fi
-
   test:
+    needs: [check-version]
+    if: needs.check-version.outputs.promote-only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -113,18 +115,15 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
 
+      # Trusted publishing (OIDC) needs npm >= 11.5.1; 11.21.0 is the pin the lint guard accepts.
       - name: Use npm with trusted publishing support
-        if: needs.check-version.outputs.npm_publish_mode == 'trusted'
-        run: npm install -g 'npm@^11.5.1'
+        run: npm install -g npm@11.21.0
+      - name: Check npm is 11.21.0
+        run: test "$(npm --version)" = "11.21.0"
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify npm token authentication
-        if: needs.check-version.outputs.npm_publish_mode == 'token'
-        run: npm whoami
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=low
 
@@ -150,15 +149,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Publish to npm with trusted publishing
-        if: needs.check-version.outputs.npm_publish_mode == 'trusted'
         run: npm publish --access public --tag "${{ steps.npm-tag.outputs.tag }}"
-
-      - name: Publish to npm with token fallback
-        if: needs.check-version.outputs.npm_publish_mode == 'token'
-        run: npm publish --access public --tag "${{ steps.npm-tag.outputs.tag }}"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
 
   create-release:
     needs: [check-version, publish-npm]
@@ -213,20 +204,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # npm publish returns before the registry serves the release (it can take minutes), so a single
+      # read here sees the previous version. Poll until npm latest is this release; decide at once when
+      # another major owns latest or a newer 6.x does. On timeout the immutable tag is still pushed and
+      # the job fails at the end, so a missed promotion is visible (recover with promote_only).
       - name: Check whether this release may promote moving tags
         id: promotion
-        run: |
-          LATEST_VERSION="$(
-            npm view happy-platform-mcp dist-tags.latest --json |
-              node -e "let input = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (chunk) => input += chunk).on('end', () => { const value = JSON.parse(input); if (typeof value !== 'string') throw new TypeError('npm latest version must be a string'); process.stdout.write(value); });"
-          )"
-          CURRENT_VERSION="${{ needs.check-version.outputs.version }}"
-          if [ "${LATEST_VERSION%%.*}" = "6" ] && [ "$LATEST_VERSION" = "$CURRENT_VERSION" ]; then
-            echo "promote=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "promote=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Publishing immutable Docker tag only; npm latest is $LATEST_VERSION"
-          fi
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: node scripts/release/npm-promotion.mjs wait --version "$VERSION" --timeout 900 --interval 20
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -242,6 +228,9 @@ jobs:
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/happy-platform-mcp
+          # No implicit `latest` (metadata-action's default `latest=auto` adds it for any semver tag):
+          # `latest` comes only from the promotion-gated raw tag below.
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}},value=v${{ needs.check-version.outputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=v${{ needs.check-version.outputs.version }},enable=${{ steps.promotion.outputs.promote == 'true' }}
@@ -264,6 +253,7 @@ jobs:
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/mcp-servicenow-nodejs
+          flavor: latest=false
           tags: |
             type=raw,value=${{ needs.check-version.outputs.version }}
             type=raw,value=latest,enable=${{ steps.promotion.outputs.promote == 'true' }}
@@ -276,3 +266,101 @@ jobs:
           push: true
           tags: ${{ steps.old-meta.outputs.tags }}
           cache-from: type=gha
+
+      # Runs last, after both immutable tags are pushed: a missed promotion must be a red run, not a silent one.
+      - name: Fail when npm never showed this release as latest
+        if: steps.promotion.outputs.timed_out == 'true'
+        run: |
+          echo "::error::Moving Docker tags were not promoted: npm latest never became ${{ needs.check-version.outputs.version }}. Recover with: gh workflow run publish.yml -f promote_only=true"
+          exit 1
+
+  # Recovery only (workflow_dispatch with promote_only=true): no build, no npm, no release. Re-points the
+  # moving tags at the digests of the already-published immutable version tags.
+  promote-docker:
+    needs: [check-version]
+    if: needs.check-version.outputs.promote-only == 'true'
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 15
+    # Same group as promote.yml (the 7.x retag), so both never move happy-platform-mcp:latest at once.
+    concurrency:
+      group: promote
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.check-version.outputs.version }}
+      NEW_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/happy-platform-mcp
+      OLD_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/mcp-servicenow-nodejs
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Require npm latest to be this 6.x release
+        run: node scripts/release/npm-promotion.mjs require --version "$VERSION"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Point moving tags at the existing version digests
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^6\.([0-9]+)\.[0-9]+$ ]]; then
+            echo "::error::package.json version $VERSION is not a 6.x release"
+            exit 1
+          fi
+          MAJOR="6"
+          MINOR_TAG="$MAJOR.${BASH_REMATCH[1]}"
+
+          # Index digest of an existing tag, taken from the sha256 of ONE raw read of the index (so the
+          # platforms checked are the platforms of the digest that gets tagged, even if the tag moves
+          # meanwhile). Fails closed when the tag is missing or the index is not a complete
+          # linux/amd64 + linux/arm64 image.
+          index_digest() {
+            local ref="$1" raw digest platforms
+            raw="$(mktemp)"
+            if ! docker buildx imagetools inspect "$ref" --raw > "$raw"; then
+              echo "::error::$ref could not be read" >&2
+              rm -f "$raw"
+              return 1
+            fi
+            digest="sha256:$(sha256sum "$raw" | cut -d ' ' -f 1)"
+            platforms="$(jq -r '[.manifests[]?.platform | select(. != null and .os == "linux") | .architecture] | sort | join(",")' "$raw" || true)"
+            rm -f "$raw"
+            if [ "$platforms" != "amd64,arm64" ]; then
+              echo "::error::$ref ($digest) has linux platforms [$platforms], expected [amd64,arm64]" >&2
+              return 1
+            fi
+            printf '%s' "$digest"
+          }
+
+          new_digest="$(index_digest "docker.io/$NEW_IMAGE:$VERSION")"
+          old_digest="$(index_digest "docker.io/$OLD_IMAGE:$VERSION")"
+          echo "$NEW_IMAGE:$VERSION = $new_digest"
+          echo "$OLD_IMAGE:$VERSION = $old_digest"
+
+          # The first check ran before the Docker login and the digest reads; npm latest must still be
+          # this release immediately before any tag moves.
+          node scripts/release/npm-promotion.mjs require --version "$VERSION"
+
+          docker buildx imagetools create \
+            --tag "docker.io/$NEW_IMAGE:$MINOR_TAG" \
+            --tag "docker.io/$NEW_IMAGE:$MAJOR" \
+            --tag "docker.io/$NEW_IMAGE:latest" \
+            "docker.io/$NEW_IMAGE@$new_digest"
+          docker buildx imagetools create \
+            --tag "docker.io/$OLD_IMAGE:latest" \
+            "docker.io/$OLD_IMAGE@$old_digest"
+
+          for tag in "$MINOR_TAG" "$MAJOR" latest; do
+            actual="$(index_digest "docker.io/$NEW_IMAGE:$tag")"
+            test "$actual" = "$new_digest" || { echo "::error::$NEW_IMAGE:$tag is $actual, expected $new_digest"; exit 1; }
+          done
+          actual="$(index_digest "docker.io/$OLD_IMAGE:latest")"
+          test "$actual" = "$old_digest" || { echo "::error::$OLD_IMAGE:latest is $actual, expected $old_digest"; exit 1; }
+          echo "Promoted $VERSION: $NEW_IMAGE {$MINOR_TAG,$MAJOR,latest} -> $new_digest; $OLD_IMAGE latest -> $old_digest"

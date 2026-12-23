@@ -183,12 +183,88 @@ describe('publish workflow release graph', () => {
     const docker = jobBlock(workflow, 'publish-docker');
 
     expect(docker).toContain('id: promotion');
-    expect(docker).toContain('npm view happy-platform-mcp dist-tags.latest --json');
-    expect(docker).toContain('echo "promote=false" >> "$GITHUB_OUTPUT"');
+    expect(docker).toContain('node scripts/release/npm-promotion.mjs wait --version "$VERSION"');
     expect(docker).toContain(
       "type=raw,value=latest,enable=${{ steps.promotion.outputs.promote == 'true' }}"
     );
     expect(docker).toContain('tags: ${{ steps.old-meta.outputs.tags }}');
+  });
+
+  test('waits for npm and fails the job after the immutable tags when promotion timed out', () => {
+    const workflow = readFileSync(workflowPath, 'utf8');
+    const docker = jobBlock(workflow, 'publish-docker');
+
+    expect(docker).toContain('--timeout 900 --interval 20');
+    const lastPush = docker.lastIndexOf('uses: docker/build-push-action');
+    const failStep = docker.indexOf("if: steps.promotion.outputs.timed_out == 'true'");
+    expect(lastPush).toBeGreaterThan(-1);
+    expect(failStep).toBeGreaterThan(lastPush);
+    expect(docker.slice(failStep)).toContain('exit 1');
+  });
+
+  test('never lets metadata-action add an implicit latest tag', () => {
+    const workflow = readFileSync(workflowPath, 'utf8');
+    const docker = jobBlock(workflow, 'publish-docker');
+    const metaSteps = docker.split('uses: docker/metadata-action@').slice(1);
+
+    expect(metaSteps).toHaveLength(2);
+    for (const step of metaSteps) {
+      expect(step.split('\n      - name:')[0]).toMatch(/^\s+flavor: latest=false$/m);
+    }
+  });
+
+  test('promote-only dispatch retags existing images and runs nothing else', () => {
+    const workflow = readFileSync(workflowPath, 'utf8');
+    const checkVersion = jobBlock(workflow, 'check-version');
+    const promote = jobBlock(workflow, 'promote-docker');
+
+    expect(workflow).toMatch(/^      promote_only:\n(?:        .*\n)*?        type: boolean\n(?:        .*\n)*?        default: false$/m);
+    expect(checkVersion).toContain('if [ "$PROMOTE_ONLY_INPUT" = "true" ]; then');
+    expect(checkVersion).toMatch(/should-publish=false[\s\S]*promote-only=true/);
+
+    for (const name of ['test', 'publish-npm', 'create-release', 'publish-docker']) {
+      const block = jobBlock(workflow, name);
+      const guard = name === 'test' ? "promote-only != 'true'" : "should-publish == 'true'";
+      expect(block).toContain(guard);
+    }
+
+    expect(promote).toContain("if: needs.check-version.outputs.promote-only == 'true'");
+    expect(promote).toContain('environment: release');
+    expect(inlineNeeds(promote)).toEqual(['check-version']);
+    expect(promote).toContain('npm-promotion.mjs require --version "$VERSION"');
+    expect(promote).toContain('docker/login-action@');
+    expect(promote).toContain('docker buildx imagetools create');
+    expect(promote).not.toContain('build-push-action');
+    expect(promote).not.toContain('npm publish');
+    expect(promote.indexOf('npm-promotion.mjs require')).toBeLessThan(
+      promote.indexOf('docker buildx imagetools create')
+    );
+    // npm is re-checked immediately before any tag moves, not only at job start.
+    const create = promote.indexOf('docker buildx imagetools create');
+    expect(promote.lastIndexOf('npm-promotion.mjs require', create)).toBeGreaterThan(
+      promote.indexOf('index_digest()')
+    );
+    // Platforms are read from the same bytes that produce the tagged digest.
+    expect(promote).toContain('imagetools inspect "$ref" --raw > "$raw"');
+    expect(promote).toContain('sha256sum "$raw"');
+  });
+
+  test('promote-docker shares promote.yml\'s concurrency group', () => {
+    const workflow = readFileSync(workflowPath, 'utf8');
+    const promote = jobBlock(workflow, 'promote-docker');
+    const promoteWorkflow = readFileSync(join(workflowsDirectory, 'promote.yml'), 'utf8');
+
+    const group = /^concurrency:\n  group: (\S+)\n/m.exec(promoteWorkflow)[1];
+    expect(promote).toContain(`    concurrency:\n      group: ${group}\n      cancel-in-progress: false`);
+  });
+
+  test('a plain manual dispatch still publishes', () => {
+    const workflow = readFileSync(workflowPath, 'utf8');
+    const checkVersion = jobBlock(workflow, 'check-version');
+
+    expect(checkVersion).toMatch(
+      /else\n\s+echo "should-publish=true" >> "\$GITHUB_OUTPUT"\n\s+echo "promote-only=false" >> "\$GITHUB_OUTPUT"\n\s+echo "Manual dispatch, will publish"/
+    );
   });
 });
 

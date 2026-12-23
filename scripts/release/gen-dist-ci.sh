@@ -116,14 +116,12 @@ p('homebrew push step', 1, sub { $y =~ s{          done\n          git push\n}{$
 #     gets only the secrets it declares.
 p('preflight no secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/release-preflight\.yml\n)    secrets: inherit\n}{$1} });
 p('supply chain no secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/release-supply-chain\.yml\n    with:\n      plan: .*\n)    secrets: inherit\n}{$1} });
-my $npm_secrets = q{    secrets:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-};
 my $img_secrets = q{    secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 };
-p('npm secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/publish-npm\.yml\n    with:\n      plan: .*\n)    secrets: inherit\n}{$1$npm_secrets} });
+# publish-npm.yml publishes through npm trusted publishing (OIDC): it takes no secrets at all.
+p('npm no secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/publish-npm\.yml\n    with:\n      plan: .*\n)    secrets: inherit\n}{$1} });
 p('image secrets', 1, sub { $y =~ s{(uses: \./\.github/workflows/publish-image\.yml\n    with:\n      plan: .*\n)    secrets: inherit\n}{$1$img_secrets} });
 
 # 13. macOS Developer ID signing + notarisation (logic in scripts/release/sign-macos.sh, shared with

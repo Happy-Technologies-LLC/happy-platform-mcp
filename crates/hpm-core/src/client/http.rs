@@ -248,11 +248,25 @@ fn same_origin_policy() -> reqwest::redirect::Policy {
 
 impl ReqwestTransport {
     pub fn new() -> Result<Self, TransportError> {
+        Self::build(None)
+    }
+
+    /// `extra_root` adds one trust anchor on top of the built-in webpki roots; production passes
+    /// none, the TLS tests pass their loopback server's self-signed certificate.
+    fn build(extra_root: Option<reqwest::Certificate>) -> Result<Self, TransportError> {
+        // reqwest reads the rustls process default; install the PQC key-exchange policy first
+        // (aws-lc-rs, ML-KEM-1024 preferred). Fail closed if another provider got there first.
+        hpm_tls::ensure_default()
+            .map_err(|e| TransportError::new("ERR_TRANSPORT_INIT", e.to_string()))?;
         let build = |policy| {
-            reqwest::Client::builder()
+            let mut builder = reqwest::Client::builder()
                 .redirect(policy)
                 .connect_timeout(CONNECT_TIMEOUT)
-                .timeout(DEFAULT_REQUEST_TIMEOUT)
+                .timeout(DEFAULT_REQUEST_TIMEOUT);
+            if let Some(root) = &extra_root {
+                builder = builder.add_root_certificate(root.clone());
+            }
+            builder
                 .build()
                 .map_err(|e| TransportError::new("ERR_TRANSPORT_INIT", e.to_string()))
         };
@@ -449,6 +463,9 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
+
+#[cfg(test)]
+mod tls_tests;
 
 #[cfg(test)]
 mod tests {

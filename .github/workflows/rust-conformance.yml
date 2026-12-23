@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for crate in hpm-types hpm-core hpm-docs hpm-tools hpm-protocol; do
+          for crate in hpm-types hpm-tls hpm-core hpm-docs hpm-tools hpm-protocol; do
             cargo check -p "$crate" --lib --locked
           done
 

@@ -13,8 +13,9 @@ use serde_json::Value;
 
 use super::http::Method;
 use super::{
-    ClientError, RecordParams, RecordQuery, ServiceNowClient, State, record_path, records_path,
-    result_of, stats_count_of, stats_count_path, table_path,
+    AggregateQuery, ClientError, RecordParams, RecordQuery, ServiceNowClient, SessionContext,
+    State, record_path, records_path, result_of, stats_count_of, stats_count_path, stats_path,
+    table_path,
 };
 
 /// Cheap to clone. Obtain with [`ServiceNowClient::pinned`] or, in tools,
@@ -148,5 +149,23 @@ impl PinnedClient {
         let path = table_path(table, Some(sys_id))?;
         self.rest(Method::Delete, &path, None).await?;
         Ok(serde_json::json!({"success": true}))
+    }
+
+    /// Aggregate API answer for `query` on `table`: the response's `result`,
+    /// an object (`stats`) without `group_by`, an array of
+    /// `{stats, groupby_fields}` with it.
+    pub async fn aggregate(
+        &self,
+        table: &str,
+        query: &AggregateQuery,
+    ) -> Result<Value, ClientError> {
+        let path = stats_path(table, query)?;
+        Ok(result_of(self.rest(Method::Get, &path, None).await?))
+    }
+
+    /// The session user's current update set and application scope, read in
+    /// one UI picker session.
+    pub async fn session_context(&self) -> Result<SessionContext, ClientError> {
+        self.client.get_session_context().await
     }
 }

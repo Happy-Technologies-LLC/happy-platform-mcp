@@ -481,8 +481,6 @@ jobs:
     uses: ./.github/workflows/publish-npm.yml
     with:
       plan: ${{ needs.plan.outputs.val }}
-    secrets:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     # publish jobs get escalated permissions
     permissions:
       "actions": "read"

@@ -40,6 +40,7 @@ path = "src/bin/happy-platform-mcp-http.rs"
 hpm-types = { workspace = true, features = ["trusted-root"] }
 hpm-core.workspace = true
 hpm-docs.workspace = true
+hpm-tls.workspace = true
 hpm-protocol.workspace = true
 hpm-tools.workspace = true
 tokio = { workspace = true, features = ["net", "signal"] }

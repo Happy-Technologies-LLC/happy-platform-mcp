@@ -1909,8 +1909,11 @@ async fn instance_help_names_credential_bind_after_the_6_2_0_usage() {
 
 #[test]
 fn dispatch_delegates_server_startup_arguments_to_stdio() {
-    assert_eq!(route_of(&[]).0, Dispatch::Serve);
-    assert_eq!(route_of(&["--docs-only"]).0, Dispatch::Serve);
+    assert_eq!(route_of(&[]).0, Dispatch::Serve { docs_only: false });
+    assert_eq!(
+        route_of(&["--docs-only"]).0,
+        Dispatch::Serve { docs_only: true }
+    );
     assert_eq!(route_of(&["--help"]).0, Dispatch::Exit(0));
 }
 

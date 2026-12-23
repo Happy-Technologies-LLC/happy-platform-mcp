@@ -1,6 +1,7 @@
 # Release pipeline lint (design §2.9 item 2): the generated release.yml must equal what
 # scripts/release/gen-dist-ci.sh produces from dist-workspace.toml (no hand edits), and every
-# release workflow must pass actionlint. Tools are pinned by version + sha256.
+# release workflow must pass actionlint. Tools are pinned by version + sha256. No workflow may
+# reference NPM_TOKEN or run an npm publish without OIDC (scripts/release/lint-npm-keyless.mjs).
 name: Release lint
 
 on:
@@ -49,6 +50,9 @@ jobs:
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $a" | sha256sum -c -
           tar -xzf "$a" -C "$bin" actionlint
           echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Keyless npm guard (OIDC and an environment on every publish job)
+        run: node scripts/release/lint-npm-keyless.mjs
 
       - name: release.yml matches gen-dist-ci.sh output
         run: scripts/release/gen-dist-ci.sh --check

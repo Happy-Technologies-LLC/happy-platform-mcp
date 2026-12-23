@@ -29,6 +29,8 @@ impl ReqwestTransport {
                 "The ServiceNow docs origin must be an http(s) URL",
             ));
         }
+        // reqwest reads the rustls process default: install the PQC key-exchange policy first.
+        hpm_tls::ensure_default().map_err(|e| DocsError::plain(e.to_string()))?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             // 6.2.0's fetch ignored HTTP(S)_PROXY/ALL_PROXY; keep docs traffic direct.

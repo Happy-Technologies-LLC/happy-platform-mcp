@@ -338,7 +338,7 @@ async fn replay(file: &Path) -> Result<(), String> {
     let mut stderr = Vec::new();
     let code = match route(&argv, &mut stdout, &mut stderr) {
         Dispatch::Exit(code) => code,
-        Dispatch::Serve => return Err(format!("{id}: unexpected serve")),
+        Dispatch::Serve { .. } => return Err(format!("{id}: unexpected serve")),
         Dispatch::Instance => {
             let token_store: Arc<dyn TokenStore> = Arc::new(InMemoryTokenStore::new());
             let mut ctx = CliContext {

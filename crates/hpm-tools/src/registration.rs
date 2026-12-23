@@ -210,7 +210,7 @@ mod tests {
         for row in SET.iter() {
             registry.register_tool(from_row(row)).expect(&row.name);
         }
-        assert_eq!(registry.tools().len(), 62);
+        assert_eq!(registry.tools().len(), 64);
     }
 
     #[test]

@@ -1093,6 +1093,85 @@ async fn current_update_set_reads_picker() {
     );
 }
 
+#[tokio::test]
+async fn session_context_reads_update_set_and_application_in_one_session() {
+    let h = harness(
+        basic(Some("inert")),
+        picker_fake(false),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let ctx = h.client.get_session_context().await.expect("context");
+    assert_eq!(
+        ctx,
+        SessionContext {
+            update_set_id: SET_DEFAULT.to_owned(),
+            update_set_name: Some("Default".to_owned()),
+            application_id: "global".to_owned(),
+        }
+    );
+    let urls: Vec<String> = h
+        .transport
+        .requests()
+        .iter()
+        .map(|r| r.url.clone())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            format!("{URL}/"),
+            format!("{URL}/api/now/ui/concoursepicker/updateset"),
+            format!("{URL}/api/now/ui/concoursepicker/application"),
+            format!("{URL}/logout.do"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn pinned_aggregate_sends_every_stats_parameter_and_returns_the_result() {
+    let grouped = json!({"result": [
+        {"stats": {"count": "3"}, "groupby_fields": [{"field": "priority", "value": "1"}]}
+    ]});
+    let body = grouped.clone();
+    let h = harness(
+        basic(Some("pw")),
+        FakeTransport::new(move |_: &HttpRequest| Ok(HttpResponse::json(200, &body))),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let pinned = h.client.pinned(h.client.generation()).expect("pinned");
+    let query = AggregateQuery {
+        query: Some("active=true".to_owned()),
+        count: true,
+        group_by: Some("priority,state".to_owned()),
+        avg_fields: Some("reassignment_count".to_owned()),
+        sum_fields: Some("business_duration".to_owned()),
+        min_fields: Some("sys_mod_count".to_owned()),
+        max_fields: Some("sys_mod_count".to_owned()),
+        having: Some("count^priority^>^3".to_owned()),
+        display_value: Some("all".to_owned()),
+        order_by: Some("COUNT^DESC".to_owned()),
+    };
+    let result = pinned
+        .aggregate("incident", &query)
+        .await
+        .expect("aggregate");
+    assert_eq!(result, grouped["result"]);
+    assert_eq!(
+        h.transport.requests()[0].url,
+        format!(
+            "{URL}/api/now/stats/incident?sysparm_count=true&sysparm_query=active%3Dtrue&sysparm_group_by=priority%2Cstate&sysparm_avg_fields=reassignment_count&sysparm_sum_fields=business_duration&sysparm_min_fields=sys_mod_count&sysparm_max_fields=sys_mod_count&sysparm_having=count%5Epriority%5E%3E%5E3&sysparm_display_value=all&sysparm_order_by=COUNT%5EDESC"
+        )
+    );
+    assert!(
+        pinned
+            .aggregate("..", &AggregateQuery::default())
+            .await
+            .is_err(),
+        "a dot-segment table is refused"
+    );
+}
+
 /// L-3: on the app picker's error path the UI session is still ended in
 /// line: exactly one `/logout.do`, with the cookie, as the last request.
 #[tokio::test]
@@ -1139,6 +1218,269 @@ async fn set_application_failure_ends_session_last() {
     assert_eq!(logouts, 1);
     assert_eq!(last.url, format!("{URL}/logout.do"));
     assert!(last.header("Cookie").is_some());
+}
+
+const APP_A: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const USER_1: &str = "cccccccccccccccccccccccccccccccc";
+const PREF_1: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const PREF_OLD: &str = "ffffffffffffffffffffffffffffffff";
+
+/// A ServiceNow whose application picker works and whose `apps.current_app`
+/// preference is `pref` (`None`: no row). `drop_writes` makes the preference
+/// writes succeed without storing anything.
+fn app_pref_fake(pref: Option<&str>, drop_writes: bool) -> Arc<FakeTransport> {
+    app_pref_fake_with(pref, drop_writes, false, false)
+}
+
+/// `ignore_picker`: the picker PUT is accepted but the current app does not
+/// change. `two_rows`: a second, older preference row (`PREF_OLD`) exists next
+/// to the newest one (`PREF_1`); only `PREF_1` may be touched.
+fn app_pref_fake_with(
+    pref: Option<&str>,
+    drop_writes: bool,
+    ignore_picker: bool,
+    two_rows: bool,
+) -> Arc<FakeTransport> {
+    let app = Arc::new(Mutex::new(json!("global")));
+    let pref = Arc::new(Mutex::new(pref.map(str::to_owned)));
+    FakeTransport::new(move |r| {
+        let (path, query) = r.url.trim_start_matches(URL).split_once('?').map_or(
+            (r.url.trim_start_matches(URL).to_owned(), String::new()),
+            |(p, q)| (p.to_owned(), q.to_owned()),
+        );
+        let j = |s: u16, v: Value| Ok(HttpResponse::json(s, &v));
+        let body: Value = serde_json::from_str(r.body_text()).unwrap_or_default();
+        match (r.method, path.as_str()) {
+            (Method::Get, "/") => Ok(HttpResponse::new(200, "<html></html>")
+                .with_header("set-cookie", "JSESSIONID=s1; Path=/")),
+            (Method::Get, "/api/now/ui/concoursepicker/application") => j(
+                200,
+                json!({"result": {"current": app.lock().unwrap_or_else(|e| e.into_inner()).clone(), "list": [{"sysId": "global", "name": "Global"}]}}),
+            ),
+            (Method::Get, "/api/now/table/sys_scope/global") => j(
+                200,
+                json!({"result": {"sys_id": "global", "name": "Global", "scope": "global"}}),
+            ),
+            (Method::Put, "/api/now/ui/concoursepicker/application") => {
+                if !ignore_picker {
+                    *app.lock().unwrap_or_else(|e| e.into_inner()) = body["app_id"].clone();
+                }
+                j(200, json!({"result": {"app_id": body["app_id"]}}))
+            }
+            (Method::Get, p) if p == format!("/api/now/table/sys_app/{APP_A}") => j(
+                200,
+                json!({"result": {"sys_id": APP_A, "name": "My App", "scope": "x_my_app"}}),
+            ),
+            (Method::Get, "/api/now/ui/user/current_user") => {
+                j(200, json!({"result": {"user_sys_id": USER_1}}))
+            }
+            (Method::Get, "/api/now/table/sys_user_preference") => {
+                assert!(
+                    query.contains(&format!("name%3Dapps.current_app%5Euser%3D{USER_1}"))
+                        && query.contains("ORDERBYDESCsys_updated_on"),
+                    "{query}"
+                );
+                let stored = pref.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                j(
+                    200,
+                    json!({"result": stored.map(|v| {
+                        let mut rows = vec![json!({"sys_id": PREF_1, "value": v})];
+                        if two_rows {
+                            rows.push(json!({"sys_id": PREF_OLD, "value": "stale"}));
+                        }
+                        Value::Array(rows)
+                    }).unwrap_or(json!([]))}),
+                )
+            }
+            (Method::Get, p) if p == format!("/api/now/table/sys_user_preference/{PREF_1}") => {
+                let stored = pref.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                j(
+                    200,
+                    json!({"result": {"sys_id": PREF_1, "value": stored.unwrap_or_default()}}),
+                )
+            }
+            (Method::Put, p) if p == format!("/api/now/table/sys_user_preference/{PREF_1}") => {
+                if !drop_writes {
+                    *pref.lock().unwrap_or_else(|e| e.into_inner()) =
+                        body["value"].as_str().map(str::to_owned);
+                }
+                j(200, json!({"result": {"sys_id": PREF_1}}))
+            }
+            (Method::Post, "/api/now/table/sys_user_preference") => {
+                if !drop_writes {
+                    *pref.lock().unwrap_or_else(|e| e.into_inner()) =
+                        body["value"].as_str().map(str::to_owned);
+                }
+                j(201, json!({"result": {"sys_id": PREF_1}}))
+            }
+            _ => j(
+                404,
+                json!({"error": {"message": format!("unhandled {path}")}}),
+            ),
+        }
+    })
+}
+
+fn pref_writes(h: &Harness) -> Vec<(Method, String, Value)> {
+    h.transport
+        .requests()
+        .into_iter()
+        .filter(|r| r.url.contains("/sys_user_preference") && r.method != Method::Get)
+        .map(|r| {
+            (
+                r.method,
+                r.url.trim_start_matches(URL).to_owned(),
+                serde_json::from_str(r.body_text()).unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// #103: the picker PUT is session-only, so the scope is also written as the
+/// user's `apps.current_app` preference (inserted when absent) and read back.
+#[tokio::test]
+async fn set_application_inserts_the_apps_current_app_preference() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake(None, false),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], true, "{r}");
+    assert_eq!(
+        r["persistence"],
+        json!({"persisted": true, "name": "apps.current_app", "table": "sys_user_preference", "user": USER_1, "sys_id": PREF_1, "value": APP_A, "action": "created"})
+    );
+    assert_eq!(
+        pref_writes(&h),
+        [(
+            Method::Post,
+            "/api/now/table/sys_user_preference".to_owned(),
+            json!({"name": "apps.current_app", "user": USER_1, "value": APP_A, "type": "string"})
+        )]
+    );
+}
+
+#[tokio::test]
+async fn set_application_updates_an_existing_preference() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake(Some("global"), false),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], true, "{r}");
+    assert_eq!(r["persistence"]["action"], "updated");
+    assert_eq!(
+        pref_writes(&h),
+        [(
+            Method::Put,
+            format!("/api/now/table/sys_user_preference/{PREF_1}"),
+            json!({"value": APP_A})
+        )]
+    );
+}
+
+/// A preference write that does not read back is not a verified change.
+#[tokio::test]
+async fn set_application_is_unverified_when_the_preference_does_not_stick() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake(Some("global"), true),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], false, "{r}");
+    assert!(
+        r["verification_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("reads back as global"),
+        "{r}"
+    );
+}
+
+/// #103: the preference is only written once the picker change is verified;
+/// otherwise nothing is sent and the result says it was not attempted.
+#[tokio::test]
+async fn set_application_does_not_persist_an_unverified_change() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake_with(Some("global"), false, true, false),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], false, "{r}");
+    assert_eq!(r["persistence"]["persisted"], false, "{r}");
+    assert!(
+        r["persistence"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("not attempted"),
+        "{r}"
+    );
+    assert!(
+        h.transport
+            .requests()
+            .iter()
+            .all(|q| !q.url.contains("sys_user_preference") && !q.url.contains("current_user")),
+        "no preference or user request may be sent"
+    );
+}
+
+/// #103: with several preference rows the newest one is updated and that same
+/// row (by sys_id) is read back; the older row is never touched.
+#[tokio::test]
+async fn set_application_updates_and_reads_back_the_newest_row_by_sys_id() {
+    let h = harness(
+        basic(Some("inert")),
+        app_pref_fake_with(Some("global"), false, false, true),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let r = h
+        .client
+        .set_current_application(APP_A)
+        .await
+        .unwrap_or_default();
+    assert_eq!(r["verified"], true, "{r}");
+    assert_eq!(r["persistence"]["sys_id"], PREF_1, "{r}");
+    let requests = h.transport.requests();
+    assert!(
+        requests.iter().any(|q| q.method == Method::Get
+            && q.url
+                .starts_with(&format!("{URL}/api/now/table/sys_user_preference/{PREF_1}"))),
+        "the updated row is read back by its sys_id"
+    );
+    assert!(requests.iter().all(|q| !q.url.contains(PREF_OLD)));
+    assert_eq!(
+        pref_writes(&h),
+        [(
+            Method::Put,
+            format!("/api/now/table/sys_user_preference/{PREF_1}"),
+            json!({"value": APP_A})
+        )]
+    );
 }
 
 /// Review L-9 R6 (L-2): a landing page that answers non-2xx with Set-Cookie
@@ -1222,7 +1564,7 @@ async fn set_update_set_fails_when_write_is_ignored() {
 async fn set_application_global_verifies() {
     let h = harness(
         basic(Some("inert")),
-        picker_fake(false),
+        app_pref_fake(None, false),
         FakePoster::new(vec![]),
         Value::Null,
     );

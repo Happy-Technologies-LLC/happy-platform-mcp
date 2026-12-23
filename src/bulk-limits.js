@@ -140,6 +140,55 @@ export function validateBatchCreateOperations(operations) {
   });
 }
 
+/**
+ * Adds every string inside a caller-supplied sys_id value (string, {value,
+ * display_value}, arrays, any depth) to `into`, lowercased. Walks with an
+ * explicit stack, so no nesting depth can overflow the call stack, and a
+ * WeakSet guards against cycles.
+ */
+export function collectSuppliedSysIds(value, into) {
+  const stack = [value];
+  const seen = new WeakSet();
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === 'string') {
+      if (current !== '') into.add(current.toLowerCase());
+    } else if (current && typeof current === 'object' && !seen.has(current)) {
+      seen.add(current);
+      for (const inner of Object.values(current)) stack.push(inner);
+    }
+  }
+}
+
+/** Keys of a record that name its sys_id, in any letter case. */
+export function sysIdKeysOf(data) {
+  return Object.keys(data).filter((name) => name.toLowerCase() === 'sys_id');
+}
+
+/**
+ * Pre-pass for SN-Batch-Create, run before the first write: collects every
+ * sys_id any operation supplies itself (literal values; `${ref}` values are
+ * added when they resolve) so the rollback never deletes a record that may
+ * pre-exist. An operation whose data cannot be walked or serialized (nesting
+ * so deep it overflows the stack) refuses the whole batch with nothing written.
+ * @returns {Set<string>} lowercased supplied sys_ids
+ */
+export function collectBatchCreateSuppliedIds(serializedData) {
+  const supplied = new Set();
+  serializedData.forEach((serialized, i) => {
+    let data;
+    try {
+      data = JSON.parse(serialized);
+      // The record is sent as JSON later: if that overflows, refuse now.
+      JSON.stringify(data);
+    } catch {
+      fail(`operations[${i}].data is nested too deeply to process`);
+    }
+    for (const name of sysIdKeysOf(data)) collectSuppliedSysIds(data[name], supplied);
+  });
+  return supplied;
+}
+
 /** Validate an entire SN-Batch-Update input. */
 export function validateBatchUpdates(updates) {
   assertArray(updates, 'updates', MAX_BATCH_OPERATIONS);
