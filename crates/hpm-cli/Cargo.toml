@@ -46,12 +46,16 @@ hpm-tools.workspace = true
 tokio = { workspace = true, features = ["net", "signal"] }
 serde_json.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
+x509-parser.workspace = true
 inquire.workspace = true
 zeroize.workspace = true
 url.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+base64.workspace = true
+rcgen.workspace = true
 tempfile.workspace = true
 tower.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

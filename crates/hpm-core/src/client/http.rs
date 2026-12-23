@@ -254,12 +254,11 @@ impl ReqwestTransport {
     /// `extra_root` adds one trust anchor on top of the built-in webpki roots; production passes
     /// none, the TLS tests pass their loopback server's self-signed certificate.
     fn build(extra_root: Option<reqwest::Certificate>) -> Result<Self, TransportError> {
-        // reqwest reads the rustls process default; install the PQC key-exchange policy first
-        // (aws-lc-rs, ML-KEM-1024 preferred). Fail closed if another provider got there first.
-        hpm_tls::ensure_default()
-            .map_err(|e| TransportError::new("ERR_TRANSPORT_INIT", e.to_string()))?;
         let build = |policy| {
-            let mut builder = reqwest::Client::builder()
+            // Installs the PQC key-exchange policy (aws-lc-rs, ML-KEM-1024 preferred) and fails
+            // closed if another provider got there first.
+            let mut builder = hpm_tls::client_builder()
+                .map_err(|e| TransportError::new("ERR_TRANSPORT_INIT", e.to_string()))?
                 .redirect(policy)
                 .connect_timeout(CONNECT_TIMEOUT)
                 .timeout(DEFAULT_REQUEST_TIMEOUT);
