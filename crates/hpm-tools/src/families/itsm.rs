@@ -536,6 +536,8 @@ async fn dispatch<S: Sn>(kind: Kind, call: &mut Call<'_, S>, args: &Value) -> Re
 /// all.
 fn not_kept(requested: &Value, record: &Value) -> String {
     let mut lines = String::new();
+    // Whether any line is a value seen to differ, not just a field not returned.
+    let mut differs = false;
     for (field, want) in requested.as_object().into_iter().flatten() {
         let want = tpl(Some(want));
         // Journal fields are never echoed in a returned record.
@@ -543,8 +545,11 @@ fn not_kept(requested: &Value, record: &Value) -> String {
             continue;
         }
         let reference = prop(prop(Some(record), field), "link").is_some();
-        let why = match verify::value(record, field) {
-            None => "the created record has no such field".to_owned(),
+        let stored = verify::value(record, field);
+        let returned = stored.is_some();
+        let why = match stored {
+            None => "the returned record does not have this field (unknown, or you cannot read it)"
+                .to_owned(),
             // ServiceNow stores an unmatched name in a reference field as is.
             Some(stored)
                 if stored == want && reference && !is_sys_id(&want) && want != "global" =>
@@ -561,12 +566,15 @@ fn not_kept(requested: &Value, record: &Value) -> String {
             }
             Some(stored) => format!("got {stored:?}"),
         };
+        differs |= returned;
         lines.push_str(&format!("- {field}: requested {want:?}, {why}\n"));
     }
     if lines.is_empty() {
         lines
-    } else {
+    } else if differs {
         format!("⚠️ Created, but ServiceNow did not keep these requested values:\n{lines}")
+    } else {
+        format!("⚠️ Created, but these requested values could not be confirmed:\n{lines}")
     }
 }
 
@@ -806,12 +814,20 @@ mod tests {
         for line in [
             "- priority: requested \"1\", got \"4\" (calculated from impact and urgency)",
             "- assigned_to: requested \"no.such.user\", \"no.such.user\" is stored as text and names no record",
-            "- u_nope: requested \"x\", the created record has no such field",
+            "- u_nope: requested \"x\", the returned record does not have this field (unknown, or you cannot read it)",
         ] {
             assert!(warning.contains(line), "{warning}");
         }
         assert_eq!(warning.lines().count(), 4, "{warning}");
         assert_eq!(not_kept(&json!({"short_description": "s"}), &record), "");
+        // Nothing seen to differ: the values are unconfirmed, not dropped.
+        let warning = not_kept(&json!({"urgency": "1"}), &record);
+        assert!(
+            warning.starts_with(
+                "\u{26a0}\u{fe0f} Created, but these requested values could not be confirmed:\n"
+            ),
+            "{warning}"
+        );
     }
 
     #[tokio::test]

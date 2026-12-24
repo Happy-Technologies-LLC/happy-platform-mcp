@@ -208,11 +208,12 @@ pub const DEVIATIONS: &[Deviation] = &[
         golden: "SN-Catalog-Get-Item/basic",
         step: 0,
         expected: Expected::Rewritten {
-            outbound: reads_variable_set_order,
+            outbound: reads_variable_sets,
             text: str::to_owned,
         },
-        reason: "7.4 lists variable-set variables in form order, which needs \
-                 io_set_item.order",
+        reason: "7.4 lists variable-set variables in form order with their set's \
+                 type, and filters UI policy actions with `ui_policyIN` (`ui_policy=IN` \
+                 is an equality test)",
     },
     Deviation {
         golden: "SN-Catalog-Submit/basic",
@@ -287,16 +288,28 @@ const APPROVED_TEXT: &str = "\u{2705} Your approval of CHG0030001 was recorded\n
      Updated: {{ISO_TIMESTAMP}}\n\nOnly your own requested approval (or one delegated \
      to you) was approved; other approvers' records were not changed.";
 
-fn reads_variable_set_order(mut out: Vec<Value>) -> Vec<Value> {
+fn reads_variable_sets(mut out: Vec<Value>) -> Vec<Value> {
+    const ADDED: [&str; 3] = ["order", "variable_set.type", "variable_set.internal_name"];
     for request in &mut out {
+        if request["path"] == "/api/now/table/catalog_ui_policy_action" {
+            let raw = request["rawQuery"].as_str().unwrap_or_default();
+            request["rawQuery"] = json!(raw.replacen("ui_policy%3DIN", "ui_policyIN", 1));
+            for pair in request["query"].as_array_mut().into_iter().flatten() {
+                if pair[0] == "sysparm_query" {
+                    let q = pair[1].as_str().unwrap_or_default();
+                    pair[1] = json!(q.replacen("ui_policy=IN", "ui_policyIN", 1));
+                }
+            }
+        }
         if request["path"] != "/api/now/table/io_set_item" {
             continue;
         }
         let raw = request["rawQuery"].as_str().unwrap_or_default();
-        request["rawQuery"] = json!(format!("{raw}%2Corder"));
+        request["rawQuery"] = json!(format!("{raw}%2C{}", ADDED.join("%2C")));
         for pair in request["query"].as_array_mut().into_iter().flatten() {
             if pair[0] == "sysparm_fields" {
-                pair[1] = json!(format!("{},order", pair[1].as_str().unwrap_or_default()));
+                let fields = pair[1].as_str().unwrap_or_default();
+                pair[1] = json!(format!("{fields},{}", ADDED.join(",")));
             }
         }
     }

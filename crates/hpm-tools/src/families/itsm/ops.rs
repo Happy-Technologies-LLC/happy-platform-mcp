@@ -9,7 +9,7 @@ use hpm_types::tool::NormalizeInput;
 use serde_json::{Map, Value, json};
 
 use super::js_out::{or, prop, tpl, truthy};
-use super::verify::{EMPTY_ENTRY, Miss, NAMES_NO_RECORD, labelled, missed, value};
+use super::verify::{EMPTY_ENTRY, Miss, NAMES_NO_RECORD, NO_STATE_CHOICE, labelled, missed, value};
 use super::{Call, Fail, Kind, Sn, first, is_sys_id, iso_now, query, read, write};
 
 struct Target {
@@ -217,7 +217,17 @@ async fn approve<S: Sn>(
         }
         Err(e) => return Err(e),
     };
-    let change = prop(Some(&response), "result").unwrap_or(&Value::Null);
+    // The API documentation shows `result` as a list, live instances as the record.
+    let change = match prop(Some(&response), "result") {
+        Some(Value::Array(list)) => list.first(),
+        other => other,
+    }
+    .unwrap_or(&Value::Null);
+    if value(change, "approval").is_none() {
+        return Err(Fail::NotApplied(format!(
+            "❌ Approval of {number} not confirmed: ServiceNow answered without the change record. Check your approval record before retrying."
+        )));
+    }
     let pending = if value(change, "approval").is_some_and(|a| a != "approved") {
         " The change request itself is not approved yet."
     } else {
@@ -245,13 +255,16 @@ fn not_applied(
     misses: &[Miss],
 ) -> String {
     let t = target(kind);
-    let state_missed = misses.iter().any(|m| m.field == "state");
+    let state_miss = misses.iter().find(|m| m.field == "state");
+    let unconfirmed =
+        misses.iter().all(|m| m.unconfirmed) || state_miss.is_some_and(|m| m.unconfirmed);
     let done = if kind == Kind::ResolveIncident {
         "resolved"
     } else {
         "closed"
     };
     let headline = match kind {
+        _ if unconfirmed => format!("{number}: result not confirmed"),
         Kind::AddComment | Kind::AddChangeComment | Kind::AddProblemComment => {
             format!("Comment not confirmed on {number}")
         }
@@ -259,7 +272,7 @@ fn not_applied(
         Kind::AssignIncident | Kind::AssignChange => {
             format!("{number} was not assigned as requested")
         }
-        _ if state_missed => format!("{number} was not {done}"),
+        _ if state_miss.is_some() => format!("{number} was not {done}"),
         _ => format!("{number} was {done}, but not every field was applied"),
     };
     let mut out = format!(
@@ -279,13 +292,19 @@ fn not_applied(
         out.push_str(&format!("Saved: {}\n", saved.join(", ")));
     }
     out.push_str(&format!("\n{}: {number}\nsys_id: {sys_id}", t.label));
-    if data.get("state").is_some() {
+    if data.get("state").is_some() && value(record, "state").is_some() {
         out.push_str(&format!("\nCurrent state: {}", labelled(record, "state")));
     }
     out.push_str(match kind {
         _ if misses.iter().all(|m| m.why == EMPTY_ENTRY) => "",
         _ if misses.iter().all(|m| m.why.ends_with(NAMES_NO_RECORD)) => {
             "\nServiceNow stores a sys_id that points at nothing; assign an existing user or group to correct it."
+        }
+        _ if unconfirmed => {
+            "\nYou may not be able to read these fields; check the record before retrying."
+        }
+        _ if misses.iter().any(|m| m.why.ends_with(NO_STATE_CHOICE)) => {
+            "\nThe state number was written, but the instance has no state with it; check the record and correct its state there."
         }
         Kind::AddComment
         | Kind::AddWorkNotes
@@ -325,6 +344,16 @@ pub(super) async fn run<S: Sn>(
         .await?;
     let record = first(&list, || format!("{} {number} not found", t.missing))?;
     let sys_id = tpl(prop(Some(&record), "sys_id"));
+    // Problem states 101-107 replaced 1-4; an instance on the old ones would
+    // store 107 as a state it does not have.
+    if kind == Kind::CloseProblem
+        && let Some(state) = value(&record, "state")
+        && state.parse::<u32>().is_ok_and(|n| n < 100)
+    {
+        return Err(Fail::Js(format!(
+            "Nothing was written: this instance does not use problem state 107 ({number} is in state {state})."
+        )));
+    }
 
     let mut assigned: Option<Value> = None;
     let mut group: Option<Value> = None;
@@ -401,12 +430,14 @@ pub(super) async fn run<S: Sn>(
             )
         }
         Kind::ResolveIncident => format!(
-            "✅ {number} resolved successfully\n\n{head}\nState: Resolved (6)\nResolution Notes: {}\n{}\nUpdated: {now}\n\nThe incident has been resolved successfully.",
+            "✅ {number} resolved successfully\n\n{head}\nState: {}\nResolution Notes: {}\n{}\nUpdated: {now}\n\nThe incident has been resolved successfully.",
+            labelled(&result, "state"),
             a("resolution_notes"),
             opt("Resolution Code", "resolution_code")
         ),
         Kind::CloseIncident => format!(
-            "✅ {number} closed successfully\n\n{head}\nState: Closed (7)\nClose Notes: {}\n{}\nUpdated: {now}\n\nThe incident has been closed successfully.",
+            "✅ {number} closed successfully\n\n{head}\nState: {}\nClose Notes: {}\n{}\nUpdated: {now}\n\nThe incident has been closed successfully.",
+            labelled(&result, "state"),
             a("close_notes"),
             opt("Close Code", "close_code")
         ),
@@ -414,7 +445,8 @@ pub(super) async fn run<S: Sn>(
             let cause = opt("Cause Notes", "cause_notes");
             let cause_break = if cause.is_empty() { "" } else { "\n" };
             format!(
-                "✅ {number} closed successfully\n\n{head}\nState: Closed (107)\nResolution Notes: {}\n{cause}{cause_break}{}\nUpdated: {now}\n\nThe problem has been closed successfully.",
+                "✅ {number} closed successfully\n\n{head}\nState: {}\nResolution Notes: {}\n{cause}{cause_break}{}\nUpdated: {now}\n\nThe problem has been closed successfully.",
+                labelled(&result, "state"),
                 a("resolution_notes"),
                 opt("Resolution Code", "resolution_code")
             )
@@ -591,7 +623,8 @@ mod tests {
     #[tokio::test]
     async fn resolve_and_close_bodies_and_optional_code_lines() {
         let sn = Fake::new().ok(json!([{"sys_id": INC}])).ok(json!({
-            "state": "6", "close_notes": "Fixed", "close_code": "Solved (Work Around)"
+            "state": {"value": "6", "display_value": "Resolved"},
+            "close_notes": "Fixed", "close_code": "Solved (Work Around)"
         }));
         let done = run_tool(
             Kind::ResolveIncident,
@@ -611,7 +644,7 @@ mod tests {
 
         let sn = Fake::new()
             .ok(json!([{"sys_id": INC}]))
-            .ok(json!({"state": "7", "close_notes": "Done"}));
+            .ok(json!({"state": {"value": "7", "display_value": "Closed"}, "close_notes": "Done"}));
         let done = run_tool(
             Kind::CloseIncident,
             &sn,
@@ -681,6 +714,97 @@ mod tests {
         assert!(
             text(&done)
                 .contains("State: Closed (107)\nResolution Notes: n\nCause Notes: c\n\nUpdated: ")
+        );
+    }
+
+    #[tokio::test]
+    async fn problem_close_writes_nothing_on_the_older_problem_states() {
+        let sn = Fake::new().ok(json!([{"sys_id": INC, "state": "1"}]));
+        let done = run_tool(
+            Kind::CloseProblem,
+            &sn,
+            &json!({"problem_number": "PRB1", "resolution_notes": "n"}),
+        )
+        .await;
+        assert_eq!(done.outcome, MutationOutcome::Failed);
+        assert!(
+            error(&done).contains("this instance does not use problem state 107"),
+            "{}",
+            error(&done)
+        );
+        assert_eq!(sn.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_state_number_without_a_choice_is_not_a_closed_record() {
+        let sn = Fake::new().ok(json!([{"sys_id": INC}])).ok(json!({
+            "state": {"value": "107", "display_value": "107"},
+            "fix_notes": "n", "close_notes": "n"
+        }));
+        let done = run_tool(
+            Kind::CloseProblem,
+            &sn,
+            &json!({"problem_number": "PRB1", "resolution_notes": "n"}),
+        )
+        .await;
+        let t = not_done(&done);
+        assert!(t.starts_with("\u{274c} PRB1 was not closed:"), "{t}");
+        assert!(t.contains("has no state choice on this instance"), "{t}");
+        assert!(!t.contains("successfully"), "{t}");
+    }
+
+    #[tokio::test]
+    async fn fields_the_record_does_not_carry_are_unconfirmed_not_unwritten() {
+        let sn = Fake::new()
+            .ok(json!([{"sys_id": INC}]))
+            .ok(json!({"number": "INC1"}));
+        let done = run_tool(
+            Kind::ResolveIncident,
+            &sn,
+            &json!({"incident_number": "INC1", "resolution_notes": "n"}),
+        )
+        .await;
+        let t = not_done(&done);
+        assert!(t.starts_with("\u{274c} INC1: result not confirmed:"), "{t}");
+        assert!(
+            t.contains("You may not be able to read these fields"),
+            "{t}"
+        );
+        assert!(
+            !t.contains("(empty)") && !t.contains("Current state"),
+            "{t}"
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_is_confirmed_only_by_a_returned_change_record() {
+        let change = json!({"approval": "approved", "state": "-2"});
+        for response in [
+            json!("<html>Instance Hibernating</html>"),
+            Value::Null,
+            json!({}),
+            json!({"result": {}}),
+            json!({"result": []}),
+        ] {
+            let sn = Fake::new()
+                .ok(json!([{"sys_id": INC}]))
+                .ok(response.clone());
+            let done = run_tool(Kind::ApproveChange, &sn, &json!({"change_number": "CHG1"})).await;
+            let t = not_done(&done);
+            assert!(
+                t.contains("Approval of CHG1 not confirmed"),
+                "{response}: {t}"
+            );
+        }
+        // The documented list form.
+        let sn = Fake::new()
+            .ok(json!([{"sys_id": INC}]))
+            .ok(json!({"result": [change]}));
+        let done = run_tool(Kind::ApproveChange, &sn, &json!({"change_number": "CHG1"})).await;
+        assert!(
+            text(&done).contains("Change Approval: approved\n"),
+            "{}",
+            text(&done)
         );
     }
 

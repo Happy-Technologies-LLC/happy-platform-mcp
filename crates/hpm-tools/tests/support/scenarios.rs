@@ -215,8 +215,21 @@ fn ref_registry(e: &Endpoints) -> Value {
     ]})
 }
 
-/// Scenario setup for golden id `<tool>/<case>`. Unknown ids get the defaults
-/// (default routes, env credentials).
+/// The `PUT` answer of a `table` record: `fields`, and the state with its label.
+fn state_answer(
+    req: &Described,
+    table: &str,
+    state: &str,
+    label: &str,
+    mut fields: Value,
+) -> Option<Answer> {
+    if req.method != "PUT" || !req.path.starts_with(&format!("/api/now/table/{table}/")) {
+        return None;
+    }
+    fields["state"] = json!({"value": state, "display_value": label});
+    Some(json_answer(200, json!({ "result": fields })))
+}
+
 /// The catalog API's item read: an orderable `sc_cat_item`.
 fn catalog_item_answer(req: &Described) -> Option<Answer> {
     (req.method == "GET" && req.path.starts_with("/api/sn_sc/servicecatalog/items/")).then(|| {
@@ -227,6 +240,8 @@ fn catalog_item_answer(req: &Described) -> Option<Answer> {
     })
 }
 
+/// Scenario setup for golden id `<tool>/<case>`. Unknown ids get the defaults
+/// (default routes, env credentials).
 pub fn scenario(id: &str) -> Scenario {
     let mut s = Scenario::default();
     match id {
@@ -397,6 +412,47 @@ pub fn scenario(id: &str) -> Scenario {
                             "state": {"value": "-2", "display_value": "Scheduled"}}}),
                     )
                 })
+            }));
+        }
+        // A live instance returns display values; the stub echoes the body.
+        "SN-Resolve-Incident/basic" => {
+            s.stub = Some(routes(|req, _| {
+                state_answer(
+                    req,
+                    "incident",
+                    "6",
+                    "Resolved",
+                    json!({"close_notes": "golden resolution", "close_code": "Solution provided"}),
+                )
+            }));
+        }
+        "SN-Close-Incident/basic" => {
+            s.stub = Some(routes(|req, _| {
+                state_answer(
+                    req,
+                    "incident",
+                    "7",
+                    "Closed",
+                    json!({"close_notes": "golden close", "close_code": "Solved (Permanently)"}),
+                )
+            }));
+        }
+        "SN-Close-Problem/basic" => {
+            s.stub = Some(routes(|req, _| {
+                // A problem state of the 101-107 model.
+                if req.method == "GET" && req.path == "/api/now/table/problem" {
+                    return Some(json_answer(
+                        200,
+                        json!({"result": [{"sys_id": sys_id("problem", 1), "state": "101"}]}),
+                    ));
+                }
+                state_answer(
+                    req,
+                    "problem",
+                    "107",
+                    "Closed",
+                    json!({"resolution_code": "Fix applied", "fix_notes": "golden problem resolution", "close_notes": "golden problem resolution"}),
+                )
             }));
         }
         "SN-Catalog-Submit/http-400" => {

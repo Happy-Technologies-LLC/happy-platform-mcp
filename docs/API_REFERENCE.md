@@ -1486,7 +1486,7 @@ Retrieves full form context for a single catalog item or record producer. This i
 | `email` | Email address | `"user@example.com"` |
 | `url` | URL | `"https://..."` |
 | `ip_address` | IP address | `"10.0.0.1"` |
-| `numeric_scale` | Numeric scale | one of the `choices[].value` strings |
+| `numeric_scale` | Numeric scale | a number within the variable's scale |
 | `yes_no` | Yes / No | `"Yes"` or `"No"` |
 | `checkbox` | Boolean | `"true"` or `"false"` |
 | `date` | Date | `"2026-01-15"` |
@@ -1503,6 +1503,8 @@ Retrieves full form context for a single catalog item or record producer. This i
 | `label` / `rich_text_label` / `break` / `container_start` / `container_split` / `container_end` | Layout only | no value |
 
 A code with no name in this table is returned as `unknown_<code>`; `type_code` is always the stored code. Variables from the item's variable sets are listed with the item's own, in form order, with the set in `variable_set`.
+
+A variable of a multi-row set (`variable_sets[].type` is `one_to_many`) also carries `multi_row_set`, the set's internal name. Do not send these variables on their own: send one `variables` entry under that name, holding a JSON array with one `{variable name: value}` object per row, as `variable_sets[].submit_as` says.
 
 ---
 

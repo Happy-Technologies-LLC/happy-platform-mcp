@@ -249,7 +249,7 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
             "io_set_item",
             rq(
                 format!("sc_cat_item={sys_id}"),
-                "sys_id,variable_set,order",
+                "sys_id,variable_set,order,variable_set.type,variable_set.internal_name",
                 "50",
             ),
         )
@@ -278,7 +278,7 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
         call.records(
             "question_choice",
             rq(
-                format!("question=IN{}^ORDERBYorder", ids(&choice_vars)),
+                format!("questionIN{}^ORDERBYorder", ids(&choice_vars)),
                 CHOICE_FIELDS,
                 "2000",
             ),
@@ -324,13 +324,30 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
         call.records(
             "catalog_ui_policy_action",
             rq(
-                format!("ui_policy=IN{}", ids(policies)),
+                format!("ui_policyIN{}", ids(policies)),
                 "sys_id,ui_policy,catalog_variable,mandatory,visible,read_only",
                 "500",
             ),
         )
         .await?
     };
+
+    // Multi-row sets, by sys_id: their variables are submitted as rows under
+    // the set's internal name.
+    let multi_row: HashMap<String, Value> = set_links
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| prop(Some(l), "variable_set.type") == Some(&json!("one_to_many")))
+        .map(|l| {
+            (
+                tpl(ref_value(prop(Some(l), "variable_set"))),
+                prop(Some(l), "variable_set.internal_name")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )
+        })
+        .collect();
 
     let enriched: Vec<Value> = vars
         .iter()
@@ -361,6 +378,9 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
             put(&mut m, "reference_table", or_null("reference").as_ref());
             if truthy(ref_value(f("variable_set"))) {
                 put(&mut m, "variable_set", ref_value(f("variable_set")));
+                if let Some(name) = multi_row.get(&tpl(ref_value(f("variable_set")))) {
+                    m.insert("multi_row_set".into(), name.clone());
+                }
             }
             if let Some(c) = by_var.get(&tpl(f("sys_id"))) {
                 m.insert("choices".into(), Value::Array(c.clone()));
@@ -389,9 +409,22 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
                 Some(Value::Object(_)) => (prop(vs, "value"), prop(vs, "display_value")),
                 other => (other, other),
             };
+            let internal_name = prop(Some(l), "variable_set.internal_name");
+            let submit_as = multi_row
+                .get(&tpl(id))
+                .filter(|name| truthy(Some(name)))
+                .map(|name| {
+                    json!(format!(
+                        "variables[\"{}\"] = a JSON array with one {{variable name: value}} object per row",
+                        tpl(Some(name))
+                    ))
+                });
             object(vec![
                 ("sys_id", id.cloned()),
                 ("display_value", display.cloned()),
+                ("internal_name", internal_name.cloned()),
+                ("type", prop(Some(l), "variable_set.type").cloned()),
+                ("submit_as", submit_as),
             ])
         })
         .collect();
@@ -606,17 +639,27 @@ async fn route<S: Sn>(call: &Call<'_, S>, item_path: &str, sys_id: &str) -> Resu
     if ORDER_CLASSES.contains(&class) {
         return Ok(Route::Order);
     }
-    // A custom class may extend the record producer.
-    let rows = call
-        .records(
-            "sc_cat_item_producer",
-            rq(format!("sys_id={sys_id}"), "sys_id", "1"),
-        )
-        .await?;
-    Ok(match rows.as_array() {
-        Some(a) if !a.is_empty() => Route::Producer,
-        _ => Route::Order,
-    })
+    // A custom class may extend the record producer. An empty
+    // `sc_cat_item_producer` list can also mean no read access, so the class is
+    // tested on `sc_cat_item`, and an item not readable there is not submitted.
+    for (query, route) in [
+        (producer_query(sys_id), Route::Producer),
+        (format!("sys_id={sys_id}"), Route::Order),
+    ] {
+        let rows = call
+            .records("sc_cat_item", rq(query, "sys_id", "1"))
+            .await?;
+        if rows.as_array().is_some_and(|a| !a.is_empty()) {
+            return Ok(route);
+        }
+    }
+    Err(Fail::Js(format!(
+        "Nothing was submitted: the item's type could not be confirmed ({sys_id} has class \"{class}\" and cannot be read from sc_cat_item)."
+    )))
+}
+
+fn producer_query(sys_id: &str) -> String {
+    format!("sys_id={sys_id}^sys_class_nameINSTANCEOFsc_cat_item_producer")
 }
 
 pub(super) async fn submit<S: Sn>(call: &mut Call<'_, S>, args: &Value) -> Result<String, Fail> {
@@ -1009,6 +1052,8 @@ pub(super) fn normalize(kind: Kind, args: &Value, input: &NormalizeInput<'_>) ->
                     all(),
                     input,
                 ),
+                // Dot-walked from `io_set_item`: the set's type and name.
+                read(kind, "item_option_new_set", &[], all(), input),
                 read(
                     kind,
                     "catalog_ui_policy",
@@ -1054,11 +1099,10 @@ pub(super) fn normalize(kind: Kind, args: &Value, input: &NormalizeInput<'_>) ->
             }
             let mut ops = vec![
                 write(kind, Action::Create, None, &vars, input),
-                read(kind, "sc_cat_item", &[], all(), input),
                 read(
                     kind,
-                    "sc_cat_item_producer",
-                    &[&format!("sys_id={id}")],
+                    "sc_cat_item",
+                    &[&producer_query(&id), &format!("sys_id={id}")],
                     all(),
                     input,
                 ),
@@ -1366,8 +1410,10 @@ mod tests {
             .ok(json!({"sys_id": "i1", "name": "Item"}))
             .ok(json!([var("a", "100", ""), var("b", "300", "")]))
             .ok(json!([
-                {"variable_set": {"value": "s2"}, "order": "300"},
-                {"variable_set": {"value": "s1"}, "order": "100"}
+                {"variable_set": {"value": "s2"}, "order": "300",
+                 "variable_set.type": "one_to_many", "variable_set.internal_name": "devices"},
+                {"variable_set": {"value": "s1"}, "order": "100",
+                 "variable_set.type": "one_to_one", "variable_set.internal_name": "common"}
             ]))
             .ok(json!([
                 var("x", "1", "s2"),
@@ -1401,6 +1447,54 @@ mod tests {
             listed,
             [("a", ""), ("y", "s1"), ("b", ""), ("x", "s2"), ("z", "s2")]
         );
+        // Only the multi-row set's variables are marked, with how to send them.
+        let marked: Vec<Option<&str>> = body["variables"]
+            .as_array()
+            .expect("variables")
+            .iter()
+            .map(|v| v["multi_row_set"].as_str())
+            .collect();
+        assert_eq!(marked, [None, None, None, Some("devices"), Some("devices")]);
+        let sets = &body["variable_sets"];
+        assert_eq!(sets[0]["internal_name"], "devices");
+        assert_eq!(sets[0]["type"], "one_to_many");
+        assert!(
+            sets[0]["submit_as"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("variables[\"devices\"] = a JSON array"))
+        );
+        assert!(sets[1].get("submit_as").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_custom_class_is_submitted_only_once_its_type_is_confirmed() {
+        let args = json!({"sys_id": "abc", "variables": {}});
+        // Readable, and not a producer.
+        let sn = Fake::new()
+            .ok(item("catalog_item", "u_my_item"))
+            .ok(json!([]))
+            .ok(json!([{"sys_id": "abc"}]))
+            .ok(json!({"result": {"sys_id": "r1", "number": "REQ1"}}));
+        run_tool(Kind::CatalogSubmit, &sn, &args).await;
+        assert_eq!(
+            posts(&sn),
+            [
+                r#"POST /api/sn_sc/servicecatalog/items/abc/order_now {"sysparm_quantity":1,"variables":{}}"#
+            ]
+        );
+        assert!(sn.calls()[1].starts_with(
+            "GET sc_cat_item query=sys_id=abc^sys_class_nameINSTANCEOFsc_cat_item_producer "
+        ));
+
+        // Not readable: neither endpoint is tried.
+        let sn = Fake::new()
+            .ok(item("catalog_item", "u_my_item"))
+            .ok(json!([]))
+            .ok(json!([]));
+        let done = run_tool(Kind::CatalogSubmit, &sn, &args).await;
+        assert!(not_done(&done).starts_with("Nothing was submitted: the item's type"));
+        assert!(posts(&sn).is_empty());
+        assert_eq!(done.outcome, MutationOutcome::Failed);
     }
 
     #[tokio::test]
@@ -1433,8 +1527,8 @@ mod tests {
         let done = run_tool(Kind::CatalogGetItem, &sn, &json!({"sys_id": "i1"})).await;
         let calls = sn.calls();
         assert_eq!(calls.len(), 8);
-        assert!(calls[4].starts_with("GET question_choice query=question=INv1^ORDERBYorder"));
-        assert!(calls[7].starts_with("GET catalog_ui_policy_action query=ui_policy=INp1"));
+        assert!(calls[4].starts_with("GET question_choice query=questionINv1^ORDERBYorder"));
+        assert!(calls[7].starts_with("GET catalog_ui_policy_action query=ui_policyINp1"));
         let t = text(&done);
         let body: Value = serde_json::from_str(
             t.strip_prefix("Catalog item details for Laptop:\n")
