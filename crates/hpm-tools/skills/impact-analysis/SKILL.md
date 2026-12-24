@@ -1,7 +1,7 @@
 ---
 name: impact-analysis
-version: 1.0.0
-description: Change impact analysis using CMDB relationships, business service mapping, and risk assessment
+version: 1.0.1
+description: Change impact analysis using CMDB relationships, business service mapping, and risk assessment. Use before changing a CI or when working out which services an outage affects.
 author: Happy Technologies LLC
 tags: [cmdb, impact, change-management, risk, service-mapping, itil]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -9,17 +9,15 @@ tools:
   mcp:
     - SN-Query-Table
     - SN-List-CmdbCis
-    - SN-Get-Record
-    - SN-Discover-Table-Schema
     - SN-Create-Record
     - SN-Update-Record
     - SN-Execute-Background-Script
   rest:
     - /api/now/table/cmdb_ci
     - /api/now/table/cmdb_rel_ci
-    - /api/now/table/service_ci_assoc
+    - /api/now/table/svc_ci_assoc
     - /api/now/table/cmdb_ci_service
-    - /api/sn_chg_rest/change/ci/{ci_id}/affected
+    - /api/sn_chg_rest/change/{change_sys_id}/ci
   native:
     - Bash
 complexity: advanced
@@ -45,9 +43,9 @@ Impact analysis identifies what will be affected by a change to a CI. This skill
 ## Prerequisites
 
 - **Roles:** `itil`, `change_manager`, or `cmdb_read` access
-- **Access:** cmdb_ci, cmdb_rel_ci, cmdb_ci_service, service_ci_assoc tables
+- **Access:** cmdb_ci, cmdb_rel_ci, cmdb_ci_service, svc_ci_assoc tables
 - **Knowledge:** CMDB relationships, service mapping concepts
-- **Related skills:** Complete `cmdb/relationship-mapping` first
+- **Related skills:** See `relationship-mapping`
 
 ## Procedure
 
@@ -61,7 +59,7 @@ Tool: SN-Query-Table
 Parameters:
   table_name: cmdb_ci
   query: nameLIKEprod-web-01
-  fields: sys_id,name,sys_class_name,operational_status,business_criticality
+  fields: sys_id,name,sys_class_name,operational_status
 ```
 
 **By IP address:**
@@ -77,9 +75,8 @@ Parameters:
 ```
 Tool: SN-List-CmdbCis
 Parameters:
-  ci_class: cmdb_ci_server
-  query: name=prod-web-01
-  fields: sys_id,name,business_criticality,support_group
+  query: sys_class_nameINSTANCEOFcmdb_ci_server^name=prod-web-01
+  fields: sys_id,name,sys_class_name,support_group
 ```
 
 ### Step 2: Map Upstream Impact (What Depends on This CI)
@@ -101,7 +98,7 @@ Tool: SN-Query-Table
 Parameters:
   table_name: cmdb_ci
   query: sys_idIN[comma_separated_parent_ids]
-  fields: sys_id,name,sys_class_name,business_criticality,operational_status
+  fields: sys_id,name,sys_class_name,operational_status
 ```
 
 **Multi-level dependency chain (recursive):**
@@ -132,8 +129,7 @@ Parameters:
             depth: depth,
             sys_id: parentId,
             name: parentCi.name.toString(),
-            class: parentCi.sys_class_name.toString(),
-            criticality: parentCi.business_criticality.toString()
+            class: parentCi.sys_class_name.toString()
           });
           traceUpstream(parentId, depth + 1);
         }
@@ -145,7 +141,7 @@ Parameters:
     gs.info('=== UPSTREAM IMPACT ANALYSIS ===');
     gs.info('Total CIs impacted: ' + impactedCIs.length);
     impactedCIs.forEach(function(ci) {
-      gs.info('Level ' + ci.depth + ': ' + ci.name + ' (' + ci.class + ') - Criticality: ' + ci.criticality);
+      gs.info('Level ' + ci.depth + ': ' + ci.name + ' (' + ci.class + ')');
     });
 ```
 
@@ -157,7 +153,7 @@ Business services are the top of the dependency chain and represent business val
 ```
 Tool: SN-Query-Table
 Parameters:
-  table_name: service_ci_assoc
+  table_name: svc_ci_assoc
   query: ci_id=[ci_sys_id]
   fields: service_id,service_id.name,service_id.operational_status
 ```
@@ -189,10 +185,12 @@ Parameters:
       var ci = new GlideRecord('cmdb_ci');
       if (ci.get(ciId)) {
         if (ci.sys_class_name.toString().indexOf('cmdb_ci_service') !== -1) {
+          var self = new GlideRecord('cmdb_ci_service');
+          self.get(ciId);
           affectedServices.push({
             sys_id: ciId,
             name: ci.name.toString(),
-            criticality: ci.business_criticality.toString(),
+            criticality: self.getValue('busines_criticality'),
             path: path.join(' -> ')
           });
           return;
@@ -200,7 +198,7 @@ Parameters:
       }
 
       // Check direct service associations
-      var assoc = new GlideRecord('service_ci_assoc');
+      var assoc = new GlideRecord('svc_ci_assoc');
       assoc.addQuery('ci_id', ciId);
       assoc.query();
       while (assoc.next()) {
@@ -209,7 +207,7 @@ Parameters:
           affectedServices.push({
             sys_id: svc.sys_id.toString(),
             name: svc.name.toString(),
-            criticality: svc.business_criticality.toString(),
+            criticality: svc.getValue('busines_criticality'),
             path: path.join(' -> ') + ' -> (direct association)'
           });
         }
@@ -244,15 +242,16 @@ Parameters:
 
 CI criticality determines change risk level:
 
+Criticality is recorded on business services, in `cmdb_ci_service.busines_criticality` (spelled with one "s"). A CI inherits the criticality of the services that depend on it.
+
 **Business Criticality Values:**
 
-| Value | Label | Description | Change Risk |
-|-------|-------|-------------|-------------|
-| 1 | Most Critical | Core business operations | Very High |
-| 2 | Critical | Important business functions | High |
-| 3 | Important | Supporting functions | Medium |
-| 4 | Somewhat Important | Non-essential functions | Low |
-| 5 | Non-Critical | Minimal business impact | Very Low |
+| Value | Change Risk |
+|-------|-------------|
+| `1 - most critical` | Very High |
+| `2 - somewhat critical` | High |
+| `3 - less critical` | Medium |
+| `4 - not critical` | Low |
 
 **Calculate aggregate risk:**
 ```
@@ -261,62 +260,44 @@ Parameters:
   description: Calculate change risk score
   script: |
     var targetCiId = 'YOUR_CI_SYS_ID';
-    var impactData = {
-      directCriticality: '',
-      servicesImpacted: 0,
-      criticalServicesImpacted: 0,
-      totalDependentCIs: 0,
-      riskScore: 0
-    };
-
-    // Get target CI criticality
-    var targetCi = new GlideRecord('cmdb_ci');
-    if (targetCi.get(targetCiId)) {
-      impactData.directCriticality = targetCi.business_criticality.toString() || '5';
-    }
-
-    // Count dependent CIs and criticality
     var visited = {};
+    var dependents = 0, services = 0, criticalServices = 0, worst = 4;
+
     function countImpact(ciId) {
       if (visited[ciId]) return;
       visited[ciId] = true;
 
-      var gr = new GlideRecord('cmdb_rel_ci');
-      gr.addQuery('child', ciId);
-      gr.query();
+      var rel = new GlideRecord('cmdb_rel_ci');
+      rel.addQuery('child', ciId);
+      rel.query();
 
-      while (gr.next()) {
-        var parentCi = new GlideRecord('cmdb_ci');
-        if (parentCi.get(gr.parent)) {
-          impactData.totalDependentCIs++;
+      while (rel.next()) {
+        var parentId = rel.getValue('parent');
+        dependents++;
 
-          if (parentCi.sys_class_name.toString().indexOf('service') !== -1) {
-            impactData.servicesImpacted++;
-            if (parseInt(parentCi.business_criticality) <= 2) {
-              impactData.criticalServicesImpacted++;
-            }
-          }
-
-          countImpact(gr.parent.toString());
+        var svc = new GlideRecord('cmdb_ci_service');
+        if (svc.get(parentId)) {
+          services++;
+          var crit = parseInt(svc.getValue('busines_criticality'), 10) || 4;
+          if (crit <= 2) criticalServices++;
+          worst = Math.min(worst, crit);
         }
+
+        countImpact(parentId);
       }
     }
 
     countImpact(targetCiId);
 
     // Calculate risk score (1-10)
-    var critScore = 6 - parseInt(impactData.directCriticality || 5);
-    var svcScore = Math.min(impactData.servicesImpacted * 2, 4);
-    var critSvcScore = impactData.criticalServicesImpacted * 2;
-    impactData.riskScore = Math.min(critScore + svcScore + critSvcScore, 10);
+    var riskScore = Math.min((5 - worst) + Math.min(services * 2, 4) + criticalServices * 2, 10);
 
     gs.info('=== RISK ASSESSMENT ===');
-    gs.info('Direct CI Criticality: ' + impactData.directCriticality);
-    gs.info('Dependent CIs: ' + impactData.totalDependentCIs);
-    gs.info('Services Impacted: ' + impactData.servicesImpacted);
-    gs.info('Critical Services: ' + impactData.criticalServicesImpacted);
-    gs.info('RISK SCORE: ' + impactData.riskScore + '/10');
-    gs.info('Recommendation: ' + (impactData.riskScore >= 7 ? 'CAB REVIEW REQUIRED' : impactData.riskScore >= 4 ? 'Peer Review Recommended' : 'Standard Change Process'));
+    gs.info('Dependent CIs: ' + dependents);
+    gs.info('Services Impacted: ' + services);
+    gs.info('Critical Services: ' + criticalServices);
+    gs.info('RISK SCORE: ' + riskScore + '/10');
+    gs.info('Recommendation: ' + (riskScore >= 7 ? 'CAB REVIEW REQUIRED' : riskScore >= 4 ? 'Peer Review Recommended' : 'Standard Change Process'));
 ```
 
 ### Step 5: Generate Impact Report
@@ -336,7 +317,6 @@ Parameters:
       upstreamImpact: [],
       downstreamImpact: [],
       affectedServices: [],
-      affectedUsers: 0,
       riskLevel: '',
       recommendations: []
     };
@@ -347,7 +327,6 @@ Parameters:
       report.targetCI = {
         name: targetCi.name.toString(),
         class: targetCi.sys_class_name.toString(),
-        criticality: targetCi.business_criticality.getDisplayValue(),
         environment: targetCi.environment.toString(),
         supportGroup: targetCi.support_group.getDisplayValue(),
         location: targetCi.location.getDisplayValue()
@@ -363,8 +342,7 @@ Parameters:
       if (upCi.get(upGr.parent)) {
         report.upstreamImpact.push({
           name: upCi.name.toString(),
-          class: upCi.sys_class_name.toString(),
-          criticality: upCi.business_criticality.getDisplayValue()
+          class: upCi.sys_class_name.toString()
         });
       }
     }
@@ -384,7 +362,7 @@ Parameters:
     }
 
     // Services
-    var svcAssoc = new GlideRecord('service_ci_assoc');
+    var svcAssoc = new GlideRecord('svc_ci_assoc');
     svcAssoc.addQuery('ci_id', targetCiId);
     svcAssoc.query();
     while (svcAssoc.next()) {
@@ -392,24 +370,14 @@ Parameters:
       if (svc.get(svcAssoc.service_id)) {
         report.affectedServices.push({
           name: svc.name.toString(),
-          criticality: svc.business_criticality.getDisplayValue()
+          criticality: svc.getValue('busines_criticality')
         });
       }
     }
 
-    // Estimate affected users (if service has user_base field)
-    report.affectedServices.forEach(function(svc) {
-      var svcGr = new GlideRecord('cmdb_ci_service');
-      svcGr.addQuery('name', svc.name);
-      svcGr.query();
-      if (svcGr.next() && svcGr.user_base) {
-        report.affectedUsers += parseInt(svcGr.user_base) || 0;
-      }
-    });
-
     // Risk level
     var criticalCount = report.affectedServices.filter(function(s) {
-      return s.criticality === 'Most Critical' || s.criticality === 'Critical';
+      return parseInt(s.criticality, 10) <= 2;
     }).length;
 
     if (criticalCount > 0 || report.upstreamImpact.length > 10) {
@@ -451,8 +419,7 @@ Parameters:
   sys_id: [change_sys_id]
   data:
     impact: 2  # 1=High, 2=Medium, 3=Low
-    risk: "Medium"
-    business_duration: "4 hours"
+    risk: 3  # 1=Very High, 2=High, 3=Moderate, 4=Low
     justification: "Impact analysis shows 5 dependent services, 2 critical"
 ```
 
@@ -463,8 +430,8 @@ Parameters:
 | Find CI | SN-Query-Table, SN-List-CmdbCis | GET /cmdb_ci |
 | Query relationships | SN-Query-Table | GET /cmdb_rel_ci |
 | Find services | SN-Query-Table | GET /cmdb_ci_service |
-| Service associations | SN-Query-Table | GET /service_ci_assoc |
-| Complex analysis | SN-Execute-Background-Script | POST /api/sn_chg_rest |
+| Service associations | SN-Query-Table | GET /svc_ci_assoc |
+| Complex analysis | SN-Execute-Background-Script | N/A |
 | Link to change | SN-Create-Record | POST /task_ci |
 
 ## Best Practices
@@ -480,7 +447,7 @@ Parameters:
 
 | Criteria | Low (1 pt) | Medium (2 pt) | High (3 pt) |
 |----------|-----------|---------------|-------------|
-| CI Criticality | Non-critical | Important | Critical/Most Critical |
+| Service Criticality | 3 or 4 | 2 | 1 |
 | Services Affected | 0-1 | 2-5 | 6+ |
 | Critical Services | 0 | 1 | 2+ |
 | User Impact | <100 | 100-1000 | 1000+ |
@@ -497,22 +464,22 @@ Parameters:
 
 **Symptom:** CI shows zero upstream impact but is clearly used by services
 **Cause:** Missing relationships in CMDB
-**Solution:** Review and create missing relationships using `cmdb/relationship-mapping` skill
+**Solution:** Review and create missing relationships using `relationship-mapping` skill
 
 ### Service Not Appearing in Impact
 
 **Symptom:** Known business service doesn't show as impacted
-**Cause:** Missing service_ci_assoc record or relationship
+**Cause:** Missing svc_ci_assoc record or relationship
 **Solution:**
-1. Check `service_ci_assoc` for direct association
+1. Check `svc_ci_assoc` for direct association
 2. Check `cmdb_rel_ci` for relationship chain
 3. Create missing associations
 
 ### Risk Score Seems Too Low
 
 **Symptom:** Critical infrastructure shows low risk score
-**Cause:** Business criticality not set on CIs
-**Solution:** Update `business_criticality` field on CIs before analysis
+**Cause:** Business criticality not set on services
+**Solution:** Update `busines_criticality` on the affected services before analysis
 
 ### Recursive Query Times Out
 
@@ -530,9 +497,9 @@ Tool: SN-Query-Table
 Parameters:
   table_name: cmdb_ci_server
   query: name=prod-db-01
-  fields: sys_id,name,business_criticality
+  fields: sys_id,name,sys_class_name
 
-# Result: sys_id = abc123, criticality = 2 (Critical)
+# Result: sys_id = abc123
 
 # 2. Find what runs on this server
 Tool: SN-Query-Table
@@ -555,14 +522,14 @@ Parameters:
 # 4. Find affected services
 Tool: SN-Query-Table
 Parameters:
-  table_name: service_ci_assoc
+  table_name: svc_ci_assoc
   query: ci_id.nameLIKEPortal^ORci_id.nameLIKEERP
-  fields: service_id.name,service_id.business_criticality
+  fields: service_id.name,service_id.busines_criticality
 
 # Result:
-#   - Customer Service (Critical)
-#   - HR Services (Important)
-#   - Finance Operations (Most Critical)
+#   - Customer Service (2 - somewhat critical)
+#   - HR Services (3 - less critical)
+#   - Finance Operations (1 - most critical)
 
 # CONCLUSION: HIGH RISK - 3 services affected, 2 critical
 ```
@@ -575,9 +542,8 @@ Parameters:
 # 1. Get application CI
 Tool: SN-List-CmdbCis
 Parameters:
-  ci_class: cmdb_ci_appl
-  query: name=Portal Frontend
-  fields: sys_id,business_criticality,support_group
+  query: sys_class_name=cmdb_ci_appl^name=Portal Frontend
+  fields: sys_id,name,support_group
 
 # 2. Run full impact analysis script (from Step 5)
 # This returns structured JSON with:
@@ -593,7 +559,7 @@ Parameters:
   sys_id: CHG0012345_sys_id
   data:
     impact: 2
-    risk: "Medium"
+    risk: 3
     justification: |
       Impact Analysis Results:
       - 1 Business Service Affected: Customer Portal
@@ -604,10 +570,10 @@ Parameters:
 
 ## Related Skills
 
-- `cmdb/relationship-mapping` - Creating and validating relationships
-- `cmdb/ci-discovery` - CI creation and classification
-- `cmdb/data-quality` - Ensuring CMDB accuracy for reliable impact analysis
-- `itsm/change-management` - Change request workflows
+- `relationship-mapping` - Creating and validating relationships
+- `ci-discovery` - CI creation and classification
+- `data-quality` - Ensuring CMDB accuracy for reliable impact analysis
+- `change-management` - Change request workflows
 
 ## References
 

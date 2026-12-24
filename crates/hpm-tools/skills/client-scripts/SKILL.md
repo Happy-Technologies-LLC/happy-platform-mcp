@@ -1,7 +1,7 @@
 ---
 name: client-scripts
-version: 1.0.2
-description: Complete guide to ServiceNow client script development including onLoad, onChange, onSubmit, onCellEdit types, g_form API, GlideAjax server calls, and performance optimization
+version: 1.0.4
+description: "Use when writing or debugging ServiceNow client scripts: onLoad, onChange, onSubmit and onCellEdit, the g_form API, GlideAjax server calls, and form performance."
 author: Happy Technologies LLC
 tags: [development, client-scripts, scripting, client-side, forms, g-form, glide-ajax, mobile]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -46,7 +46,7 @@ This skill covers comprehensive client script development in ServiceNow:
 - **Roles:** `client_script_admin` or `admin`
 - **Access:** sys_script_client, sys_ui_script tables
 - **Knowledge:** JavaScript fundamentals, ServiceNow form architecture
-- **Related Skills:** `catalog/ui-policies` for simpler show/hide/mandatory logic
+- **Related Skills:** `ui-policies` for simpler show/hide/mandatory logic
 
 ## Understanding Client Scripts
 
@@ -86,10 +86,9 @@ This skill covers comprehensive client script development in ServiceNow:
 
 ```
 Form Load Sequence:
-1. UI Policies (on load = true) evaluate
+1. Server builds the form (ACLs, default values, display business rules)
 2. onLoad Client Scripts execute (by order)
-3. Default values applied
-4. Field-level ACLs applied
+3. UI Policies (on load = true) apply, after client scripts
 
 Field Change Sequence:
 1. onChange Client Script for field executes
@@ -124,7 +123,7 @@ Parameters:
 
         // Hide fields for new records
         if (g_form.isNewRecord()) {
-          g_form.setDisplay('resolution_notes', false);
+          g_form.setDisplay('close_notes', false);
           g_form.setDisplay('resolved_by', false);
         }
 
@@ -140,7 +139,7 @@ Parameters:
 | Value | Meaning |
 |-------|---------|
 | 0 | Desktop |
-| 1 | Mobile/Service Portal |
+| 1 | Mobile/Service Portal (and configurable workspaces) |
 | 10 | Both Desktop and Mobile |
 
 #### Step 1.2: Create an onChange Script
@@ -154,7 +153,7 @@ Parameters:
     name: "Category Sets Subcategory Options"
     table: incident
     type: onChange
-    field_name: category
+    field: category
     script: |
       function onChange(control, oldValue, newValue, isLoading, isTemplate) {
         // Skip if loading form or using template
@@ -165,11 +164,12 @@ Parameters:
         // Clear dependent field when parent changes
         g_form.clearValue('subcategory');
 
-        // Set subcategory based on category
+        // Set the group based on category. Reference fields take a sys_id
+        // (plus display value), not a name; here a display business rule supplies it.
         if (newValue == 'hardware') {
-          g_form.setValue('assignment_group', 'Hardware Support');
+          g_form.setValue('assignment_group', g_scratchpad.hardwareGroupId, 'Hardware');
         } else if (newValue == 'software') {
-          g_form.setValue('assignment_group', 'Software Support');
+          g_form.setValue('assignment_group', g_scratchpad.softwareGroupId, 'Software');
         }
       }
     active: true
@@ -207,7 +207,7 @@ Parameters:
         // Validate short description length
         if (shortDesc.length < 10) {
           g_form.addErrorMessage('Short description must be at least 10 characters.');
-          g_form.flash('short_description', '#FF0000', 0);
+          g_form.flash('incident.short_description', '#FF0000', 0);
           return false;  // Prevent submission
         }
 
@@ -243,18 +243,18 @@ Parameters:
     name: "Validate Priority Change in List"
     table: incident
     type: onCellEdit
+    field: priority
     script: |
       function onCellEdit(sysIDs, table, oldValues, newValue, callback) {
         // sysIDs: array of selected record sys_ids
         // oldValues: array of previous values
         // newValue: the new value being set
         // callback: must be called to complete the edit
-
-        var priority = g_form.getValue('priority');
+        // g_form is not available in the list editor
 
         // Prevent bulk P1 changes
         if (newValue == '1' && sysIDs.length > 1) {
-          g_form.addErrorMessage('Cannot bulk change to P1. Edit records individually.');
+          alert('Cannot bulk change to P1. Edit records individually.');
           callback(false);  // Cancel edit
           return;
         }
@@ -346,7 +346,7 @@ g_form.hideFieldMsg('field_name');                             // Clear field me
 g_form.hideAllFieldMsgs();                                     // Clear all field messages
 
 // Visual highlighting
-g_form.flash('field_name', '#FF0000', 0);      // Flash red (color, count; 0=once)
+g_form.flash('table_name.field_name', '#FF0000', 0);  // Duration: 2=1s, 0=2s, -2=3s, -4=4s
 ```
 
 #### Step 2.4: Section and Related List Control
@@ -382,9 +382,6 @@ var hasAnyRole = g_user.hasRoles();                 // Has any role
 
 // Client data (set in business rules)
 var customData = g_user.getClientData('custom_key');
-
-// Preferences
-var pref = g_user.getPreference('preference_name');
 ```
 
 **Setting Client Data from Server (Business Rule):**
@@ -402,7 +399,7 @@ g_scratchpad passes data from server to client during form load:
 
 **Server-Side (Display Business Rule):**
 ```javascript
-// Type: display, When: before
+// When: display
 // Set scratchpad values for client access
 g_scratchpad.isVip = current.caller_id.vip == true;
 g_scratchpad.callerCompany = current.caller_id.company.name.toString();
@@ -444,6 +441,8 @@ Parameters:
     api_name: IncidentAjaxUtils
     client_callable: true
     script: |
+      // Client-callable: any signed-in user can call these methods with any
+      // parameter, so read with GlideRecordSecure to enforce ACLs.
       var IncidentAjaxUtils = Class.create();
       IncidentAjaxUtils.prototype = Object.extendsObject(AbstractAjaxProcessor, {
 
@@ -452,7 +451,7 @@ Parameters:
           var userId = this.getParameter('sysparm_user_id');
           var result = {};
 
-          var user = new GlideRecord('sys_user');
+          var user = new GlideRecordSecure('sys_user');
           if (user.get(userId)) {
             result.name = user.name.toString();
             result.email = user.email.toString();
@@ -471,7 +470,7 @@ Parameters:
           var priority = this.getParameter('sysparm_priority');
           var result = { valid: true, message: '' };
 
-          var group = new GlideRecord('sys_user_group');
+          var group = new GlideRecordSecure('sys_user_group');
           if (group.get(groupId)) {
             // Check if group handles this priority
             var canHandleP1 = group.u_handles_critical == true;
@@ -503,9 +502,14 @@ Parameters:
           return count.toString();
         },
 
+        // Without isPublic(), guests can call this class unless
+        // glide.script.ccsi.ispublic is false
+        isPublic: function() {
+          return false;
+        },
+
         type: 'IncidentAjaxUtils'
       });
-    access: public
     active: true
 ```
 
@@ -629,50 +633,29 @@ function onLoad() {
 }
 ```
 
-#### Step 5.2: Use Conditions Wisely
+#### Step 5.2: Guard Early
+
+Client scripts have no condition field that the platform evaluates. Return early
+inside the script, or use a UI Policy (which does have conditions) when the logic
+is only show, hide, mandatory or read-only.
 
 ```javascript
-// BAD - Script runs for every incident
 function onLoad() {
-  if (g_form.getValue('priority') == '1') {
-    // Logic only needed for P1
+  if (g_form.getValue('priority') != '1') {
+    return;
   }
+  g_form.addInfoMessage('Critical incident - expedited handling required');
 }
-
-// BETTER - Use script condition in client script record
-// Condition: priority=1
-function onLoad() {
-  // Only runs when priority is 1
-  // No condition check needed in script
-}
-```
-
-**Set Condition in Client Script Record:**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_script_client
-  data:
-    name: "P1 Special Handling"
-    table: incident
-    type: onLoad
-    condition: "priority=1"
-    script: |
-      function onLoad() {
-        // Only executes when condition matches
-        g_form.addInfoMessage('Critical incident - expedited handling required');
-      }
-    active: true
 ```
 
 #### Step 5.3: Debounce Rapid Changes
 
 ```javascript
-// BAD - Ajax call on every keystroke
+// onChange fires when the field value changes (on leaving a text field), not
+// on each keystroke. Repeated changes still send one call each.
 function onChange(control, oldValue, newValue, isLoading, isTemplate) {
   if (isLoading) return;
 
-  // Fires on every character typed!
   var ga = new GlideAjax('SearchUtils');
   ga.addParam('sysparm_name', 'search');
   ga.addParam('sysparm_query', newValue);
@@ -784,10 +767,11 @@ Tool: SN-Create-Record
 Parameters:
   table_name: sys_ui_script
   data:
-    name: "SP Incident Form Handler"
+    script_name: "SPIncidentFormHandler"
     script: |
       // Service Portal UI Script
-      // Runs in the Service Portal context
+      // Runs in the Service Portal context. Portal pages load it only through a
+      // theme or widget dependency (JS include), not through the global flag.
 
       function spIncidentFormInit() {
         // Use $scope for Angular integration
@@ -881,7 +865,7 @@ Tool: SN-Query-Table
 Parameters:
   table_name: sys_script_client
   query: table=incident^active=true
-  fields: sys_id,name,type,field_name,order,condition,ui_type
+  fields: sys_id,name,type,field,order,ui_type
   limit: 50
 ```
 
@@ -890,9 +874,8 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_script_client
-  query: table=incident^active=true^type=onLoad
-  fields: name,order,condition
-  order_by: order
+  query: table=incident^active=true^type=onLoad^ORDERBYorder
+  fields: name,order
   limit: 50
 ```
 
@@ -939,10 +922,10 @@ function onChange(control, oldValue, newValue, isLoading, isTemplate) {
   // State = Resolved (6) requires resolution notes
   var isResolved = (newValue == '6');
 
-  g_form.setMandatory('resolution_code', isResolved);
-  g_form.setMandatory('resolution_notes', isResolved);
-  g_form.setDisplay('resolution_code', isResolved);
-  g_form.setDisplay('resolution_notes', isResolved);
+  g_form.setMandatory('close_code', isResolved);
+  g_form.setMandatory('close_notes', isResolved);
+  g_form.setDisplay('close_code', isResolved);
+  g_form.setDisplay('close_notes', isResolved);
 
   if (isResolved) {
     g_form.addInfoMessage('Please provide resolution details.');
@@ -1057,7 +1040,7 @@ function onLoad() {
 
 // GOOD - Use g_form API
 function onLoad() {
-  g_form.flash('short_description', '#FFFF00', 3);
+  g_form.flash('incident.short_description', '#FFFF00', 0);
   g_form.setDisplay('priority', false);
 }
 ```
@@ -1129,7 +1112,7 @@ function onLoad() {
 - **Minimize Server Calls:** Use g_scratchpad, batch GlideAjax, cache results
 - **Handle isLoading:** Always check in onChange to avoid initialization issues
 - **Return Values:** onSubmit must return true/false explicitly
-- **Use Script Conditions:** Filter execution at the platform level
+- **Guard Early:** Client scripts have no condition field; return early, or use a UI policy when a condition is enough
 - **Avoid DOM Access:** Use g_form API for cross-platform compatibility
 - **Error Handling:** Wrap risky code in try-catch blocks
 - **Console Logging:** Use for development, remove in production
@@ -1143,7 +1126,7 @@ function onLoad() {
 **Symptom:** No console output, form unchanged
 **Causes:**
 1. Script inactive
-2. Condition not matched
+2. View or "inherited" setting does not match the form
 3. ui_type mismatch (desktop vs mobile)
 4. JavaScript syntax error
 
@@ -1152,17 +1135,17 @@ function onLoad() {
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_script_client
-  query: table=incident^name=*my script*
-  fields: name,active,condition,ui_type
+  query: table=incident^nameLIKEmy script
+  fields: name,active,view,ui_type
 ```
 
-Check active=true, verify condition, check ui_type matches your environment.
+Check active=true, verify the view, check ui_type matches your environment.
 
 ### onChange Not Firing
 
 **Symptom:** Changing field value doesn't trigger script
 **Causes:**
-1. field_name doesn't match actual field
+1. The record's `field` value doesn't match the field being changed
 2. isLoading/isTemplate not handled
 3. Script error before reaching logic
 
@@ -1219,11 +1202,11 @@ Verify client_callable=true. Check System Logs for server errors.
 
 ## Related Skills
 
-- `catalog/ui-policies` - No-code show/hide/mandatory
-- `admin/script-execution` - Server-side script patterns
-- `development/business-rules` - Server-side form processing
-- `development/script-includes` - Reusable server functions
-- `admin/script-sync` - Local development workflow
+- `ui-policies` - No-code show/hide/mandatory
+- `script-execution` - Server-side script patterns
+- `business-rules` - Server-side form processing
+- `script-includes` - Reusable server functions
+- `script-sync` - Local development workflow
 
 ## References
 

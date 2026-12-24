@@ -1,7 +1,7 @@
 ---
 name: update-set-management
-version: 1.0.1
-description: Complete update set lifecycle management - creation, tracking, validation, and deployment
+version: 1.0.3
+description: Create, track, move, and validate update sets. Use before making configuration changes, or when changes landed in the wrong update set or must go to another instance.
 author: Happy Technologies LLC
 tags: [admin, update-set, deployment, migration, development]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -15,7 +15,8 @@ tools:
     - SN-Inspect-Update-Set
     - SN-Move-Records-To-Update-Set
     - SN-Clone-Update-Set
-    - SN-Execute-Background-Script
+    - SN-Update-Record
+    - SN-Upsert-Records
   rest:
     - /api/now/table/sys_update_set
     - /api/now/table/sys_update_xml
@@ -45,6 +46,8 @@ Update sets are the foundation of ServiceNow configuration management. This skil
 
 - **Roles:** `admin` or `update_set_admin`
 - **Access:** sys_update_set and sys_update_xml tables
+- **Server:** Happy Platform MCP 7.3.1 or later for `SN-Upsert-Records`. If the tool is not listed, say so; do not
+  replace it with a background script without approval.
 - **Environment:** Development or test instance (never create update sets in production)
 
 ## Procedure
@@ -74,7 +77,7 @@ Parameters:
       - Custom catalog items
       - Portal widgets
       - Service catalog categories"
-    application: [app_sys_id]  # For scoped apps
+    application: <app_sys_id>  # For scoped apps
     state: in progress
 ```
 
@@ -98,7 +101,7 @@ Make your new update set active so changes are captured.
 ```
 Tool: SN-Set-Update-Set
 Parameters:
-  update_set_sys_id: [sys_id from step 1]
+  update_set_sys_id: <sys_id from step 1>
 ```
 
 **Verification:**
@@ -109,9 +112,11 @@ Tool: SN-Get-Current-Update-Set
 Expected response:
 ```json
 {
-  "name": "PROJ123-FEAT-CustomerPortal-v1",
-  "sys_id": "abc123...",
-  "state": "in progress"
+  "result": {
+    "name": "PROJ123-FEAT-CustomerPortal-v1 [Global]",
+    "value": "abc123...",
+    "sys_id": "abc123..."
+  }
 }
 ```
 
@@ -130,7 +135,7 @@ Now make your configuration changes. All customizations will be captured:
 - Scheduled Jobs
 
 **NOT Automatically Captured:**
-- Data records (use Data Preservers)
+- Data records (export them as XML, or deploy them with `SN-Upsert-Records`)
 - User records
 - Group memberships
 - Some system properties
@@ -143,7 +148,7 @@ Periodically check what's being captured.
 ```
 Tool: SN-Inspect-Update-Set
 Parameters:
-  update_set_sys_id: [your_update_set_sys_id]
+  update_set: <your_update_set_sys_id>
 ```
 
 **Or query directly:**
@@ -151,46 +156,40 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_update_xml
-  query: update_set=[your_update_set_sys_id]
-  fields: name,type,action,sys_created_on
+  query: update_set=<your_update_set_sys_id>
+  fields: target_name,type,action,sys_created_on
   limit: 100
 ```
 
 **Expected Output:**
-| Name | Type | Action | Created |
-|------|------|--------|---------|
-| My Business Rule | sys_script | INSERT | 2026-02-06 |
-| Incident Form | sys_ui_policy | INSERT | 2026-02-06 |
+| Target name | Type | Action | Created |
+|-------------|------|--------|---------|
+| My Business Rule | Business Rule | INSERT_OR_UPDATE | 2026-02-06 |
+| Hide closure fields | UI Policy | INSERT_OR_UPDATE | 2026-02-06 |
 
 ### Step 5: Handle Records in Wrong Update Set
 
 If records accidentally went to Default or wrong update set:
 
-**Using MCP:**
-```
-Tool: SN-Move-Records-To-Update-Set
-Parameters:
-  source_update_set: Default  # or sys_id
-  target_update_set: [your_update_set_sys_id]
-  query: sys_created_onONToday@javascript:gs.beginningOfToday()@javascript:gs.endOfToday()
-```
-
-**Manual Method:**
+**Using MCP:** find the records, then move them by sys_id (at most 200 per call):
 ```
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_update_xml
-  query: update_set=[wrong_set_sys_id]^sys_created_onONToday
-  fields: sys_id,name,type
+  query: update_set=<wrong_set_sys_id>^sys_created_by=<your_user_name>^sys_created_on>=javascript:gs.beginningOfToday()
+  fields: sys_id,target_name,type
 
-# Then for each record:
-Tool: SN-Update-Record
+Tool: SN-Move-Records-To-Update-Set
 Parameters:
-  table_name: sys_update_xml
-  sys_id: [record_sys_id]
-  data:
-    update_set: [correct_update_set_sys_id]
+  update_set_id: <correct_update_set_sys_id>
+  record_sys_ids:
+    - <record_sys_id_1>
+    - <record_sys_id_2>
 ```
+
+**Do not move by `time_range` on a shared instance.** It moves every matching record, whoever created it, from every
+update set with the name in `source_update_set` (each scope has its own `Default`), and has no dry run. Use the query
+above and move by sys_id.
 
 ### Step 6: Complete the Update Set
 
@@ -201,7 +200,7 @@ When development is complete, mark as complete:
 Tool: SN-Update-Record
 Parameters:
   table_name: sys_update_set
-  sys_id: [your_update_set_sys_id]
+  sys_id: <your_update_set_sys_id>
   data:
     state: complete
     description: "COMPLETED: [original description]
@@ -225,8 +224,8 @@ Before exporting to higher environments:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_update_xml
-  query: update_set=[sys_id]^type=sys_script^actionINinsert,update
-  fields: name,payload
+  query: update_set=<update_set_sys_id>^type=Business Rule^action=INSERT_OR_UPDATE
+  fields: target_name,payload
 ```
 
 **Validation Checklist:**
@@ -251,17 +250,19 @@ Navigate to the update set → Related Links → Export to XML
 ## Update Set States
 
 ```
-┌─────────────┐     ┌──────────┐     ┌───────────┐
-│ In Progress │────►│ Complete │────►│ Exported  │
-│   (build)   │     │ (ready)  │     │ (shipped) │
-└─────────────┘     └──────────┘     └───────────┘
-                          │
-                          ▼
-                    ┌──────────┐
-                    │ Ignore   │
-                    │ (voided) │
-                    └──────────┘
+┌─────────────┐     ┌──────────┐
+│ In Progress │────►│ Complete │
+│   (build)   │     │ (ready)  │
+└─────────────┘     └──────────┘
+       │
+       ▼
+  ┌──────────┐
+  │  Ignore  │
+  │ (voided) │
+  └──────────┘
 ```
+
+Exporting a completed set does not change its state.
 
 ## Tool Usage Summary
 
@@ -298,7 +299,7 @@ Tool: SN-Get-Current-Update-Set
 
 **Cause:** Record type not tracked or created before setting update set
 **Solution:**
-1. Check if record type is tracked (sys_update_set_source)
+1. Check that the table is tracked: its collection entry in `sys_dictionary` has the `update_synch=true` attribute
 2. Manually add using "Add to Update Set" related link
 
 ### Conflicts During Commit
@@ -320,9 +321,9 @@ Tool: SN-Get-Current-Update-Set
 
 ## Related Skills
 
-- `admin/deployment-workflow` - Full deployment process
-- `admin/application-scope` - Scoped application best practices
-- `itsm/change-management` - Change process for deployments
+- `deployment-workflow` - Full deployment process
+- `application-scope` - Scoped application best practices
+- `change-management` - Change process for deployments
 
 ## References
 

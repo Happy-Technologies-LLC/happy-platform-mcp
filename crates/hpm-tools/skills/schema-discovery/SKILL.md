@@ -1,12 +1,12 @@
 ---
 name: schema-discovery
-version: 1.0.1
-description: Explore and understand ServiceNow table schemas, field definitions, and relationships
+version: 1.0.2
+description: Explore table schemas, fields, and relationships. Use when you need field names, types, choice values, or references before querying or scripting an unfamiliar table.
 author: Happy Technologies LLC
 tags: [admin, schema, tables, discovery, metadata, development]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
 tools:
-  mcp: [SN-Get-Table-Schema, SN-List-Available-Tables, SN-Discover-Table-Schema, SN-Explain-Field]
+  mcp: [SN-Get-Table-Schema, SN-List-Available-Tables, SN-Discover-Table-Schema, SN-Explain-Field, SN-Query-Table]
   rest: [/api/now/table/sys_dictionary, /api/now/table/sys_db_object, /api/now/table/sys_documentation]
   native: [Bash, Read]
 complexity: intermediate
@@ -43,13 +43,14 @@ Parameters:
   category: core_itsm
 ```
 
-Available categories:
-- `core_itsm` - Incident, Problem, Change, Request
+The tool lists the server's built-in set of common tables, not every table on the instance. Available categories:
+- `core_itsm` - Incident, Change, Problem and their tasks
 - `cmdb` - Configuration Management Database tables
-- `service_catalog` - Catalog items, variables, requests
-- `security` - Users, groups, roles, ACLs
-- `system` - System properties, scheduled jobs, update sets
-- `custom` - Custom application tables (x_* prefix)
+- `service_catalog` - Catalog items, categories, requests, requested items
+- `platform` - Users, groups, dictionary, system properties
+- `all` (or no category) - Every built-in table
+
+For custom or other tables, query `sys_db_object` with `SN-Query-Table`.
 
 **If using REST API:**
 ```bash
@@ -59,11 +60,13 @@ GET /api/now/table/sys_db_object?sysparm_query=super_class.name=task^ORsuper_cla
 **Decision Points:**
 - If looking for ITSM tables → Use category `core_itsm`
 - If exploring CMDB → Use category `cmdb`
-- If working on custom app → Use category `custom` or query by scope prefix
+- If working on custom app → Query `sys_db_object` by scope prefix
 
 ### Step 2: Get Table Schema
 
-Once you identify the table, retrieve its complete schema including all fields, types, and configurations.
+Once you identify the table, retrieve its schema.
+
+For common built-in tables `SN-Get-Table-Schema` returns a short cached summary (label, key and display fields, required and common fields). For other tables it reads the dictionary and returns the fields defined on that table only, not inherited ones; a table that does not exist returns an empty field list, not an error. Use `SN-Discover-Table-Schema` (Step 3) or `sys_dictionary` when you need every field with its type.
 
 **If using MCP tools:**
 ```
@@ -91,7 +94,7 @@ GET /api/now/table/sys_dictionary?sysparm_query=name=incident^internal_type!=col
 
 ### Step 3: Deep Schema Discovery with Relationships
 
-For complex integrations, discover the full relationship map including parent tables, child tables, and reference chains.
+For complex integrations, map the table's fields, references, and parent table.
 
 **If using MCP tools:**
 ```
@@ -99,8 +102,9 @@ Tool: SN-Discover-Table-Schema
 Parameters:
   table_name: incident
   include_relationships: true
-  depth: 2
 ```
+
+The result covers the fields defined on that table only. `super_class` is the parent table's sys_id: look it up in `sys_db_object` and run the tool again on the parent (`task` for `incident`) to see inherited fields such as `assigned_to`, `priority`, and `state`.
 
 **If using REST API:**
 ```bash
@@ -150,25 +154,22 @@ For unfamiliar fields, get detailed documentation including usage examples and b
 ```
 Tool: SN-Explain-Field
 Parameters:
-  table_name: incident
-  field_name: impact
+  table: task
+  field: impact
 ```
+
+Pass the table that defines the field: `impact` is defined on `task`, so asking for `incident.impact` returns "not found".
 
 **If using REST API:**
 ```bash
 # Get field definition
-GET /api/now/table/sys_dictionary?sysparm_query=name=incident^element=impact&sysparm_fields=element,column_label,internal_type,comments,hint
+GET /api/now/table/sys_dictionary?sysparm_query=name=task^element=impact&sysparm_fields=element,column_label,internal_type,comments
 
 # Get field documentation
-GET /api/now/table/sys_documentation?sysparm_query=name=incident^element=impact&sysparm_fields=text,short_description
+GET /api/now/table/sys_documentation?sysparm_query=name=task^element=impact&sysparm_fields=label,hint,help
 ```
 
-**Documentation Includes:**
-- Field purpose and business meaning
-- Valid values (for choice fields)
-- Related fields and dependencies
-- Common use cases
-- API behavior notes
+**The tool returns:** label, type, maximum length, mandatory and read-only flags, and dictionary comments. It does not return choice values; read those from `sys_choice` (Step 6).
 
 ### Step 6: Explore Choice Values
 
@@ -185,7 +186,7 @@ Parameters:
 
 **If using REST API:**
 ```bash
-GET /api/now/table/sys_choice?sysparm_query=name=incident^element=state&sysparm_fields=value,label,sequence&sysparm_orderby=sequence
+GET /api/now/table/sys_choice?sysparm_query=name=incident^element=state^ORDERBYsequence&sysparm_fields=value,label,sequence
 ```
 
 **Common Choice Tables:**
@@ -229,7 +230,7 @@ Create a schema reference document for your development work.
 - assignment_group -> sys_user_group
 - caller_id -> sys_user
 - cmdb_ci -> cmdb_ci
-- problem_id -> problem
+- parent_incident -> incident
 ```
 
 ## Tool Usage
@@ -239,9 +240,9 @@ Create a schema reference document for your development work.
 | Tool | Purpose | When to Use |
 |------|---------|-------------|
 | `SN-List-Available-Tables` | List tables by category | Starting exploration |
-| `SN-Get-Table-Schema` | Get field definitions | Understanding table structure |
-| `SN-Discover-Table-Schema` | Deep relationship discovery | Complex integrations |
-| `SN-Explain-Field` | Get field documentation | Unfamiliar fields |
+| `SN-Get-Table-Schema` | Table summary or own fields | First look at a table |
+| `SN-Discover-Table-Schema` | Fields with types, references | Complex integrations |
+| `SN-Explain-Field` | One field's definition | Unfamiliar fields |
 | `SN-Query-Table` | Query sys_choice, sys_dictionary | Custom schema queries |
 
 ### REST API (ChatGPT/Other)
@@ -276,13 +277,12 @@ Create a schema reference document for your development work.
 
 **Symptom:** Expected field not appearing in schema results
 **Cause:** Field may be on parent table, not child table
-**Solution:** Query parent table or use SN-Discover-Table-Schema with depth parameter
+**Solution:** Run SN-Discover-Table-Schema on the parent table
 
 ```
 Tool: SN-Discover-Table-Schema
 Parameters:
-  table_name: incident
-  include_parent_fields: true
+  table_name: task
 ```
 
 ### Common Issue 2: Permission Denied on sys_dictionary
@@ -292,29 +292,28 @@ Parameters:
 **Solution:** Request appropriate role or use table-specific endpoints
 
 ```bash
-# Alternative: Use table API with schema
+# Alternative: read one record to see field names with stored and display values
 GET /api/now/table/incident?sysparm_limit=1&sysparm_display_value=all
-# Response headers include field metadata
 ```
 
 ### Common Issue 3: Reference Field Shows sys_id Not Value
 
 **Symptom:** Reference fields return sys_id instead of display value
-**Cause:** Not using sysparm_display_value parameter
-**Solution:** Add display_value parameter to query
+**Cause:** The Table API returns stored values unless asked for display values
+**Solution:** Dot-walk to the referenced record's display field (REST calls can also use `sysparm_display_value=true`)
 
 ```
 Tool: SN-Query-Table
 Parameters:
   table_name: incident
-  display_value: all
+  fields: number,assigned_to.name,assignment_group.name
 ```
 
 ### Common Issue 4: Choice Values Not Found
 
 **Symptom:** sys_choice returns empty for a choice field
-**Cause:** Field uses choice set or is defined differently
-**Solution:** Check sys_choice_set or query with dependent value
+**Cause:** The choices are defined on a parent table (for example `name=task`), use a choice set, or depend on another field
+**Solution:** Query the parent table's name, check sys_choice_set, or query with the dependent value
 
 ```
 Tool: SN-Query-Table
@@ -333,71 +332,63 @@ Tool: SN-List-Available-Tables
 Parameters:
   category: cmdb
 
-# Result: Lists cmdb_ci, cmdb_ci_computer, cmdb_ci_server, etc.
+# Result: Lists cmdb_ci, cmdb_ci_computer, cmdb_ci_server, cmdb_rel_ci
 
-# Step 2: Get cmdb_ci_computer schema
-Tool: SN-Get-Table-Schema
+# Step 2: Get cmdb_ci_computer's own fields
+Tool: SN-Discover-Table-Schema
 Parameters:
   table_name: cmdb_ci_computer
 
-# Result:
-Fields:
+# Result includes:
 - cpu_core_count (integer)
 - cpu_count (integer)
-- cpu_speed (float)
-- disk_space (float)
+- cpu_speed (decimal)
+- disk_space (decimal)
 - ram (integer)
 - os (string)
 - os_version (string)
 - serial_number (string)
-- [inherited from cmdb_ci: name, ip_address, manufacturer, etc.]
+# Inherited fields (name, ip_address, manufacturer, etc.) are on cmdb_ci and its parents
 
 # Step 3: Understand OS field
 Tool: SN-Explain-Field
 Parameters:
-  table_name: cmdb_ci_computer
-  field_name: os
+  table: cmdb_ci_computer
+  field: os
 
-# Result:
-- Type: String
-- Label: Operating System
-- Description: Operating system name
-- Common values: Windows, Linux, macOS
-- Related field: os_version
+# Result: label, type (string), max length, mandatory, read-only, comments
 ```
 
 ### Example 2: Map Incident Reference Relationships
 
 ```
-# Discover all relationships from incident table
+# Incident's own reference fields
 Tool: SN-Discover-Table-Schema
 Parameters:
   table_name: incident
   include_relationships: true
-  depth: 2
 
-# Result:
-Table: incident
-Extends: task
+# Result includes: caller_id -> sys_user, resolved_by -> sys_user,
+# reopened_by -> sys_user, parent_incident -> incident
 
-Reference Fields:
-- assigned_to -> sys_user
-  - sys_user.manager -> sys_user (depth 2)
-  - sys_user.department -> cmn_department (depth 2)
-- assignment_group -> sys_user_group
-  - sys_user_group.manager -> sys_user (depth 2)
-  - sys_user_group.parent -> sys_user_group (depth 2)
-- caller_id -> sys_user
-- cmdb_ci -> cmdb_ci
-  - cmdb_ci.location -> cmn_location (depth 2)
-  - cmdb_ci.support_group -> sys_user_group (depth 2)
-- problem_id -> problem
-- rfc -> change_request
+# Inherited reference fields: run again on the parent
+Tool: SN-Discover-Table-Schema
+Parameters:
+  table_name: task
+  include_relationships: true
 
-Reverse References (tables referencing incident):
-- incident_sla.task -> incident
-- incident_alert.incident -> incident
-- sc_task.incident -> incident
+# Result includes: assigned_to -> sys_user, assignment_group -> sys_user_group,
+# cmdb_ci -> cmdb_ci
+
+# Reverse references (tables that point at incident)
+Tool: SN-Query-Table
+Parameters:
+  table_name: sys_dictionary
+  query: reference=incident^ORreference=task^nameNOT LIKEvar__
+  fields: name,element,reference
+  limit: 100
+
+# Result includes: incident_task.incident -> incident, task_sla.task -> task
 ```
 
 ### Example 3: Catalog Variable Schema Discovery
@@ -407,8 +398,9 @@ Reverse References (tables referencing incident):
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_choice
-  query: name=item_option_new^element=type
+  query: name=question^element=type^language=en
   fields: value,label
+  limit: 100
 
 # Result:
 - 1: Yes/No
@@ -424,11 +416,16 @@ Parameters:
 - etc.
 
 # Step 2: Understand variable definition structure
-Tool: SN-Get-Table-Schema
+# item_option_new extends question: run the tool on both
+Tool: SN-Discover-Table-Schema
+Parameters:
+  table_name: question
+
+Tool: SN-Discover-Table-Schema
 Parameters:
   table_name: item_option_new
 
-# Result:
+# Result includes:
 - name (string): Variable name
 - question_text (string): Label shown to user
 - type (integer): Variable type from above
@@ -467,10 +464,10 @@ Parameters:
 
 ## Related Skills
 
-- `admin/update-set-management` - Managing update sets during development
-- `admin/batch-operations` - Creating multiple records using schema knowledge
-- `development/business-rules` - Writing scripts that use discovered fields
-- `development/scripted-rest-apis` - Building integrations based on schema
+- `update-set-management` - Managing update sets during development
+- `batch-operations` - Creating multiple records using schema knowledge
+- `business-rules` - Writing scripts that use discovered fields
+- `scripted-rest-apis` - Building integrations based on schema
 
 ## References
 

@@ -1,7 +1,7 @@
 ---
 name: instance-management
-version: 1.1.2
-description: Manage and safely route Happy Platform MCP v6.1 operations across ServiceNow instances
+version: 1.1.3
+description: Route Happy Platform MCP 7.x calls across ServiceNow instances. Use when choosing, checking, or switching the target, or before writing to a shared or production instance.
 author: Happy Technologies LLC
 tags: [admin, instance, multi-instance, environment, configuration]
 platforms: [claude-code, claude-desktop, cursor, any]
@@ -19,19 +19,21 @@ estimated_time: 5-10 minutes
 
 ## Overview
 
-Happy Platform MCP v6.1 separates persistent registration from runtime routing. Local CLI commands manage a metadata-only user registry and keychain-backed credentials. MCP tools select a target for the current session or for one explicit call. This separation prevents one workflow from accidentally redirecting another.
+Happy Platform MCP 7.x separates persistent registration from runtime routing. CLI commands, run on the machine that hosts the server, manage a metadata-only user registry and keychain-backed credentials. MCP tools select a target for the current session or for one explicit call. This separation prevents one workflow from accidentally redirecting another.
+
+With a remote (HTTP) server, the registry and credentials belong to whoever operates that server. If an instance is missing or its login fails, ask the operator; do not try to fix it through MCP.
 
 ## Prerequisites
 
-- Happy Platform MCP v6.1 configured through `development/mcp-server-installation`
-- One or more instances added with the local interactive CLI
+- Happy Platform MCP 7.x configured (see the `mcp-server-installation` skill)
+- One or more instances configured on the server host, with the interactive CLI or environment variables
 - Appropriate ServiceNow roles for the intended read or write
 
 ## Procedure
 
 ### Step 1: Inspect Registered Instances
 
-For local configuration inspection, prefer:
+If you have a shell on the server host, inspect the configuration there:
 
 ```bash
 happy-platform-mcp instance list
@@ -45,7 +47,7 @@ Tool: SN-Set-Instance
 Parameters: none
 ```
 
-There is no separate MCP list tool in v6.1; parameterless `SN-Set-Instance` is the supported listing operation.
+There is no separate MCP list tool; parameterless `SN-Set-Instance` is the supported listing operation, local or remote.
 
 ### Step 2: Confirm the Session Target
 
@@ -118,7 +120,7 @@ Parameters:
 | `SN-Create-Record` | Create on an explicitly verified target |
 | `SN-Update-Record` | Update on an explicitly verified target |
 
-Persistent additions, removals, metadata updates, tests, migrations, and credential rotation belong to the local CLI. MCP calls must not collect credential material or modify keychain entries.
+Persistent additions, removals, metadata updates, tests, migrations, and credential rotation belong to the CLI on the server host. MCP calls must not collect credential material or modify keychain entries.
 
 ## Best Practices
 
@@ -127,20 +129,21 @@ Persistent additions, removals, metadata updates, tests, migrations, and credent
 - Use `SN-Set-Instance` only for sequential convenience, never as a parallel isolation mechanism.
 - Keep development as the configured default when operational policy permits.
 - Run `happy-platform-mcp instance test <name>` locally when connectivity changes.
-- Keep raw REST as a last resort and rely only on a pre-existing local credential helper.
+- Keep raw REST as a last resort and rely only on a pre-existing credential helper.
 
 ## Troubleshooting
 
 | Issue | Cause | Resolution |
 |---|---|---|
-| Instance is not listed | It is not in the user registry | Run `happy-platform-mcp instance add` locally |
+| Instance is not listed | It is not in the user registry | Run `happy-platform-mcp instance add` on the server host |
 | Current target is unexpected | A prior sequential switch changed this session | Call `SN-Get-Current-Instance`, then `SN-Set-Instance` with the intended name |
 | Parallel work reaches the wrong target | Calls relied on mutable session state | Add explicit `instance` to each overlapping call |
 | A new registration is not live | Server started in docs-only mode | Restart the MCP host after registration |
-| Connectivity test fails | Local registration or ServiceNow access is invalid | Run the local `instance test` flow; never send credentials through MCP |
+| Connectivity test fails | Registration or ServiceNow access is invalid | Run `instance test` on the server host; never send credentials through MCP |
+| A credential saved by 6.x is not used after upgrading | 7.x sends a saved secret only after it is bound to its instance URL | Run `happy-platform-mcp instance credential bind <name>` once per instance on the server host |
 
 ## Related Skills
 
-- `development/mcp-server-installation` - Secure local registration and migration
-- `admin/generic-crud-operations` - Table operations after routing
-- `admin/update-set-management` - Environment-specific configuration transport
+- `mcp-server-installation` - Secure local registration and migration
+- `generic-crud-operations` - Table operations after routing
+- `update-set-management` - Environment-specific configuration transport

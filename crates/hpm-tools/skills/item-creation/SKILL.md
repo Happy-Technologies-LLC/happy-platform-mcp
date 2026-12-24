@@ -1,7 +1,7 @@
 ---
 name: item-creation
-version: 1.0.1
-description: Complete guide to creating and configuring service catalog items with variables, categories, and fulfillment
+version: 1.1.0
+description: Complete guide to creating and configuring service catalog items with variables, categories, and fulfillment. Use when building or changing a catalog request form.
 author: Happy Technologies LLC
 tags: [catalog, item, variables, sc-cat-item, service-catalog, itil]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -10,7 +10,7 @@ tools:
     - SN-Query-Table
     - SN-Create-Record
     - SN-Update-Record
-    - SN-Get-Table-Schema
+    - SN-Catalog-Get-Item
   rest:
     - /api/now/table/sc_cat_item
     - /api/now/table/item_option_new
@@ -42,7 +42,7 @@ This skill covers the complete process of creating service catalog items:
 - **Roles:** `catalog_admin` or `admin`
 - **Access:** sc_cat_item, item_option_new, sc_category tables
 - **Knowledge:** Service catalog structure, variable types
-- **Related Skills:** Complete `catalog/variable-management` for advanced variable configuration
+- **Related Skills:** See `variable-management` for advanced variable configuration
 
 ## Procedure
 
@@ -138,13 +138,11 @@ Parameters:
     price: 0
     recurring_price: 99.00
     recurring_frequency: "monthly"
-    # Approval
+    # Ordering options
     no_quantity: false
     no_proceed_checkout: false
     # Availability
-    start_date: "2026-01-01"
-    end_date: ""  # No end date
-    availability: "on_desktop"  # desktop, mobile, both
+    availability: "on_desktop"  # on_desktop, on_mobile, on_both
     # SLA
     delivery_time: "3 00:00:00"  # 3 days in GlideDuration format
     # Template
@@ -157,26 +155,28 @@ Parameters:
 **Variable Types Reference:**
 | Type | Value | Use Case |
 |------|-------|----------|
-| Single Line Text | 16 | Short text input (names, titles) |
-| Multi-Line Text | 6 | Long text (descriptions, notes) |
-| Choice (Radio) | 1 | 2-5 options, visible at once |
+| Yes / No | 1 | Boolean question |
+| Multi Line Text | 2 | Long text (descriptions, notes) |
+| Multiple Choice (Radio) | 3 | 2-5 options, visible at once |
+| Numeric Scale | 4 | Rating |
 | Select Box (Dropdown) | 5 | 6+ options or long labels |
+| Single Line Text | 6 | Short text input (names, titles) |
+| CheckBox | 7 | Opt-in toggle |
 | Reference | 8 | Link to ServiceNow record |
-| Yes/No | 7 | Boolean toggle |
-| CheckBox | 7 | Same as Yes/No |
 | Date | 9 | Date picker |
 | Date/Time | 10 | Date and time picker |
-| Email | 32 | Email validation |
-| URL | 26 | URL validation |
-| Numeric Scale | 2 | 1-10 rating |
-| Lookup Select Box | 21 | Filtered reference |
-| Container Start | 19 | Group variables visually |
-| Container End | 20 | End container group |
 | Label | 11 | Display-only text |
 | Break | 12 | Visual separator |
-| Macro | 14 | UI macro execution |
+| Custom | 14 | Macro / widget |
+| Wide Single Line Text | 16 | Full-width short text |
+| Lookup Select Box | 18 | Dropdown filled from a table |
+| Container Start | 19 | Group variables visually |
+| Container End | 20 | End container group |
+| List Collector | 21 | Multiple records from a table |
+| HTML | 23 | Rich text |
 | Masked | 25 | Password-style input |
-| HTML | 17 | Rich text/HTML display |
+| Email | 26 | Email validation |
+| URL | 27 | URL validation |
 
 **Create Single Line Text Variable:**
 ```
@@ -187,7 +187,7 @@ Parameters:
     cat_item: [catalog_item_sys_id]
     name: "employee_name"
     question_text: "Employee Full Name"
-    type: 16  # Single Line Text
+    type: 6  # Single Line Text
     order: 100
     mandatory: true
     active: true
@@ -220,7 +220,7 @@ Parameters:
     cat_item: [catalog_item_sys_id]
     name: "warranty"
     question_text: "Warranty Option"
-    type: 1  # Choice (Radio)
+    type: 3  # Multiple Choice (Radio)
     order: 300
     mandatory: true
     active: true
@@ -267,7 +267,7 @@ Parameters:
     cat_item: [catalog_item_sys_id]
     name: "special_requirements"
     question_text: "Special Requirements or Notes"
-    type: 6  # Multi-Line Text
+    type: 2  # Multi Line Text
     order: 600
     mandatory: false
     active: true
@@ -324,8 +324,7 @@ Variable sets allow reusing common variable groups across multiple catalog items
 Tool: SN-Query-Table
 Parameters:
   table_name: item_option_new_set
-  query: active=true
-  fields: sys_id,title,description
+  fields: sys_id,title,internal_name,description
   limit: 50
 ```
 
@@ -337,7 +336,6 @@ Parameters:
   data:
     title: "Standard Location Questions"
     description: "Common location-related variables for hardware requests"
-    active: true
     type: "one_to_one"  # or "one_to_many"
     order: 100
 ```
@@ -351,7 +349,7 @@ Parameters:
     variable_set: [variable_set_sys_id]  # Instead of cat_item
     name: "delivery_location"
     question_text: "Delivery Location"
-    type: 16
+    type: 6
     order: 100
     mandatory: true
     active: true
@@ -406,8 +404,7 @@ Parameters:
   table_name: sc_cat_item
   sys_id: [catalog_item_sys_id]
   data:
-    fulfillment_group: [group_sys_id]
-    group: [group_sys_id]  # Alternative field
+    group: [group_sys_id]  # Fulfillment group
 ```
 
 **Assign Workflow:**
@@ -461,12 +458,20 @@ Parameters:
   limit: 50
 ```
 
+**Verify the form as a requester gets it:**
+```
+Tool: SN-Catalog-Get-Item
+Parameters:
+  sys_id: [catalog_item_sys_id]
+```
+It returns the item's own variables with their choices, attached variable sets, UI policies, and client script names. Compare `type_code` with the table in Step 4; variables that belong to a variable set can be missing from `variables`.
+
 **Verify Variable Choices:**
 ```
 Tool: SN-Query-Table
 Parameters:
   table_name: question_choice
-  query: question.cat_item=[catalog_item_sys_id]
+  query: question.ref_item_option_new.cat_item=[catalog_item_sys_id]
   fields: question.name,text,value,order
   limit: 100
 ```
@@ -497,7 +502,7 @@ Parameters:
     cat_item: "abc123"
     name: "employee_name"
     question_text: "Employee Name"
-    type: 16
+    type: 6
     order: 100
     mandatory: true
     active: true
@@ -573,7 +578,7 @@ Parameters:
 - **Document Items:** Use description field for user guidance
 - **Optimize for Mobile:** Consider mobile users when designing forms
 - **Use Type 5 for 6+ Options:** Select box better UX for long lists
-- **Use Type 1 for 2-5 Options:** Radio buttons visible at glance
+- **Use Type 3 for 2-5 Options:** Radio buttons visible at glance
 
 ## Troubleshooting
 
@@ -623,10 +628,10 @@ Parameters:
 
 ## Related Skills
 
-- `catalog/variable-management` - Advanced variable configuration
-- `catalog/approval-workflows` - Setting up approvals
-- `catalog/request-fulfillment` - Processing requests
-- `admin/workflow-creation` - Building fulfillment workflows
+- `variable-management` - Advanced variable configuration
+- `approval-workflows` - Setting up approvals
+- `request-fulfillment` - Ordering and processing requests
+- `workflow-creation` - Building fulfillment workflows
 
 ## References
 

@@ -1,7 +1,7 @@
 ---
 name: article-generation
-version: 1.0.2
-description: Generate knowledge articles from resolved incidents, problem records, and change implementations with proper KB structure including symptoms, cause, resolution, and related articles
+version: 1.0.3
+description: "Write knowledge articles from incidents, problems, and changes: symptoms, cause, resolution, related articles. Use when turning a resolved record into a draft article."
 author: Happy Technologies LLC
 tags: [knowledge, article, generation, incident, problem, change, authoring, knowledge-management]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -67,14 +67,14 @@ Find resolved incidents, problems, or changes that are good candidates for knowl
 Tool: SN-Query-Table
 Parameters:
   table_name: incident
-  query: state=6^opened_at>=javascript:gs.daysAgoStart(30)^close_notesISNOTEMPTY^kb_knowledgeISEMPTY
-  fields: sys_id,number,short_description,description,close_notes,category,subcategory,cmdb_ci,assignment_group,resolution_code,resolved_by
+  query: state=6^opened_at>=javascript:gs.daysAgoStart(30)^close_notesISNOTEMPTY
+  fields: sys_id,number,short_description,description,close_notes,category,subcategory,cmdb_ci,assignment_group,close_code,resolved_by
   limit: 30
 ```
 
 **Using REST API:**
 ```bash
-GET /api/now/table/incident?sysparm_query=state=6^opened_at>=javascript:gs.daysAgoStart(30)^close_notesISNOTEMPTY^kb_knowledgeISEMPTY&sysparm_fields=sys_id,number,short_description,description,close_notes,category,subcategory,cmdb_ci,assignment_group,resolution_code,resolved_by&sysparm_limit=30
+GET /api/now/table/incident?sysparm_query=state=6^opened_at>=javascript:gs.daysAgoStart(30)^close_notesISNOTEMPTY&sysparm_fields=sys_id,number,short_description,description,close_notes,category,subcategory,cmdb_ci,assignment_group,close_code,resolved_by&sysparm_limit=30
 ```
 
 **Using MCP (problem records with root cause):**
@@ -82,14 +82,14 @@ GET /api/now/table/incident?sysparm_query=state=6^opened_at>=javascript:gs.daysA
 Tool: SN-Query-Table
 Parameters:
   table_name: problem
-  query: state=4^cause_notesISNOTEMPTY^opened_at>=javascript:gs.daysAgoStart(90)
+  query: stateIN106,107^cause_notesISNOTEMPTY^opened_at>=javascript:gs.daysAgoStart(90)  # Resolved, Closed
   fields: sys_id,number,short_description,description,cause_notes,fix_notes,category,subcategory,cmdb_ci,known_error,workaround
   limit: 20
 ```
 
 **Using REST API:**
 ```bash
-GET /api/now/table/problem?sysparm_query=state=4^cause_notesISNOTEMPTY^opened_at>=javascript:gs.daysAgoStart(90)&sysparm_fields=sys_id,number,short_description,description,cause_notes,fix_notes,category,subcategory,cmdb_ci,known_error,workaround&sysparm_limit=20
+GET /api/now/table/problem?sysparm_query=stateIN106,107^cause_notesISNOTEMPTY^opened_at>=javascript:gs.daysAgoStart(90)&sysparm_fields=sys_id,number,short_description,description,cause_notes,fix_notes,category,subcategory,cmdb_ci,known_error,workaround&sysparm_limit=20
 ```
 
 **Using MCP (change requests with implementation notes):**
@@ -141,7 +141,7 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: kb_category
-  query: kb_knowledge_base=[target_kb_sys_id]^active=true
+  query: parent_id=[target_kb_sys_id]^active=true  # top-level categories; for subcategories use parent_id=[category_sys_id]
   fields: sys_id,label,parent_id,full_category
   limit: 30
 ```
@@ -152,7 +152,7 @@ GET /api/now/table/kb_knowledge_base?sysparm_query=active=true&sysparm_fields=sy
 ```
 
 ```bash
-GET /api/now/table/kb_category?sysparm_query=kb_knowledge_base=[target_kb_sys_id]^active=true&sysparm_fields=sys_id,label,parent_id,full_category&sysparm_limit=30
+GET /api/now/table/kb_category?sysparm_query=parent_id=[target_kb_sys_id]^active=true&sysparm_fields=sys_id,label,parent_id,full_category&sysparm_limit=30
 ```
 
 ### Step 4: Structure the Article Content
@@ -295,7 +295,7 @@ Document that a knowledge article was generated from the source record.
 ```
 Tool: SN-Add-Work-Notes
 Parameters:
-  sys_id: [source_record_sys_id]
+  incident_number: [source_incident_number]
   work_notes: |
     === KNOWLEDGE ARTICLE GENERATED ===
     Article: KB0015678 - "How to Resolve Outlook Calendar Sync Errors on Mobile Devices"
@@ -307,6 +307,8 @@ Parameters:
     Article includes symptoms, root cause, step-by-step resolution, and workaround.
     Linked to 3 related incidents: INC0012345, INC0012678, INC0013001.
 ```
+
+`SN-Add-Work-Notes` works on incidents only. For a problem or change request, use `SN-Update-Record` with `data: {"work_notes": "..."}`.
 
 ## Tool Usage
 
@@ -352,7 +354,7 @@ Parameters:
 
 ### "Cannot create article - missing required fields"
 
-**Cause:** Knowledge base workflow requires fields like `kb_knowledge_base`, `short_description`, and `workflow_state`
+**Cause:** Knowledge base workflow requires fields like `kb_knowledge_base` and `short_description`
 **Solution:** Ensure all mandatory fields are populated. Query the `sys_dictionary` table for required fields: `name=kb_knowledge^mandatory=true`
 
 ### "Article created but not visible in knowledge portal"
@@ -410,7 +412,7 @@ Parameters:
 
 ## Related Skills
 
-- `knowledge/duplicate-detection` - Check for existing articles before generating new ones
-- `knowledge/gap-analysis` - Identify which topics need articles to prioritize generation
-- `knowledge/content-recommendation` - Surface generated articles for future incidents
-- `knowledge/gap-grouping` - Group related gaps for bulk article generation
+- `duplicate-detection` - Check for existing articles before generating new ones
+- `gap-analysis` - Identify which topics need articles to prioritize generation
+- `content-recommendation` - Surface generated articles for future incidents
+- `gap-grouping` - Group related gaps for bulk article generation

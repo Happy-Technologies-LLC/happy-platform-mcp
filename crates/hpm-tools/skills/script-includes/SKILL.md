@@ -1,7 +1,7 @@
 ---
 name: script-includes
-version: 1.0.2
-description: Comprehensive guide to developing Script Includes - class-based, client-callable (GlideAjax), inheritance patterns, and best practices
+version: 1.0.4
+description: "Use when writing or reviewing ServiceNow Script Includes: classes, client-callable GlideAjax, inheritance, scoping, security and testing."
 author: Happy Technologies LLC
 tags: [development, script-includes, scripting, server-side, classes, reusability]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -58,9 +58,9 @@ Script Includes are the foundation of reusable server-side code in ServiceNow. T
   - Basic understanding of OOP concepts
 - **Access:** `sys_script_include` table
 - **Related Skills:**
-  - `admin/script-sync` - Local development workflow
-  - `admin/update-set-management` - Track changes
-  - `admin/application-scope` - Scoped development
+  - `script-sync` - Local development workflow
+  - `update-set-management` - Track changes
+  - `application-scope` - Scoped development
 
 ## Table Architecture
 
@@ -81,7 +81,7 @@ Parameters:
 | `script` | Script | JavaScript class definition |
 | `client_callable` | Boolean | Expose via GlideAjax |
 | `active` | Boolean | Enable/disable |
-| `access` | Choice | public, package_private, private |
+| `access` | Choice | public (all scopes), package_private (this scope) |
 | `sys_scope` | Reference | Application scope |
 | `description` | String | Documentation |
 
@@ -308,7 +308,6 @@ Parameters:
     description: "AJAX methods for incident client scripts"
     active: true
     client_callable: true
-    access: "public"
     script: |
       var IncidentAjax = Class.create();
       IncidentAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
@@ -321,7 +320,8 @@ Parameters:
               var incidentId = this.getParameter('sysparm_incident_id');
               var result = {};
 
-              var gr = new GlideRecord('incident');
+              // GlideRecordSecure: any signed-in user can call this with any sys_id
+              var gr = new GlideRecordSecure('incident');
               if (gr.get(incidentId)) {
                   result.number = gr.number.toString();
                   result.short_description = gr.short_description.toString();
@@ -343,7 +343,7 @@ Parameters:
           canCloseIncident: function() {
               var incidentId = this.getParameter('sysparm_incident_id');
 
-              var gr = new GlideRecord('incident');
+              var gr = new GlideRecordSecure('incident');
               if (!gr.get(incidentId)) {
                   return 'false';
               }
@@ -354,12 +354,12 @@ Parameters:
               }
 
               // Check incident state allows closure
-              if (gr.state == 6 || gr.state == 7) {  // Already closed/cancelled
+              if (gr.state == 7 || gr.state == 8) {  // Already closed/canceled
                   return 'false';
               }
 
               // Check if required fields are filled
-              if (gr.resolution_code.nil() || gr.close_notes.nil()) {
+              if (gr.close_code.nil() || gr.close_notes.nil()) {
                   return 'false';
               }
 
@@ -397,7 +397,7 @@ Parameters:
               var groups = [];
 
               // Get groups based on category (simplified example)
-              var gr = new GlideRecord('sys_user_group');
+              var gr = new GlideRecordSecure('sys_user_group');
               gr.addQuery('active', true);
               gr.addQuery('type', '!=', '');  // Has type defined
               gr.orderBy('name');
@@ -414,12 +414,11 @@ Parameters:
               return JSON.stringify(groups);
           },
 
-          /**
-           * SECURITY: Define which methods are callable
-           * Methods NOT listed here cannot be called from client
-           */
+          // SECURITY: every method whose name does not start with "_" is callable
+          // from the client. Without isPublic(), guests can call this class unless
+          // glide.script.ccsi.ispublic is false.
           isPublic: function() {
-              return true;  // All methods in this class are public
+              return false;
           },
 
           type: 'IncidentAjax'
@@ -497,7 +496,7 @@ var SecureIncidentAjax = Class.create();
 SecureIncidentAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
 
     /**
-     * Public method - callable by any user
+     * Callable by any signed-in user
      */
     getPublicData: function() {
         return JSON.stringify({ status: 'ok' });
@@ -523,13 +522,13 @@ SecureIncidentAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
         var incidentId = this.getParameter('sysparm_incident_id');
         var newValue = this.getParameter('sysparm_value');
 
-        var gr = new GlideRecord('incident');
+        var gr = new GlideRecordSecure('incident');
         if (!gr.get(incidentId)) {
             return JSON.stringify({ error: 'Not found' });
         }
 
-        // Check ACL - does user have write access?
-        if (!gr.canWrite()) {
+        // Check ACLs - record and field write access
+        if (!gr.canWrite() || !gr.short_description.canWrite()) {
             return JSON.stringify({ error: 'Write access denied' });
         }
 
@@ -540,14 +539,8 @@ SecureIncidentAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
         return JSON.stringify({ success: true });
     },
 
-    /**
-     * Control which methods are exposed
-     */
-    isPublic: function() {
-        var methodName = this.getParameter('sysparm_name');
-        var publicMethods = ['getPublicData', 'getAdminData', 'updateIncident'];
-        return publicMethods.indexOf(methodName) !== -1;
-    },
+    // Prefix helpers with "_" so the client cannot call them.
+    isPublic: function() { return false; },
 
     type: 'SecureIncidentAjax'
 });
@@ -562,11 +555,12 @@ SecureIncidentAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
 var MyAjaxProcessor = Class.create();
 MyAjaxProcessor.prototype = Object.extendsObject(AbstractAjaxProcessor, {
     // Your methods here
+    isPublic: function() { return false; }, // Guests cannot call this class
     type: 'MyAjaxProcessor'
 });
 ```
 
-**Extending GlideAjax on Server Side:**
+**Extending Your Own Script Include:**
 ```javascript
 var EnhancedIncidentUtils = Class.create();
 EnhancedIncidentUtils.prototype = Object.extendsObject(IncidentUtils, {
@@ -622,18 +616,23 @@ EnhancedIncidentUtils.prototype = Object.extendsObject(IncidentUtils, {
 
 #### Step 3.2: Extend Platform Classes
 
-**Extend RESTMessageV2:**
+**Wrap RESTMessageV2 (do not extend it):**
+
+`sn_ws.RESTMessageV2` is a platform class. `Object.extendsObject` does not inherit its
+methods (`execute` is undefined on the subclass), so hold an instance instead.
+
 ```javascript
-var EnhancedRESTMessage = Class.create();
-EnhancedRESTMessage.prototype = Object.extendsObject(sn_ws.RESTMessageV2, {
+var ResilientRESTMessage = Class.create();
+ResilientRESTMessage.prototype = {
 
     initialize: function(messageName, methodName) {
-        sn_ws.RESTMessageV2.prototype.initialize.call(this, messageName, methodName);
-        this.log = new GSLog('com.company.rest', 'EnhancedRESTMessage');
+        this.message = new sn_ws.RESTMessageV2(messageName, methodName);
+        this.log = new GSLog('com.company.rest', 'ResilientRESTMessage');
     },
 
     /**
-     * Execute with automatic retry on failure
+     * Execute with automatic retry on failure.
+     * gs.sleep is global scope only; do not call this from a synchronous business rule.
      */
     executeWithRetry: function(maxRetries) {
         var retries = maxRetries || 3;
@@ -641,7 +640,7 @@ EnhancedRESTMessage.prototype = Object.extendsObject(sn_ws.RESTMessageV2, {
 
         for (var i = 0; i < retries; i++) {
             try {
-                var response = this.execute();
+                var response = this.message.execute();
                 if (response.getStatusCode() >= 200 && response.getStatusCode() < 300) {
                     return response;
                 }
@@ -664,8 +663,7 @@ EnhancedRESTMessage.prototype = Object.extendsObject(sn_ws.RESTMessageV2, {
      * Execute and parse JSON response
      */
     executeAndParseJSON: function() {
-        var response = this.execute();
-        var body = response.getBody();
+        var body = this.message.execute().getBody();
 
         try {
             return JSON.parse(body);
@@ -675,8 +673,8 @@ EnhancedRESTMessage.prototype = Object.extendsObject(sn_ws.RESTMessageV2, {
         }
     },
 
-    type: 'EnhancedRESTMessage'
-});
+    type: 'ResilientRESTMessage'
+};
 ```
 
 #### Step 3.3: Create Base Class for Custom Hierarchy
@@ -809,6 +807,7 @@ ConfigurationManager.prototype = {
         return this.config[key];
     },
 
+    // Only for rarely changing values: every property write flushes the cache
     set: function(key, value) {
         this.config[key] = value;
 
@@ -858,7 +857,7 @@ var apiKey = config.get('api_key');
 var timeout = config.get('timeout') || '30000';
 
 // Update configuration
-config.set('last_sync', gs.nowDateTime());
+config.set('timeout', '60000');
 ```
 
 #### Step 4.2: Factory Pattern
@@ -873,9 +872,7 @@ NotificationFactory.prototype = {
         // Register notification types
         this.types = {
             'email': EmailNotification,
-            'sms': SMSNotification,
-            'slack': SlackNotification,
-            'teams': TeamsNotification
+            'sms': SMSNotification
         };
     },
 
@@ -931,9 +928,9 @@ EmailNotification.prototype = Object.extendsObject(BaseNotification, {
         var email = new GlideEmailOutbound();
         email.setSubject(this.options.subject || 'Notification');
         email.setFrom(this.options.from || 'noreply@company.com');
-        email.addAddress(recipient);
+        email.addAddress('to', recipient);
         email.setBody(message);
-        email.send();
+        email.save();
         return true;
     },
     type: 'EmailNotification'
@@ -970,7 +967,7 @@ var smsHandler = factory.create('sms', {});
 smsHandler.send('+1234567890', 'P1 Alert: Check your email.');
 
 // Use multiple notification types
-var types = ['email', 'slack'];
+var types = ['email', 'sms'];
 types.forEach(function(type) {
     var handler = factory.create(type, {});
     handler.send(recipient, message);
@@ -988,9 +985,7 @@ IncidentAssigner.prototype = {
     initialize: function() {
         this.strategies = {
             'round_robin': new RoundRobinStrategy(),
-            'least_busy': new LeastBusyStrategy(),
-            'skills_based': new SkillsBasedStrategy(),
-            'random': new RandomStrategy()
+            'least_busy': new LeastBusyStrategy()
         };
         this.currentStrategy = 'round_robin';
     },
@@ -1038,14 +1033,22 @@ RoundRobinStrategy.prototype = Object.extendsObject(AssignmentStrategy, {
         var groupId = incidentGR.assignment_group.toString();
         if (!groupId) return null;
 
-        // Get last assigned user for this group
-        var lastAssigned = gs.getProperty('round_robin.' + groupId, '');
+        // Who got the group's previous incident (no property writes: they flush the cache)
+        var last = new GlideRecord('incident');
+        last.addQuery('assignment_group', groupId);
+        last.addQuery('sys_id', '!=', incidentGR.getUniqueValue());
+        last.addNotNullQuery('assigned_to');
+        last.orderByDesc('sys_created_on');
+        last.setLimit(1);
+        last.query();
+        var lastAssigned = last.next() ? last.getValue('assigned_to') : '';
 
         // Get all active members
         var members = [];
         var gm = new GlideRecord('sys_user_grmember');
         gm.addQuery('group', groupId);
         gm.addQuery('user.active', true);
+        gm.orderBy('user');
         gm.query();
 
         while (gm.next()) {
@@ -1057,12 +1060,7 @@ RoundRobinStrategy.prototype = Object.extendsObject(AssignmentStrategy, {
         // Find next user in rotation
         var lastIndex = members.indexOf(lastAssigned);
         var nextIndex = (lastIndex + 1) % members.length;
-        var nextUser = members[nextIndex];
-
-        // Save for next rotation
-        gs.setProperty('round_robin.' + groupId, nextUser);
-
-        return nextUser;
+        return members[nextIndex];
     },
     type: 'RoundRobinStrategy'
 });
@@ -1132,8 +1130,8 @@ if (assigner.assign(current)) {
 #### Step 5.1: Global Script Includes
 
 **Characteristics:**
-- Available across all scopes
-- No namespace prefix required
+- Available to other scopes when `access` is `public`
+- Scoped code calls it as `global.ClassName`
 - Can access all platform APIs
 - Risk of naming conflicts
 
@@ -1200,7 +1198,6 @@ Parameters:
 |--------------|--------------|----------|
 | `public` | All scopes | Shared utilities, APIs |
 | `package_private` | Same scope only | Internal helpers |
-| `private` | Same scope, no inheritance | Protected utilities |
 
 **Calling Scoped Script Include from Global:**
 ```javascript
@@ -1211,8 +1208,8 @@ var result = utils.publicMethod();
 
 **Calling Global Script Include from Scoped:**
 ```javascript
-// From scoped app, global is accessible
-var globalUtils = new GlobalUtils();
+// From a scoped app, use the global prefix
+var globalUtils = new global.GlobalUtils();
 var result = globalUtils.formatDate(new GlideDateTime());
 ```
 
@@ -1288,70 +1285,76 @@ Parameters:
 
 #### Step 7.2: Create Test Steps
 
-**Test Step 1: Test P1 Calculation**
+Each check is a **Run Server Side Script** step. Look up the step configuration, create the
+step, then set its script.
+
+```
+Tool: SN-Query-Table
+Parameters:
+  table_name: sys_atf_step_config
+  query: name=Run Server Side Script^active=true
+  fields: sys_id,name
+```
+
 ```
 Tool: SN-Create-Record
 Parameters:
   table_name: sys_atf_step
   data:
     test: [test_sys_id]
-    order: 100
-    step_config: "atf_test_step_config:run_server_side_script"
+    step_config: [step_config_sys_id]
+    order: 1
     description: "Test P1 priority calculation"
-    inputs:
-      script: |
-        (function(outputs, steps, params, stepResult, assertEqual) {
-            // Arrange
-            var incident = new GlideRecord('incident');
-            incident.newRecord();
-            incident.impact = 1;
-            incident.urgency = 1;
+```
 
-            // Act
-            var utils = new IncidentUtils();
-            var priority = utils.calculatePriority(incident);
+Step inputs cannot be set through the record tools. Paste the script into the step on the
+form, or assign `step.inputs.script` with `SN-Execute-Background-Script` (see the
+`automated-testing` skill).
 
-            // Assert
-            assertEqual({
-                name: 'Priority should be 1 for high impact + high urgency',
-                shouldbe: 1,
-                value: priority
-            });
+**Test Step 1: Test P1 Calculation**
+```javascript
+(function(outputs, steps, params, stepResult, assertEqual) {
+    // Arrange
+    var incident = new GlideRecord('incident');
+    incident.newRecord();
+    incident.impact = 1;
+    incident.urgency = 1;
 
-        })(outputs, steps, params, stepResult, assertEqual);
+    // Act
+    var utils = new IncidentUtils();
+    var priority = utils.calculatePriority(incident);
+
+    // Assert
+    assertEqual({
+        name: 'Priority should be 1 for high impact + high urgency',
+        shouldbe: 1,
+        value: priority
+    });
+
+})(outputs, steps, params, stepResult, assertEqual);
 ```
 
 **Test Step 2: Test P3 Calculation**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_atf_step
-  data:
-    test: [test_sys_id]
-    order: 200
-    step_config: "atf_test_step_config:run_server_side_script"
-    description: "Test P3 priority calculation"
-    inputs:
-      script: |
-        (function(outputs, steps, params, stepResult, assertEqual) {
-            // Arrange
-            var incident = new GlideRecord('incident');
-            incident.newRecord();
-            incident.impact = 2;
-            incident.urgency = 2;
+```javascript
+(function(outputs, steps, params, stepResult, assertEqual) {
+    // Arrange
+    var incident = new GlideRecord('incident');
+    incident.newRecord();
+    incident.impact = 2;
+    incident.urgency = 2;
 
-            // Act
-            var utils = new IncidentUtils();
-            var priority = utils.calculatePriority(incident);
+    // Act
+    var utils = new IncidentUtils();
+    var priority = utils.calculatePriority(incident);
 
-            // Assert
-            assertEqual({
-                name: 'Priority should be 3 for medium impact + medium urgency',
-                shouldbe: 3,
-                value: priority
-            });
+    // Assert
+    assertEqual({
+        name: 'Priority should be 3 for medium impact + medium urgency',
+        shouldbe: 3,
+        value: priority
+    });
 
-        })(outputs, steps, params, stepResult, assertEqual);
+})(outputs, steps, params, stepResult, assertEqual);
 ```
 
 #### Step 7.3: Test Mock Pattern
@@ -1455,7 +1458,7 @@ IncidentService.prototype = {
 | `SN-Execute-Background-Script` | Test script includes |
 | `SN-Get-Table-Schema` | Explore sys_script_include fields |
 
-Happy Platform MCP 6.1 has no automatic watch or synchronization tool. For
+happy-platform-mcp 7.x has no automatic watch or synchronization tool. For
 local development, retrieve `script`, `sys_updated_on`, and `sys_mod_count` with
 `SN-Get-Record`; edit locally; retrieve them again to detect conflicts; then
 push only the reviewed `script` field with `SN-Update-Record`. Include the
@@ -1489,9 +1492,9 @@ explicit target `instance` on each call.
 ### Security
 
 - **Validate inputs** - Never trust client data in GlideAjax
-- **Check permissions** - Use `canRead()`, `canWrite()` before operations
+- **Check permissions** - Use `GlideRecordSecure` (or `canRead()`, `canWrite()`); `GlideRecord` ignores ACLs
 - **Limit exposure** - Only mark methods client_callable when necessary
-- **Implement isPublic()** - Whitelist allowed methods
+- **Return false from isPublic()** - Without it, the class is open to users who are not logged in unless `glide.script.ccsi.ispublic` is `false`. Also add an execute ACL of type `client_callable_script_include` to limit which signed-in users can call it
 
 ### Testing
 
@@ -1526,7 +1529,7 @@ Verify:
 **Solution:**
 1. Verify `client_callable` is true
 2. Verify method returns a value (string)
-3. Check `isPublic()` includes your method
+3. Check the method name doesn't start with `_` (only a class meant for guests should return true from `isPublic()`)
 4. Check system logs for server errors
 
 ### Cannot Extend Class
@@ -1607,7 +1610,8 @@ CRUDService.prototype = {
         return true;
     },
 
-    delete: function(sysId) {
+    // Not named "delete": global-scope scripts reject that reserved word as a key
+    remove: function(sysId) {
         var gr = new GlideRecord(this.tableName);
         if (gr.get(sysId)) {
             gr.deleteRecord();
@@ -1634,8 +1638,8 @@ CRUDService.prototype = {
         var obj = {};
         var fields = new GlideRecordUtil().getFields(gr);
 
-        for (var i = 0; i < fields.size(); i++) {
-            var field = fields.get(i);
+        for (var i = 0; i < fields.length; i++) {
+            var field = fields[i];
             obj[field] = gr.getValue(field);
         }
 
@@ -1656,7 +1660,7 @@ FormHelperAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
         var userId = this.getParameter('sysparm_user_id');
         var result = { success: false };
 
-        var gr = new GlideRecord('sys_user');
+        var gr = new GlideRecordSecure('sys_user');
         if (gr.get(userId)) {
             result.success = true;
             result.data = {
@@ -1678,7 +1682,7 @@ FormHelperAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
         var ciId = this.getParameter('sysparm_ci_id');
         var result = { success: false };
 
-        var gr = new GlideRecord('cmdb_ci');
+        var gr = new GlideRecordSecure('cmdb_ci');
         if (gr.get(ciId)) {
             result.success = true;
             result.data = {
@@ -1705,7 +1709,7 @@ FormHelperAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
 
         if (result.valid) {
             // Check if email exists in system
-            var gr = new GlideRecord('sys_user');
+            var gr = new GlideRecordSecure('sys_user');
             gr.addQuery('email', email);
             gr.query();
             result.exists = gr.hasNext();
@@ -1714,9 +1718,7 @@ FormHelperAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
         return JSON.stringify(result);
     },
 
-    isPublic: function() {
-        return true;
-    },
+    isPublic: function() { return false; }, // Guests cannot call this class
 
     type: 'FormHelperAjax'
 });
@@ -1724,11 +1726,11 @@ FormHelperAjax.prototype = Object.extendsObject(AbstractAjaxProcessor, {
 
 ## Related Skills
 
-- `admin/script-sync` - Local development and version control
-- `admin/update-set-management` - Track script changes
-- `admin/application-scope` - Scoped application development
-- `admin/script-execution` - Test scripts
-- `catalog/variable-management` - Using script includes in catalogs
+- `script-sync` - Local development and version control
+- `update-set-management` - Track script changes
+- `application-scope` - Scoped application development
+- `script-execution` - Test scripts
+- `variable-management` - Using script includes in catalogs
 
 ## References
 

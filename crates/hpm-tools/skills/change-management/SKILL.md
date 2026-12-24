@@ -1,7 +1,7 @@
 ---
 name: change-management
-version: 1.0.1
-description: Complete change lifecycle management including RFC creation, CAB preparation, approval workflows, implementation coordination, and post-implementation review
+version: 1.0.3
+description: "Use when raising, scheduling, approving, implementing or reviewing a change request: RFC creation, CAB preparation, approvals, implementation and PIR."
 author: Happy Technologies LLC
 tags: [itsm, change, rfc, cab, approval, implementation, pir, itil]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -14,12 +14,11 @@ tools:
     - SN-Query-Table
     - SN-Create-Record
     - SN-Update-Record
-    - SN-Add-Work-Notes
   rest:
     - /api/now/table/change_request
     - /api/now/table/change_task
     - /api/now/table/sysapproval_approver
-    - /api/now/table/std_change_catalog
+    - /api/now/table/std_change_record_producer
     - /api/now/table/sys_journal_field
   native:
     - Bash
@@ -49,7 +48,7 @@ This skill provides end-to-end guidance for managing changes in ServiceNow follo
 - **Roles:** `itil`, `change_manager`, or `cab_member`
 - **Access:** Read/write to change_request, change_task tables
 - **Knowledge:** Change management process, CAB procedures
-- **Related Skills:** `itsm/problem-analysis` (for fix implementation)
+- **Related Skills:** `problem-analysis` (for fix implementation)
 
 ## Procedure
 
@@ -85,7 +84,7 @@ Parameters:
     type: normal
     category: [Hardware/Software/Network/Other]
     priority: 3
-    risk: moderate
+    risk: 3  # 2 = High, 3 = Moderate, 4 = Low
     impact: 2
     assignment_group: [implementation_team_sys_id]
     cmdb_ci: [affected_ci_sys_id]
@@ -105,7 +104,7 @@ Content-Type: application/json
   "type": "normal",
   "category": "Software",
   "priority": "3",
-  "risk": "moderate",
+  "risk": "3",
   "impact": "2",
   "assignment_group": "group_sys_id",
   "cmdb_ci": "ci_sys_id",
@@ -120,10 +119,20 @@ Content-Type: application/json
 ```
 Tool: SN-Query-Table
 Parameters:
-  table_name: std_change_catalog
-  query: active=true^namLIKE[keyword]
-  fields: sys_id,name,short_description,template
+  table_name: std_change_record_producer
+  query: active=true^retired=false^nameLIKE[keyword]
+  fields: sys_id,name,short_description,current_version
   limit: 10
+```
+
+**Find the change model:** `type` follows the change model, so get the model's sys_id (`Standard` here,
+`Emergency` in Step 1.3). Without `chg_model` the instance applies the Normal model and sets `type` to `normal`.
+```
+Tool: SN-Query-Table
+Parameters:
+  table_name: chg_model
+  query: name=Standard
+  fields: sys_id,name
 ```
 
 **Create from template:**
@@ -142,7 +151,8 @@ Parameters:
       - Scheduled Date: [date]
       - Requestor: [name]
     type: standard
-    std_change_producer_version: [template_sys_id]
+    chg_model: [standard_model_sys_id]
+    std_change_producer_version: [template_current_version_sys_id]
     category: [from template]
     assignment_group: [implementation_team]
     cmdb_ci: [target_ci]
@@ -183,13 +193,14 @@ Parameters:
       - Time: [timestamp]
       - Method: [phone/in-person]
     type: emergency
+    chg_model: [emergency_model_sys_id]
     category: [category]
     priority: 1
-    risk: high
+    risk: 2  # High
     impact: 1
     assignment_group: [implementation_team]
     cmdb_ci: [affected_ci]
-    reason: |
+    justification: |
       EMERGENCY REASON:
       [Detailed reason for emergency classification]
     start_date: [immediate]
@@ -407,52 +418,54 @@ Parameters:
 #### Step 3.2: Create CAB Presentation Summary
 
 ```
-Tool: SN-Add-Work-Notes
+Tool: SN-Update-Record
 Parameters:
+  table_name: change_request
   sys_id: [change_sys_id]
-  work_notes: |
-    === CAB PRESENTATION SUMMARY ===
+  data:
+    work_notes: |
+      === CAB PRESENTATION SUMMARY ===
 
-    CHANGE: [CHG#]
-    TITLE: [Short description]
-    REQUESTOR: [Name/Team]
+      CHANGE: [CHG#]
+      TITLE: [Short description]
+      REQUESTOR: [Name/Team]
 
-    WHAT:
-    [One paragraph summary of the change]
+      WHAT:
+      [One paragraph summary of the change]
 
-    WHY:
-    [Business justification in 2-3 sentences]
+      WHY:
+      [Business justification in 2-3 sentences]
 
-    WHEN:
-    - Proposed Start: [date/time]
-    - Proposed End: [date/time]
-    - Duration: [X hours]
-    - Maintenance Window: [Yes/No - description]
+      WHEN:
+      - Proposed Start: [date/time]
+      - Proposed End: [date/time]
+      - Duration: [X hours]
+      - Maintenance Window: [Yes/No - description]
 
-    WHO IS AFFECTED:
-    - Users: [groups/count]
-    - Services: [list]
-    - Regions: [if applicable]
+      WHO IS AFFECTED:
+      - Users: [groups/count]
+      - Services: [list]
+      - Regions: [if applicable]
 
-    RISK ASSESSMENT:
-    - Risk Level: [Low/Moderate/High]
-    - Impact if Fails: [description]
-    - Likelihood of Failure: [Low/Medium/High]
+      RISK ASSESSMENT:
+      - Risk Level: [Low/Moderate/High]
+      - Impact if Fails: [description]
+      - Likelihood of Failure: [Low/Medium/High]
 
-    MITIGATION:
-    - [Key mitigation 1]
-    - [Key mitigation 2]
+      MITIGATION:
+      - [Key mitigation 1]
+      - [Key mitigation 2]
 
-    ROLLBACK:
-    - Rollback possible: [Yes/No]
-    - Rollback time: [X minutes/hours]
-    - Point of no return: [time/step]
+      ROLLBACK:
+      - Rollback possible: [Yes/No]
+      - Rollback time: [X minutes/hours]
+      - Point of no return: [time/step]
 
-    DEPENDENCIES:
-    - [Other changes/freezes/events]
+      DEPENDENCIES:
+      - [Other changes/freezes/events]
 
-    APPROVAL REQUESTED:
-    [Standard/Expedited approval request]
+      APPROVAL REQUESTED:
+      [Standard/Expedited approval request]
 ```
 
 #### Step 3.3: Query Scheduled CAB Changes
@@ -462,9 +475,8 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: change_request
-  query: cab_required=true^cab_date>=javascript:gs.beginningOfToday()^cab_dateONThis week@javascript:gs.beginningOfThisWeek()@javascript:gs.endOfThisWeek()^state=-4
+  query: cab_required=true^cab_date>=javascript:gs.beginningOfThisWeek()^cab_date<=javascript:gs.endOfThisWeek()^stateIN-4,-3^ORDERBYcab_date
   fields: number,short_description,cab_date,requested_by,assignment_group,risk,priority
-  order_by: cab_date
 ```
 
 ### Phase 4: Change Approval
@@ -479,24 +491,38 @@ Parameters:
   fields: sys_id,approver,state,comments,sys_updated_on
 ```
 
-#### Step 4.2: Approve Change (as Approver)
+#### Step 4.2: Record an Approval Decision
 
-**Using MCP:**
+Approvals are `sysapproval_approver` records. Record a decision only when the approver has given it to you:
+updating another user's approval record decides on their behalf.
+
+**Find your pending approval:**
 ```
-Tool: SN-Approve-Change
+Tool: SN-Query-Table
 Parameters:
-  sys_id: [change_sys_id]
-  approval_state: approved
-  comments: |
-    Approved based on:
-    - Risk assessment reviewed and acceptable
-    - Implementation plan verified complete
-    - Rollback plan adequate
-    - Testing plan comprehensive
-    - Change window appropriate
+  table_name: sysapproval_approver
+  query: sysapproval=[change_sys_id]^approver.user_name=[your_user_name]^state=requested
+  fields: sys_id,approver,state
+```
 
-    Conditions:
-    - [Any conditions for approval]
+**Approve:**
+```
+Tool: SN-Update-Record
+Parameters:
+  table_name: sysapproval_approver
+  sys_id: [approver_record_sys_id]
+  data:
+    state: approved
+    comments: |
+      Approved based on:
+      - Risk assessment reviewed and acceptable
+      - Implementation plan verified complete
+      - Rollback plan adequate
+      - Testing plan comprehensive
+      - Change window appropriate
+
+      Conditions:
+      - [Any conditions for approval]
 ```
 
 **Using REST API:**
@@ -512,33 +538,43 @@ Content-Type: application/json
 
 **Reject Change:**
 ```
-Tool: SN-Approve-Change
+Tool: SN-Update-Record
 Parameters:
-  sys_id: [change_sys_id]
-  approval_state: rejected
-  comments: |
-    Change rejected for the following reasons:
+  table_name: sysapproval_approver
+  sys_id: [approver_record_sys_id]
+  data:
+    state: rejected
+    comments: |
+      Change rejected for the following reasons:
 
-    1. [Reason 1]
-    2. [Reason 2]
+      1. [Reason 1]
+      2. [Reason 2]
 
-    Required remediation before resubmission:
-    - [Action 1]
-    - [Action 2]
+      Required remediation before resubmission:
+      - [Action 1]
+      - [Action 2]
 
-    Please address these concerns and resubmit.
+      Please address these concerns and resubmit.
 ```
 
-#### Step 4.3: Move to Scheduled State
+A rejection sets the change's `approval` to `rejected` and returns it to New.
 
-**After approval:**
+**`SN-Approve-Change`** (`change_number`, `approval_comments`): from server 7.4.0 it approves your own requested
+approval, or one delegated to you, and reports an error when you have none. ServiceNow's approval rules may then
+update other approvers' records, for example to Not Required. Earlier 7.x versions only set the change request's
+`approval` field, so use the approval records above there. It cannot reject in any version (other parameters are
+ignored).
+
+#### Step 4.3: Confirm the Change is Scheduled
+
+When the last required approval is recorded, the change moves to Scheduled (-2). Read `state` back, then record
+the schedule:
 ```
 Tool: SN-Update-Record
 Parameters:
   table_name: change_request
   sys_id: [change_sys_id]
   data:
-    state: -1  # Scheduled
     work_notes: |
       === CHANGE APPROVED AND SCHEDULED ===
 
@@ -564,7 +600,7 @@ Tool: SN-Create-Record
 Parameters:
   table_name: change_task
   data:
-    parent: [change_sys_id]
+    change_request: [change_sys_id]
     change_task_type: planning
     short_description: "Pre-Implementation: [Task description]"
     description: |
@@ -602,7 +638,7 @@ Parameters:
   table_name: change_request
   sys_id: [change_sys_id]
   data:
-    state: -2  # Implement
+    state: -1  # Implement
     work_notes: |
       === IMPLEMENTATION STARTED ===
 
@@ -622,25 +658,27 @@ Parameters:
 #### Step 5.3: Document Implementation Progress
 
 ```
-Tool: SN-Add-Work-Notes
+Tool: SN-Update-Record
 Parameters:
+  table_name: change_request
   sys_id: [change_sys_id]
-  work_notes: |
-    === IMPLEMENTATION LOG ===
+  data:
+    work_notes: |
+      === IMPLEMENTATION LOG ===
 
-    [HH:MM] - Step [X]: [Description]
-    Status: COMPLETE
-    Notes: [Any observations]
+      [HH:MM] - Step [X]: [Description]
+      Status: COMPLETE
+      Notes: [Any observations]
 
-    [HH:MM] - Step [X+1]: [Description]
-    Status: IN PROGRESS
+      [HH:MM] - Step [X+1]: [Description]
+      Status: IN PROGRESS
 
-    Current Overall Status: ON TRACK / DELAYED / AT RISK
+      Current Overall Status: ON TRACK / DELAYED / AT RISK
 
-    Issues Encountered:
-    - [Issue if any, or "None"]
+      Issues Encountered:
+      - [Issue if any, or "None"]
 
-    Next Milestone: [Description] at [time]
+      Next Milestone: [Description] at [time]
 ```
 
 #### Step 5.4: Complete Implementation
@@ -684,7 +722,7 @@ Tool: SN-Create-Record
 Parameters:
   table_name: change_task
   data:
-    parent: [change_sys_id]
+    change_request: [change_sys_id]
     change_task_type: review
     short_description: "Post-Implementation Review - [CHG#]"
     description: |
@@ -715,46 +753,48 @@ Parameters:
 #### Step 6.2: Document PIR Results
 
 ```
-Tool: SN-Add-Work-Notes
+Tool: SN-Update-Record
 Parameters:
+  table_name: change_request
   sys_id: [change_sys_id]
-  work_notes: |
-    === POST-IMPLEMENTATION REVIEW ===
+  data:
+    work_notes: |
+      === POST-IMPLEMENTATION REVIEW ===
 
-    PIR Date: [date]
-    Attendees: [list]
+      PIR Date: [date]
+      Attendees: [list]
 
-    CHANGE OUTCOME: [Successful/Successful with Issues/Partial/Failed/Rolled Back]
+      CHANGE OUTCOME: [Successful/Successful with Issues/Partial/Failed/Rolled Back]
 
-    METRICS:
-    - Planned Duration: [X hours]
-    - Actual Duration: [Y hours]
-    - Variance: [+/- Z hours]
-    - User Impact: [None/Minimal/Moderate/Significant]
+      METRICS:
+      - Planned Duration: [X hours]
+      - Actual Duration: [Y hours]
+      - Variance: [+/- Z hours]
+      - User Impact: [None/Minimal/Moderate/Significant]
 
-    WHAT WENT WELL:
-    1. [Positive outcome 1]
-    2. [Positive outcome 2]
-    3. [Positive outcome 3]
+      WHAT WENT WELL:
+      1. [Positive outcome 1]
+      2. [Positive outcome 2]
+      3. [Positive outcome 3]
 
-    WHAT COULD BE IMPROVED:
-    1. [Improvement area 1]
-    2. [Improvement area 2]
-    3. [Improvement area 3]
+      WHAT COULD BE IMPROVED:
+      1. [Improvement area 1]
+      2. [Improvement area 2]
+      3. [Improvement area 3]
 
-    DEVIATIONS FROM PLAN:
-    - [Deviation 1 and why]
-    - [Deviation 2 and why]
+      DEVIATIONS FROM PLAN:
+      - [Deviation 1 and why]
+      - [Deviation 2 and why]
 
-    ACTION ITEMS:
-    1. [Action] - Owner: [name] - Due: [date]
-    2. [Action] - Owner: [name] - Due: [date]
+      ACTION ITEMS:
+      1. [Action] - Owner: [name] - Due: [date]
+      2. [Action] - Owner: [name] - Due: [date]
 
-    LESSONS LEARNED:
-    - [Lesson that should be shared]
-    - [Process improvement suggestion]
+      LESSONS LEARNED:
+      - [Lesson that should be shared]
+      - [Process improvement suggestion]
 
-    PIR STATUS: Complete
+      PIR STATUS: Complete
 ```
 
 #### Step 6.3: Close Change Request
@@ -803,12 +843,12 @@ Parameters:
 ```
 ┌────────────┐    ┌──────────┐    ┌───────────┐    ┌───────────┐
 │    New     │───►│  Assess  │───►│ Authorize │───►│ Scheduled │
-│   (-5)     │    │   (-4)   │    │   (-3)    │    │   (-1)    │
+│   (-5)     │    │   (-4)   │    │   (-3)    │    │   (-2)    │
 └────────────┘    └──────────┘    └───────────┘    └─────┬─────┘
                                                          │
 ┌────────────┐    ┌──────────┐    ┌───────────┐         │
 │   Closed   │◄───│  Review  │◄───│ Implement │◄────────┘
-│    (3)     │    │   (0)    │    │   (-2)    │
+│    (3)     │    │   (0)    │    │   (-1)    │
 └────────────┘    └──────────┘    └───────────┘
                         │
                         └───────► Canceled (4)
@@ -831,11 +871,10 @@ Parameters:
 |------|---------|-------|
 | `SN-List-ChangeRequests` | List changes by criteria | All |
 | `SN-Create-Record` | Create change, tasks | 1, 5, 6 |
-| `SN-Update-Record` | Update change status, plans | 2-6 |
-| `SN-Add-Work-Notes` | Document all activities | All |
+| `SN-Update-Record` | Update change status, plans, work notes, approval records | 2-6 |
 | `SN-Add-Change-Comment` | Stakeholder communication | 3, 5 |
 | `SN-Assign-Change` | Assign to teams/individuals | 1, 5 |
-| `SN-Approve-Change` | Approve/reject changes | 4 |
+| `SN-Approve-Change` | Approve your own requested approval, server 7.4.0 and later (see Step 4.2) | 4 |
 | `SN-Query-Table` | Query approvals, tasks | All |
 
 ### REST API Endpoints
@@ -848,7 +887,7 @@ Parameters:
 | `/api/now/table/change_task` | POST | Create tasks |
 | `/api/now/table/sysapproval_approver` | GET | Check approvals |
 | `/api/now/table/sysapproval_approver/{sys_id}` | PATCH | Approve/reject |
-| `/api/now/table/std_change_catalog` | GET | List standard changes |
+| `/api/now/table/std_change_record_producer` | GET | List standard change templates |
 
 ## Best Practices
 
@@ -920,11 +959,11 @@ Testing: Minimal (risk accepted)
 
 ## Related Skills
 
-- `itsm/incident-lifecycle` - For related incidents
-- `itsm/major-incident` - Emergency changes during major incidents
-- `itsm/problem-analysis` - Changes for permanent fixes
-- `admin/deployment-workflow` - Release coordination
-- `admin/update-set-management` - CMDB updates
+- `incident-lifecycle` - For related incidents
+- `major-incident` - Emergency changes during major incidents
+- `problem-analysis` - Changes for permanent fixes
+- `deployment-workflow` - Release coordination
+- `update-set-management` - Update sets for configuration changes
 
 ## References
 

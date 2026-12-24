@@ -1,12 +1,12 @@
 ---
 name: application-scope
-version: 1.0.1
-description: Manage scoped application development including setting application context and update set alignment
+version: 1.0.3
+description: Manage application scope and matching update sets. Use before creating or changing records in a scoped application, or when changes land in the wrong scope or update set.
 author: Happy Technologies LLC
 tags: [admin, scope, application, development, scoped-app]
 platforms: [claude-code, claude-desktop, cursor, any]
 tools:
-  mcp: [SN-Set-Current-Application, SN-Set-Update-Set, SN-Get-Current-Update-Set, SN-Query-Table, SN-Create-Record]
+  mcp: [SN-Set-Current-Application, SN-Set-Update-Set, SN-Get-Current-Update-Set, SN-Query-Table, SN-Create-Record, SN-Update-Record]
   rest: [/api/now/table/sys_app, /api/now/table/sys_update_set]
   native: [Bash, Read]
 complexity: intermediate
@@ -28,7 +28,7 @@ Scoped application development in ServiceNow requires careful management of appl
 - Required ServiceNow roles: `admin` or `application_creator`
 - An existing scoped application or permission to create one
 - Understanding of ServiceNow application scopes and namespaces
-- Related skills: `admin/update-set-management` (must understand update sets first)
+- Related skills: `update-set-management` (must understand update sets first)
 
 ## Procedure
 
@@ -46,19 +46,17 @@ Parameters:
   limit: 50
 ```
 
-**Expected Response:**
+**Expected Response:** `Found 1 records in sys_app:` followed by
 ```json
-{
-  "result": [
-    {
-      "sys_id": "abc123def456...",
-      "name": "My Custom Application",
-      "scope": "x_myco_custom_app",
-      "version": "1.0.0",
-      "vendor": "My Company"
-    }
-  ]
-}
+[
+  {
+    "sys_id": "abc123def456...",
+    "name": "My Custom Application",
+    "scope": "x_myco_custom_app",
+    "version": "1.0.0",
+    "vendor": "My Company"
+  }
+]
 ```
 
 **Decision Points:**
@@ -79,7 +77,10 @@ Parameters:
 
 **Important:** The tool switches scope through the UI application picker and reads the picker back in the same session.
 It reports success, with the previous scope, only when the change took effect; otherwise it returns an error. Pass
-`global` as `app_sys_id` to return to the Global scope.
+`global` as `app_sys_id` to return to the Global scope. From server 7.3.1 it also saves the scope as your
+`apps.current_app` user preference, so later sessions start in it; earlier releases switch only the current session.
+ServiceNow keeps a current update set per application, so switching scope
+can change the current update set.
 
 **Verification:**
 ```
@@ -132,8 +133,8 @@ Parameters:
 ```
 
 The tool also uses the UI picker and verifies the change in the same session; the response names the previous update
-set. If the change cannot be verified, no success is reported and the tool writes a fix script to `./scripts` for manual
-execution in Scripts - Background. It has no scheduled-job fallback.
+set. If the change cannot be verified, no success is reported and the tool writes a fix script to `./scripts` on the
+machine that runs the server, for manual execution in Scripts - Background. It has no scheduled-job fallback.
 
 **Verification:**
 ```
@@ -144,10 +145,11 @@ Parameters: (none required)
 **Expected Response:**
 ```json
 {
-  "name": "My Custom App - Feature Development v1.1",
-  "sys_id": "xyz789ghi012...",
-  "state": "in progress",
-  "application": "abc123def456..."
+  "result": {
+    "name": "My Custom App - Feature Development v1.1 [My Custom Application]",
+    "value": "xyz789ghi012...",
+    "sys_id": "xyz789ghi012..."
+  }
 }
 ```
 
@@ -233,7 +235,7 @@ Parameters:
 | **Limited GlideRecord access** | Cannot query all global tables by default | Request cross-scope access via Application Properties |
 | **Restricted APIs** | Some GlideSystem APIs unavailable | Use allowed APIs or request elevation |
 | **UI limitations** | Cannot modify global UI elements | Create scoped UI components |
-| **Script Include visibility** | Must explicitly expose for cross-scope | Set `accessible_from: all_application_scopes` |
+| **Script Include visibility** | Must explicitly expose for cross-scope | Set "Accessible from" to all application scopes (`access: public`) |
 
 ### Cross-Scope Access
 
@@ -244,11 +246,16 @@ Tool: SN-Create-Record
 Parameters:
   table_name: sys_scope_privilege
   data:
-    application: abc123def456...
-    table: incident
-    operation: read_write
+    source_scope: abc123def456...
+    target_scope: global
+    target_type: sys_db_object
+    target_name: incident
+    operation: read
     status: allowed
 ```
+
+`source_scope` is the requesting application and `target_scope` owns the resource. `operation` is one of `read`,
+`write`, `create`, `delete`, or `execute`, so grant each operation with its own record.
 
 ## Best Practices
 
@@ -294,7 +301,7 @@ Parameters:
 **Cause:** Scoped application lacks permission to access target table
 **Solution:**
 1. Create sys_scope_privilege record granting access
-2. Or modify script include to use `GlideRecordSecure` with elevated privileges
+2. Check the target table's Application Access settings (`read_access`, `create_access`, `update_access`, `delete_access` on `sys_db_object`)
 3. Request cross-scope access in Application Properties
 
 ### Common Issue 5: Update Set Associated with Wrong Application
@@ -493,8 +500,10 @@ Parameters:
   table_name: sys_script
   data:
     name: Validate Custom Record
-    table: x_myco_custom_app_records
+    collection: x_myco_custom_app_records
     when: before
+    action_insert: true
+    action_update: true
     active: true
     script: |
       (function executeRule(current, previous) {
@@ -514,10 +523,10 @@ Parameters:
 
 ## Related Skills
 
-- `admin/update-set-management` - Managing update sets in detail
-- `admin/instance-management` - Switching instances for scoped development
-- `admin/deployment-workflow` - Deploying scoped applications across instances
-- `admin/batch-operations` - Bulk operations within a scope
+- `update-set-management` - Managing update sets in detail
+- `instance-management` - Switching instances for scoped development
+- `deployment-workflow` - Deploying scoped applications across instances
+- `batch-operations` - Bulk operations within a scope
 
 ## References
 

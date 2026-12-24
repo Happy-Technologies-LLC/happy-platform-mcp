@@ -1,7 +1,7 @@
 ---
 name: deployment-workflow
-version: 1.0.0
-description: Complete instance-to-instance deployment workflow including update set export, import, preview, conflict resolution, validation, and rollback procedures
+version: 1.1.1
+description: "Promote changes between instances: update set export, import, preview, conflicts, validation, and back-out. Use when moving configuration or data records to another instance."
 author: Happy Technologies LLC
 tags: [admin, deployment, update-set, migration, promotion, rollback, devops]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -10,12 +10,11 @@ tools:
     - SN-Clone-Update-Set
     - SN-Move-Records-To-Update-Set
     - SN-Inspect-Update-Set
+    - SN-Upsert-Records
     - SN-Query-Table
     - SN-Create-Record
     - SN-Update-Record
     - SN-Execute-Background-Script
-    - SN-Get-Current-Update-Set
-    - SN-List-Update-Sets
   rest:
     - /api/now/table/sys_update_set
     - /api/now/table/sys_update_xml
@@ -39,7 +38,7 @@ This skill provides a complete framework for deploying ServiceNow configurations
 - Update set export and import processes
 - Preview and conflict resolution strategies
 - Post-deployment validation
-- Rollback procedures for failed deployments
+- Back-out procedures for failed deployments
 
 **When to use:** When promoting configuration changes through the SDLC pipeline or migrating customizations between ServiceNow instances.
 
@@ -49,8 +48,10 @@ This skill provides a complete framework for deploying ServiceNow configurations
 
 - **Roles:** `admin` or `update_set_admin` on both source and target instances
 - **Access:** sys_update_set, sys_update_xml, sys_remote_update_set tables
+- **Server:** Happy Platform MCP 7.3.1 or later for `SN-Upsert-Records`. If the tool is not listed, say so; do not
+  replace it with a background script without approval.
 - **Environment:** Properly configured instance connections (for automated retrieval)
-- **Related Skills:** `admin/update-set-management` should be completed first
+- **Related Skills:** `update-set-management` should be completed first
 
 ## Deployment Pipeline Overview
 
@@ -79,7 +80,7 @@ Before deployment, thoroughly review what will be deployed.
 ```
 Tool: SN-Inspect-Update-Set
 Parameters:
-  update_set_sys_id: [your_update_set_sys_id]
+  update_set: <update_set_sys_id>
   instance: dev
 ```
 
@@ -88,19 +89,20 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_update_xml
-  query: update_set=[update_set_sys_id]
+  query: update_set=<update_set_sys_id>
   fields: name,type,target_name,action,sys_created_on,sys_created_by
   limit: 500
   instance: dev
 ```
 
-**Expected Output Categories:**
-| Type | Count | Description |
-|------|-------|-------------|
-| sys_script | 5 | Business Rules |
-| sys_ui_policy | 3 | UI Policies |
-| sys_script_include | 2 | Script Includes |
-| sys_ui_action | 1 | UI Actions |
+`SN-Inspect-Update-Set` returns the set's name and state, `total_records`, `ready_to_deploy` (true only when the state is `complete`), and one entry per type with its count and up to 10 names. For example:
+
+| Type | Count |
+|------|-------|
+| Business Rule | 5 |
+| UI Policy | 3 |
+| Script Include | 2 |
+| UI Action | 1 |
 
 #### Step 1.2: Validate Configuration Quality
 
@@ -111,17 +113,16 @@ Check for common deployment issues.
 Tool: SN-Execute-Background-Script
 Parameters:
   script: |
-    var updateSetId = '[update_set_sys_id]';
+    var updateSetId = '<update_set_sys_id>';
     var issues = [];
 
-    // Check for hardcoded sys_ids (potential issue)
+    // Check for hardcoded sys_ids in quoted script literals (potential issue)
     var gr = new GlideRecord('sys_update_xml');
     gr.addQuery('update_set', updateSetId);
-    gr.addQuery('payload', 'CONTAINS', 'sys_id');
     gr.query();
 
     while (gr.next()) {
-      if (gr.payload.indexOf("'32") > -1 || gr.payload.indexOf('"32') > -1) {
+      if (/['"][0-9a-f]{32}['"]/.test(String(gr.payload))) {
         issues.push('Potential hardcoded sys_id in: ' + gr.name);
       }
     }
@@ -150,7 +151,7 @@ Identify and document update set dependencies.
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_update_set
-  query: parent=[update_set_sys_id]^ORbase_update_set=[update_set_sys_id]
+  query: parent=<update_set_sys_id>^ORbase_update_set=<update_set_sys_id>
   fields: name,sys_id,state,description
   instance: dev
 ```
@@ -178,21 +179,21 @@ Ensure update set is marked complete before export.
 Tool: SN-Update-Record
 Parameters:
   table_name: sys_update_set
-  sys_id: [update_set_sys_id]
+  sys_id: <update_set_sys_id>
   data:
     state: complete
   instance: dev
 ```
 
-#### Step 2.2: Clone for Backup (Recommended)
+#### Step 2.2: Clone as a Reference Copy (Optional)
 
-Create a backup clone before deployment.
+Keep a copy of exactly what was shipped. The clone holds the new versions of the records, so deploying it does not undo anything; to undo a commit, see Phase 7.
 
 **Using MCP:**
 ```
 Tool: SN-Clone-Update-Set
 Parameters:
-  source_update_set_sys_id: [update_set_sys_id]
+  source_update_set_id: <update_set_sys_id>
   new_name: "PROJ123-FEAT-CustomerPortal-v1-BACKUP-20260206"
   instance: dev
 ```
@@ -206,18 +207,12 @@ Parameters:
 4. Save the XML file
 
 **Option B: Automated Remote Instance Retrieval**
-If instances are connected:
+If instances are connected, check the update source on the target; retrieval itself is started in the target instance UI (Step 3.1):
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Query-Table
 Parameters:
-  script: |
-    var source = new GlideRecord('sys_update_set_source');
-    source.get('name', 'Development Instance');
-
-    var updateSet = '[update_set_name]';
-    // Trigger retrieval via update set source
-    gs.info('Retrieval must be initiated from target instance UI');
-  description: Check update set source configuration
+  table_name: sys_update_set_source
+  fields: name,url,active
   instance: test
 ```
 
@@ -244,20 +239,22 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_remote_update_set
-  query: name=[update_set_name]
-  fields: name,state,remote_sys_id,description,collision_count
+  query: name=<update_set_name>
+  fields: sys_id,name,state,remote_sys_id,description,update_set
   instance: test
 ```
 
 **States:**
 | State | Meaning |
 |-------|---------|
-| Loaded | Ready for preview |
-| Previewing | Preview in progress |
-| Previewed | Ready for commit |
-| Committing | Commit in progress |
-| Committed | Successfully applied |
-| Error | Failed - check logs |
+| loading | Import in progress |
+| loaded | Ready for preview |
+| previewing | Preview in progress |
+| previewed | Ready for commit once problems are resolved |
+| committing | Commit in progress |
+| committed | Successfully applied |
+| partial | Partially committed |
+| backedout | Backed out |
 
 ### Phase 4: Preview and Conflict Resolution
 
@@ -275,8 +272,8 @@ Preview identifies potential conflicts before committing.
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_remote_update_set
-  query: name=[update_set_name]
-  fields: name,state,collision_count,error_count
+  query: name=<update_set_name>
+  fields: name,state,collisions,inserted,updated,deleted
   instance: test
 ```
 
@@ -287,16 +284,18 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_update_preview_problem
-  query: remote_update_set=[remote_update_set_sys_id]
-  fields: description,type,status,disposition
+  query: remote_update_set=<remote_update_set_sys_id>
+  fields: description,type,status
   limit: 100
   instance: test
 ```
 
-**Conflict Types and Resolution:**
+`type` is `error` or `warning`. `status` is empty while unresolved, `ignored` after "Accept remote update", and `skipped` after "Skip remote update".
 
-| Type | Description | Resolution |
-|------|-------------|------------|
+**Common Problems and Resolution:**
+
+| Problem | Description | Resolution |
+|---------|-------------|------------|
 | Collision | Same record modified in target | Choose which version to keep |
 | Missing Reference | Referenced record doesn't exist | Create dependency or skip |
 | Validation Error | Script/config validation failed | Fix source and re-export |
@@ -304,51 +303,12 @@ Parameters:
 
 #### Step 4.3: Resolve Conflicts
 
-**For Collisions - Accept Remote (Source Wins):**
-```
-Tool: SN-Update-Record
-Parameters:
-  table_name: sys_update_preview_problem
-  sys_id: [problem_sys_id]
-  data:
-    disposition: Accept remote update
-  instance: test
-```
+Resolve each problem on the retrieved update set in the UI:
 
-**For Collisions - Skip (Target Wins):**
-```
-Tool: SN-Update-Record
-Parameters:
-  table_name: sys_update_preview_problem
-  sys_id: [problem_sys_id]
-  data:
-    disposition: Skip remote update
-  instance: test
-```
+- **Accept remote update** - the source instance wins
+- **Skip remote update** - the target instance keeps its version
 
-**Bulk Resolution Script:**
-```
-Tool: SN-Execute-Background-Script
-Parameters:
-  script: |
-    var remoteSetId = '[remote_update_set_sys_id]';
-
-    // Accept all remote updates (source wins for all)
-    var gr = new GlideRecord('sys_update_preview_problem');
-    gr.addQuery('remote_update_set', remoteSetId);
-    gr.addQuery('disposition', '');  // Unresolved only
-    gr.query();
-
-    var count = 0;
-    while (gr.next()) {
-      gr.disposition = 'Accept remote update';
-      gr.update();
-      count++;
-    }
-    gs.info('Resolved ' + count + ' conflicts by accepting remote updates');
-  description: Bulk resolve conflicts - accept remote
-  instance: test
-```
+These are UI actions that run platform logic. Do not write the `status` field directly with `SN-Update-Record` or a script.
 
 ### Phase 5: Commit Update Set
 
@@ -361,7 +321,7 @@ Before committing, verify all conflicts are resolved.
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_update_preview_problem
-  query: remote_update_set=[remote_update_set_sys_id]^dispositionISEMPTY
+  query: remote_update_set=<remote_update_set_sys_id>^statusISEMPTY
   fields: description,type
   instance: test
 ```
@@ -381,12 +341,12 @@ If count > 0, resolve all problems before proceeding.
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_remote_update_set
-  query: name=[update_set_name]
-  fields: name,state,committed_on,committed_by
+  query: name=<update_set_name>
+  fields: name,state,commit_date,update_set
   instance: test
 ```
 
-Expected state: "Committed"
+Expected state: `committed`. `update_set` is the local update set the commit created; Phases 6 and 7 use its sys_id.
 
 ### Phase 6: Post-Deployment Validation
 
@@ -397,7 +357,7 @@ Expected state: "Committed"
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_update_version
-  query: source_update_set=[remote_update_set_sys_id]
+  query: source=<local_update_set_sys_id>^state=current
   fields: name,type,state,action
   limit: 100
   instance: test
@@ -409,9 +369,11 @@ Parameters:
 ```
 Tool: SN-Create-Record
 Parameters:
-  table_name: sys_user_task
+  table_name: change_task
   data:
-    short_description: "Post-Deployment Testing: [update_set_name]"
+    change_request: <change_request_sys_id>
+    change_task_type: testing
+    short_description: "Post-Deployment Testing: <update_set_name>"
     description: |
       Deployment Validation Checklist:
 
@@ -422,12 +384,31 @@ Parameters:
       [ ] Scripts run without errors
       [ ] Integration points functional
       [ ] No console errors in browser
-    assigned_to: [tester_sys_id]
-    priority: 2
+    assigned_to: <tester_sys_id>
   instance: test
 ```
 
-#### Step 6.3: Monitor System Logs
+#### Step 6.3: Deploy Data Records Update Sets Do Not Carry
+
+Update sets capture configuration, not data such as groups, CIs, or reference rows. Deploy those with `SN-Upsert-Records`, matched on key fields, so the same manifest can be applied to each environment. Run it with `dry_run: true` first (the default is false), review `would_create`, `would_update`, and `refused`, then run again with `dry_run: false`.
+
+```
+Tool: SN-Upsert-Records
+Parameters:
+  table_name: sys_user_group
+  key_fields: [name]
+  records:
+    - name: Portal Support
+      description: Fulfills customer portal requests
+    - name: Portal Approvers
+      description: Approves customer portal requests
+  dry_run: true
+  instance: test
+```
+
+One call takes up to 100 records, reference fields take sys_ids, and there is no rollback.
+
+#### Step 6.4: Monitor System Logs
 
 **Check for Errors After Deployment:**
 ```
@@ -452,61 +433,39 @@ Parameters:
 
 #### Step 7.2: Immediate Rollback Options
 
-**Option A: Back Out Individual Records**
+**Option A: Back Out the Update Set**
+
+Open the local update set that the commit created (`update_set` on the retrieved update set) and use the "Back Out" related link. Review first what it will touch:
+
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Query-Table
 Parameters:
-  script: |
-    var remoteSetId = '[remote_update_set_sys_id]';
-
-    // Get all versions from this update set
-    var gr = new GlideRecord('sys_update_version');
-    gr.addQuery('source_update_set', remoteSetId);
-    gr.query();
-
-    gs.info('Found ' + gr.getRowCount() + ' records to potentially back out');
-
-    // List records for review
-    while (gr.next()) {
-      gs.info('Record: ' + gr.name + ' | Type: ' + gr.type + ' | Action: ' + gr.action);
-    }
-  description: List records from committed update set for rollback planning
+  table_name: sys_update_version
+  query: source=<local_update_set_sys_id>
+  fields: name,type,action,state
+  limit: 500
   instance: test
 ```
 
-**Option B: Revert to Previous Version**
+**Option B: Revert Individual Records**
 
-For individual records, use sys_update_version to restore:
+A record's versions are named `<table_name>_<record_sys_id>`:
+
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Query-Table
 Parameters:
-  script: |
-    var recordSysId = '[record_to_revert_sys_id]';
-    var tableName = '[table_name]';
-
-    // Find previous version
-    var version = new GlideRecord('sys_update_version');
-    version.addQuery('name', tableName + '_' + recordSysId);
-    version.orderByDesc('sys_recorded_at');
-    version.setLimit(2);  // Current and previous
-    version.query();
-
-    version.next();  // Skip current
-    if (version.next()) {
-      gs.info('Previous version found from: ' + version.sys_recorded_at);
-      // Restore would require loading the payload
-    } else {
-      gs.info('No previous version found');
-    }
-  description: Find previous version for rollback
+  table_name: sys_update_version
+  query: name=<table_name>_<record_sys_id>^ORDERBYDESCsys_recorded_at
+  fields: sys_id,state,source,sys_recorded_at
+  limit: 10
   instance: test
 ```
 
-**Option C: Full Rollback via Backup Clone**
+Open the earlier version in the UI and use "Revert to this version".
 
-If you created a backup clone:
-1. Deploy the backup update set
-2. Conflicts will restore previous versions
+**Option C: Ship a Fix Forward**
+
+Correct the records in the source instance and deploy a new update set through the same pipeline.
 
 #### Step 7.3: Document Rollback
 
@@ -540,7 +499,7 @@ Parameters:
 - [ ] Update set reviewed and contents validated
 - [ ] No hardcoded sys_ids or instance URLs
 - [ ] Dependencies identified and documented
-- [ ] Backup clone created
+- [ ] Back-out plan documented
 - [ ] Change request approved (if required)
 
 ### During Deployment
@@ -561,16 +520,17 @@ Parameters:
 | Operation | MCP Tool | Purpose |
 |-----------|----------|---------|
 | Inspect | SN-Inspect-Update-Set | Review update set contents |
-| Clone | SN-Clone-Update-Set | Create backup before deployment |
+| Clone | SN-Clone-Update-Set | Keep a copy of what was shipped |
 | Move Records | SN-Move-Records-To-Update-Set | Fix records in wrong set |
 | Query | SN-Query-Table | Check states and conflicts |
-| Update | SN-Update-Record | Resolve conflicts, update states |
-| Script | SN-Execute-Background-Script | Complex validation and rollback |
+| Update | SN-Update-Record | Update set states |
+| Upsert | SN-Upsert-Records | Deploy data records by key fields |
+| Script | SN-Execute-Background-Script | Complex validation |
 
 ## Best Practices
 
 - **Always Preview First:** Never commit without previewing
-- **Create Backups:** Clone update sets before major deployments
+- **Know the Back-Out Path:** Confirm "Back Out" is acceptable for this change before committing
 - **Document Everything:** Record all decisions and conflict resolutions
 - **Test Thoroughly:** Complete functional testing in each environment
 - **Deploy in Order:** Follow DEV → TEST → PROD pipeline strictly
@@ -601,7 +561,7 @@ Parameters:
 **Cause:** Referenced records not included in update set
 **Solution:**
 1. Export missing records in separate update set
-2. Use Data Preservers for data records
+2. Deploy data records with `SN-Upsert-Records` (Step 6.3)
 3. Deploy dependency update set first
 
 ### Performance Degradation After Deployment
@@ -615,10 +575,10 @@ Parameters:
 
 ## Related Skills
 
-- `admin/update-set-management` - Creating and managing update sets
-- `admin/batch-operations` - Bulk record operations for deployment
-- `admin/script-execution` - Background script execution for validation
-- `itsm/change-management` - Change process for production deployments
+- `update-set-management` - Creating and managing update sets
+- `batch-operations` - Bulk record operations for deployment
+- `script-execution` - Background script execution for validation
+- `change-management` - Change process for production deployments
 
 ## References
 

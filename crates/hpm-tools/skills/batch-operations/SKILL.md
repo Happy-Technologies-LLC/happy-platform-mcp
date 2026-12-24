@@ -1,7 +1,7 @@
 ---
 name: batch-operations
-version: 1.0.0
-description: Efficient bulk operations for mass record creation, updates with relationships, performance optimization, and error handling in batch processing
+version: 1.1.1
+description: Bulk create, update, upsert, and delete with relationships, dry runs, and error handling. Use when creating, changing, deleting, or importing many records at once.
 author: Happy Technologies LLC
 tags: [admin, batch, bulk, performance, optimization, mass-update, data-migration]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -9,6 +9,10 @@ tools:
   mcp:
     - SN-Batch-Create
     - SN-Batch-Update
+    - SN-Bulk-Update
+    - SN-Bulk-Delete
+    - SN-Upsert-Records
+    - SN-Aggregate
     - SN-Query-Table
     - SN-Create-Record
     - SN-Update-Record
@@ -45,30 +49,21 @@ This skill covers efficient techniques for bulk operations in ServiceNow:
 - **Access:** Target tables and related reference tables
 - **Knowledge:** GlideRecord API, table relationships, ServiceNow data model
 - **Environment:** Test in sub-production first for large operations
+- **Server:** Happy Platform MCP 7.3.1 or later for `SN-Aggregate`, `SN-Bulk-Update`, `SN-Bulk-Delete`, and
+  `SN-Upsert-Records`. If a tool is not listed, say so; do not replace it with a background script without approval.
 
-## Performance Guidelines
+## Choosing a Tool
 
-### Record Volume Recommendations
+| Task | Tool | Limit per call |
+|------|------|----------------|
+| Create explicit records | `SN-Batch-Create` | 100 operations |
+| Update known sys_ids, different data each | `SN-Batch-Update` | 100 updates |
+| Same change to every record matching a query | `SN-Bulk-Update` | 1,000 records |
+| Delete every record matching a query | `SN-Bulk-Delete` | 1,000 records |
+| Create or update by key fields (deploys, imports) | `SN-Upsert-Records` | 100 records |
+| Computed or conditional logic, or more than these limits | `SN-Execute-Background-Script`, scheduled job, or import set | - |
 
-| Volume | Method | Estimated Time |
-|--------|--------|----------------|
-| 1-10 | Parallel MCP calls | < 5 seconds |
-| 10-100 | SN-Batch-Create/Update | 5-30 seconds |
-| 100-1,000 | Background script batches | 1-5 minutes |
-| 1,000-10,000 | Scheduled job with batching | 10-60 minutes |
-| 10,000+ | Import sets or data pump | Hours |
-
-### MCP Parallel Processing
-
-**Tested and Verified:** 43+ parallel MCP calls successful in single message.
-
-```
-Parallel MCP calls are preferred for:
-- Independent record operations
-- Different tables
-- No interdependencies
-- Maximum throughput
-```
+Each tool validates its whole input before the first write. None of them is a database transaction: records are written one at a time.
 
 ## Procedure
 
@@ -82,39 +77,46 @@ Create multiple records in a single operation.
 ```
 Tool: SN-Batch-Create
 Parameters:
-  records:
-    - table_name: incident
+  operations:
+    - table: incident
       data:
         short_description: "Server down - Web01"
-        caller_id: [user_sys_id]
+        caller_id: <user_sys_id>
         category: hardware
-        priority: 1
-    - table_name: incident
+        impact: 1
+        urgency: 1
+    - table: incident
       data:
         short_description: "Server down - Web02"
-        caller_id: [user_sys_id]
+        caller_id: <user_sys_id>
         category: hardware
-        priority: 1
-    - table_name: incident
+        impact: 1
+        urgency: 1
+    - table: incident
       data:
         short_description: "Server down - Web03"
-        caller_id: [user_sys_id]
+        caller_id: <user_sys_id>
         category: hardware
-        priority: 1
+        impact: 1
+        urgency: 1
 ```
 
 **Response:**
 ```json
 {
   "success": true,
-  "created": [
-    { "table": "incident", "sys_id": "abc123...", "number": "INC0010001" },
-    { "table": "incident", "sys_id": "def456...", "number": "INC0010002" },
-    { "table": "incident", "sys_id": "ghi789...", "number": "INC0010003" }
-  ],
+  "created_count": 3,
+  "sys_ids": {
+    "operation_0": "<sys_id>",
+    "operation_1": "<sys_id>",
+    "operation_2": "<sys_id>"
+  },
   "errors": []
 }
 ```
+
+By default (`transaction: true`) the call stops at the first failed operation and deletes the records it already created, in reverse order. The error lists the failed operation, the rolled-back sys_ids, and any it could not delete. With `transaction: false` every operation is tried and nothing is deleted.
+Before 7.3.1 nothing is deleted: records created before the failure remain, and the error lists them.
 
 #### Step 1.2: Parallel MCP Calls
 
@@ -141,42 +143,38 @@ Parameters:
 # Call 3-10: Continue pattern...
 ```
 
-All calls execute simultaneously - no waiting between operations.
+Whether calls actually run at the same time depends on the MCP client.
 
 #### Step 1.3: Create with Relationships
 
-Create parent and child records maintaining relationships.
+Name a record with `save_as` and reference it in later operations as `${name}`. One call creates the parent and its children.
 
-**Using MCP (Sequential for Dependencies):**
+**Using MCP:**
 ```
-# Step 1: Create parent record
-Tool: SN-Create-Record
-Parameters:
-  table_name: change_request
-  data:
-    short_description: "Server Infrastructure Upgrade"
-    category: hardware
-    type: standard
-
-# Step 2: Create child tasks (use parent sys_id from step 1)
 Tool: SN-Batch-Create
 Parameters:
-  records:
-    - table_name: change_task
+  operations:
+    - table: change_request
+      save_as: chg
       data:
-        parent: [change_request_sys_id]
+        short_description: "Server Infrastructure Upgrade"
+        category: hardware
+        type: normal
+    - table: change_task
+      data:
+        change_request: ${chg}
         short_description: "Backup existing configuration"
         change_task_type: planning
         order: 100
-    - table_name: change_task
+    - table: change_task
       data:
-        parent: [change_request_sys_id]
+        change_request: ${chg}
         short_description: "Install new hardware"
         change_task_type: implementation
         order: 200
-    - table_name: change_task
+    - table: change_task
       data:
-        parent: [change_request_sys_id]
+        change_request: ${chg}
         short_description: "Verify functionality"
         change_task_type: testing
         order: 300
@@ -184,58 +182,7 @@ Parameters:
 
 #### Step 1.4: Background Script for Complex Creation
 
-For complex logic or very large batches:
-
-```
-Tool: SN-Execute-Background-Script
-Parameters:
-  script: |
-    // Batch creation with relationships
-    var projectData = [
-      {
-        name: 'Project Alpha',
-        tasks: [
-          { name: 'Task A1', order: 1 },
-          { name: 'Task A2', order: 2 },
-          { name: 'Task A3', order: 3 }
-        ]
-      },
-      {
-        name: 'Project Beta',
-        tasks: [
-          { name: 'Task B1', order: 1 },
-          { name: 'Task B2', order: 2 }
-        ]
-      }
-    ];
-
-    var created = { projects: 0, tasks: 0 };
-
-    projectData.forEach(function(project) {
-      // Create project
-      var prj = new GlideRecord('pm_project');
-      prj.initialize();
-      prj.short_description = project.name;
-      var prjId = prj.insert();
-      created.projects++;
-
-      // Create tasks
-      project.tasks.forEach(function(task) {
-        var tsk = new GlideRecord('pm_project_task');
-        tsk.initialize();
-        tsk.parent = prjId;
-        tsk.short_description = task.name;
-        tsk.order = task.order;
-        tsk.insert();
-        created.tasks++;
-      });
-
-      gs.info('Created project: ' + project.name + ' with ' + project.tasks.length + ' tasks');
-    });
-
-    gs.info('Summary: ' + JSON.stringify(created));
-  description: Batch create projects with tasks
-```
+Use `SN-Execute-Background-Script` only when the records must be computed on the instance (loops over query results, conditional logic) or exceed 100 per call.
 
 ### Phase 2: Bulk Updates
 
@@ -248,117 +195,124 @@ Update multiple records by sys_id.
 Tool: SN-Batch-Update
 Parameters:
   updates:
-    - table_name: incident
-      sys_id: [incident1_sys_id]
+    - table: incident
+      sys_id: <incident_1_sys_id>
       data:
-        priority: 2
+        impact: 2
+        urgency: 1
         state: 2
         work_notes: "Escalated per management request"
-    - table_name: incident
-      sys_id: [incident2_sys_id]
+    - table: incident
+      sys_id: <incident_2_sys_id>
       data:
-        priority: 2
+        impact: 2
+        urgency: 1
         state: 2
         work_notes: "Escalated per management request"
-    - table_name: incident
-      sys_id: [incident3_sys_id]
+    - table: incident
+      sys_id: <incident_3_sys_id>
       data:
-        priority: 2
+        impact: 2
+        urgency: 1
         state: 2
         work_notes: "Escalated per management request"
 ```
+
+A failed update does not stop the others unless `stop_on_error: true`.
 
 #### Step 2.2: Query-Based Bulk Update
 
-Update all records matching a query.
+`SN-Bulk-Update` sets the same field values on every record matching an encoded query. It takes two calls.
 
-**Using Background Script:**
+**1. Dry run (the default) - returns the match count and a sample, writes nothing:**
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Bulk-Update
 Parameters:
-  script: |
-    // Query-based bulk update
-    var TABLE = 'incident';
-    var QUERY = 'active=true^category=inquiry^priority=5';
-    var UPDATES = {
-      priority: 4,
-      work_notes: 'Priority adjusted per SLA review'
-    };
-    var MAX_UPDATES = 1000;
-    var DRY_RUN = true;
-
-    var gr = new GlideRecord(TABLE);
-    gr.addEncodedQuery(QUERY);
-    gr.setLimit(MAX_UPDATES);
-    gr.query();
-
-    gs.info('Found ' + gr.getRowCount() + ' records matching query');
-
-    var updated = 0;
-    var errors = 0;
-
-    while (gr.next()) {
-      try {
-        if (DRY_RUN) {
-          gs.info('[DRY RUN] Would update: ' + gr.number);
-        } else {
-          for (var field in UPDATES) {
-            gr[field] = UPDATES[field];
-          }
-          gr.update();
-          updated++;
-        }
-      } catch (e) {
-        errors++;
-        gs.error('Error updating ' + gr.number + ': ' + e.message);
-      }
-    }
-
-    gs.info('Complete: Updated=' + updated + ', Errors=' + errors + ', DryRun=' + DRY_RUN);
-  description: Bulk update incidents by query
+  table: incident
+  query: active=true^category=inquiry^priority=5
+  data:
+    urgency: 2
+    work_notes: "Urgency adjusted per SLA review"
 ```
+
+**2. Apply - same arguments plus `dry_run: false` and the reported count:**
+```
+Tool: SN-Bulk-Update
+Parameters:
+  table: incident
+  query: active=true^category=inquiry^priority=5
+  data:
+    urgency: 2
+    work_notes: "Urgency adjusted per SLA review"
+  dry_run: false
+  expected_count: <count_from_dry_run>
+```
+
+- The server recounts and refuses, writing nothing, if the count differs from `expected_count`.
+- At most 1,000 records per call; narrow the query if more match.
+- ServiceNow ignores unknown field names in an encoded query, so a typo can match the whole table. Check the dry run's count and sample before applying.
+- There is no rollback. `stop_on_error` (default false) and cancellation leave earlier records changed.
 
 #### Step 2.3: Conditional Updates
 
-Apply different updates based on record conditions.
+Apply different updates to different record sets with one query per rule. Dry run each first, as above.
 
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Bulk-Update
 Parameters:
-  script: |
-    // Conditional bulk updates
-    var gr = new GlideRecord('incident');
-    gr.addQuery('active', true);
-    gr.addQuery('priority', 'IN', '1,2');
-    gr.setLimit(500);
-    gr.query();
-
-    var stats = { p1_updates: 0, p2_updates: 0 };
-
-    while (gr.next()) {
-      if (gr.priority == 1) {
-        // P1 gets immediate attention
-        if (gr.assigned_to.nil()) {
-          gr.assignment_group = 'Critical Response Team';
-          gr.work_notes = 'Auto-assigned to Critical Response Team';
-          gr.update();
-          stats.p1_updates++;
-        }
-      } else if (gr.priority == 2) {
-        // P2 gets SLA check
-        var age = GlideDateTime.subtract(new GlideDateTime(gr.sys_created_on), new GlideDateTime()).getDayPart();
-        if (age > 2 && gr.state == 1) {
-          gr.escalation = 1;
-          gr.work_notes = 'Auto-escalated: P2 older than 2 days without progress';
-          gr.update();
-          stats.p2_updates++;
-        }
-      }
-    }
-
-    gs.info('Conditional updates complete: ' + JSON.stringify(stats));
-  description: Apply conditional updates based on priority
+  table: incident
+  query: active=true^priority=1^assigned_toISEMPTY
+  data:
+    assignment_group: <critical_response_group_sys_id>
+    work_notes: "Auto-assigned to Critical Response Team"
 ```
+
+```
+Tool: SN-Bulk-Update
+Parameters:
+  table: incident
+  query: active=true^priority=2^state=1^sys_created_on<javascript:gs.daysAgo(2)
+  data:
+    escalation: 1
+    work_notes: "Auto-escalated: P2 older than 2 days without progress"
+```
+
+#### Step 2.4: Query-Based Bulk Delete
+
+`SN-Bulk-Delete` permanently deletes every record matching an encoded query, with the same dry run, `expected_count`, and 1,000-record rules as `SN-Bulk-Update`.
+
+```
+Tool: SN-Bulk-Delete
+Parameters:
+  table: sys_user_group
+  query: nameSTARTSWITHtest_batch_
+```
+
+Review the sample, then repeat with `dry_run: false` and `expected_count`. Deleted records are not restored by any rollback in this server.
+
+#### Step 2.5: Upsert by Key Fields
+
+`SN-Upsert-Records` makes records exist with given values: each is matched on all `key_fields`; no match creates it, one match updates only the fields that differ, several matches refuse the call. Use it for deploys and repeatable imports.
+
+```
+Tool: SN-Upsert-Records
+Parameters:
+  table_name: sys_properties
+  key_fields: [name]
+  records:
+    - name: x_myapp.feature.enabled
+      value: "true"
+      type: boolean
+    - name: x_myapp.retry.limit
+      value: "3"
+      type: integer
+  dry_run: true
+```
+
+- `dry_run` defaults to **false** here: set it to `true` to see `would_create`, `would_update`, `unchanged`, and `refused` without writing.
+- Reference fields take sys_ids, not display values.
+- One refused record refuses the whole call. Updating a record owned by another application scope is refused unless `allow_cross_scope: true`.
+- The result reports whether each write was captured in the current update set.
 
 ### Phase 3: Performance Optimization
 
@@ -426,54 +380,44 @@ Parameters:
 
 Use efficient query patterns for bulk operations.
 
-**Use GlideAggregate for Counts:**
+**Use SN-Aggregate for Counts:**
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Aggregate
 Parameters:
-  script: |
-    // Efficient counting with GlideAggregate
-    var ga = new GlideAggregate('incident');
-    ga.addQuery('active', true);
-    ga.addAggregate('COUNT');
-    ga.groupBy('priority');
-    ga.query();
-
-    var results = [];
-    while (ga.next()) {
-      results.push({
-        priority: ga.priority.getDisplayValue(),
-        count: parseInt(ga.getAggregate('COUNT'))
-      });
-    }
-
-    gs.info('Priority Distribution:\n' + JSON.stringify(results, null, 2));
-  description: Count incidents by priority efficiently
+  table_name: incident
+  query: active=true
+  group_by: priority
+  display_value: true
 ```
 
 **Use setWorkflow(false) for Bulk Updates:**
+
+The bulk tools run business rules on every write. Skipping them needs a background script.
+
 ```
 Tool: SN-Execute-Background-Script
 Parameters:
   script: |
-    // Disable business rules for bulk operations
+    // Backfill a field without running business rules
     var gr = new GlideRecord('incident');
     gr.addQuery('state', 7);  // Closed
+    gr.addQuery('contact_type', '');
     gr.addQuery('sys_updated_on', '<', gs.daysAgo(365));
     gr.setLimit(1000);
     gr.query();
 
-    // Disable workflows/business rules
-    gr.setWorkflow(false);
-
+    var DRY_RUN = true;  // Set to false only after the count is reviewed and approved
     var count = 0;
     while (gr.next()) {
-      gr.archived = true;
-      gr.update();
       count++;
+      if (DRY_RUN) continue;
+      gr.contact_type = '<approved_value>';
+      gr.setWorkflow(false);  // Disable business rules for this write
+      gr.update();
     }
 
-    gs.info('Archived ' + count + ' old closed incidents (business rules disabled)');
-  description: Bulk archive with business rules disabled
+    gs.info((DRY_RUN ? '[DRY RUN] Would update ' : 'Updated ') + count + ' incidents');
+  description: Bulk backfill with business rules disabled
 ```
 
 **Warning:** Only disable workflows when you fully understand the implications.
@@ -534,6 +478,7 @@ Tool: SN-Execute-Background-Script
 Parameters:
   script: |
     // Comprehensive error tracking
+    var DRY_RUN = true;  // Set to false only after the result list is reviewed and approved
     var results = {
       success: [],
       errors: [],
@@ -557,8 +502,10 @@ Parameters:
         }
 
         // Attempt update
-        gr.work_notes = 'Batch processed on ' + new GlideDateTime().getDisplayValue();
-        gr.update();
+        if (!DRY_RUN) {
+          gr.work_notes = 'Batch processed on ' + new GlideDateTime().getDisplayValue();
+          gr.update();
+        }
 
         results.success.push({
           number: gr.number.toString(),
@@ -573,7 +520,7 @@ Parameters:
       }
     }
 
-    gs.info('Results Summary:');
+    gs.info((DRY_RUN ? '[DRY RUN] ' : '') + 'Results Summary:');
     gs.info('  Success: ' + results.success.length);
     gs.info('  Errors: ' + results.errors.length);
     gs.info('  Skipped: ' + results.skipped.length);
@@ -621,7 +568,7 @@ Parameters:
           lastError = e.message;
           gs.warn('Attempt ' + attempts + ' failed: ' + e.message);
           if (attempts < MAX_RETRIES) {
-            gs.sleep(RETRY_DELAY * attempts);  // Exponential backoff
+            gs.sleep(RETRY_DELAY * attempts);  // Linear backoff
           }
         }
       }
@@ -646,65 +593,12 @@ Parameters:
   description: Batch update with retry logic
 ```
 
-#### Step 4.3: Transaction Rollback
+#### Step 4.3: Rollback
 
-Implement rollback for failed batch operations.
-
-```
-Tool: SN-Execute-Background-Script
-Parameters:
-  script: |
-    // Batch operation with rollback capability
-    var operations = [];  // Track for potential rollback
-    var allSuccess = true;
-
-    try {
-      // Operation 1
-      var inc1 = new GlideRecord('incident');
-      inc1.get('[incident_1_sys_id]');
-      var oldState1 = inc1.state.toString();
-      inc1.state = 6;
-      inc1.update();
-      operations.push({ table: 'incident', sys_id: inc1.sys_id.toString(), field: 'state', oldValue: oldState1 });
-
-      // Operation 2
-      var inc2 = new GlideRecord('incident');
-      inc2.get('[incident_2_sys_id]');
-      var oldState2 = inc2.state.toString();
-      inc2.state = 6;
-      inc2.update();
-      operations.push({ table: 'incident', sys_id: inc2.sys_id.toString(), field: 'state', oldValue: oldState2 });
-
-      // Operation 3 (simulated failure)
-      // throw new Error('Simulated failure for testing rollback');
-
-      gs.info('All ' + operations.length + ' operations completed successfully');
-
-    } catch (e) {
-      allSuccess = false;
-      gs.error('Error occurred: ' + e.message);
-      gs.info('Rolling back ' + operations.length + ' operations...');
-
-      // Rollback in reverse order
-      for (var i = operations.length - 1; i >= 0; i--) {
-        var op = operations[i];
-        try {
-          var rollback = new GlideRecord(op.table);
-          if (rollback.get(op.sys_id)) {
-            rollback[op.field] = op.oldValue;
-            rollback.setWorkflow(false);  // Avoid triggering additional logic
-            rollback.update();
-            gs.info('Rolled back: ' + op.table + ' ' + op.sys_id);
-          }
-        } catch (rollbackError) {
-          gs.error('Rollback failed for ' + op.sys_id + ': ' + rollbackError.message);
-        }
-      }
-
-      gs.info('Rollback complete');
-    }
-  description: Batch operation with transaction-like rollback
-```
+- `SN-Batch-Create` removes what it created when an operation fails (`transaction: true`, the default; server 7.3.1
+  or later).
+- `SN-Execute-Background-Script` records a rollback context by default (`record_for_rollback`), so the run's record changes can be reverted from the link in its result.
+- `SN-Bulk-Update`, `SN-Bulk-Delete`, `SN-Batch-Update`, and `SN-Upsert-Records` have no rollback. Query and save the current values first if you may need to restore them.
 
 ### Phase 5: Data Migration Patterns
 
@@ -782,95 +676,54 @@ Parameters:
 
 #### Step 5.2: External Data Import
 
-Import data from external source (JSON array).
+Import data from an external source with `SN-Upsert-Records`, keyed on a field that identifies each record (here `email`). Look up reference values first, because reference fields take sys_ids.
 
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Query-Table
 Parameters:
-  script: |
-    // External data import pattern
-    var importData = [
-      { email: 'user1@company.com', first_name: 'John', last_name: 'Doe', department: 'IT' },
-      { email: 'user2@company.com', first_name: 'Jane', last_name: 'Smith', department: 'HR' },
-      { email: 'user3@company.com', first_name: 'Bob', last_name: 'Wilson', department: 'Finance' }
-    ];
-
-    var results = { created: 0, updated: 0, errors: 0 };
-
-    importData.forEach(function(data) {
-      try {
-        // Check for existing record
-        var existing = new GlideRecord('sys_user');
-        existing.addQuery('email', data.email);
-        existing.query();
-
-        if (existing.next()) {
-          // Update existing
-          existing.first_name = data.first_name;
-          existing.last_name = data.last_name;
-          existing.department = lookupDepartment(data.department);
-          existing.update();
-          results.updated++;
-          gs.info('Updated user: ' + data.email);
-        } else {
-          // Create new
-          var newUser = new GlideRecord('sys_user');
-          newUser.initialize();
-          newUser.email = data.email;
-          newUser.user_name = data.email.split('@')[0];
-          newUser.first_name = data.first_name;
-          newUser.last_name = data.last_name;
-          newUser.department = lookupDepartment(data.department);
-          newUser.active = true;
-          newUser.insert();
-          results.created++;
-          gs.info('Created user: ' + data.email);
-        }
-
-      } catch (e) {
-        results.errors++;
-        gs.error('Error importing ' + data.email + ': ' + e.message);
-      }
-    });
-
-    gs.info('Import complete: ' + JSON.stringify(results));
-
-    function lookupDepartment(name) {
-      var dept = new GlideRecord('cmn_department');
-      dept.addQuery('name', name);
-      dept.query();
-      if (dept.next()) {
-        return dept.sys_id.toString();
-      }
-      return '';
-    }
-  description: Import external user data with upsert logic
+  table_name: cmn_department
+  query: nameINIT,HR,Finance
+  fields: sys_id,name
 ```
+
+```
+Tool: SN-Upsert-Records
+Parameters:
+  table_name: sys_user
+  key_fields: [email]
+  records:
+    - email: user1@company.com
+      user_name: user1
+      first_name: John
+      last_name: Doe
+      department: <it_department_sys_id>
+    - email: user2@company.com
+      user_name: user2
+      first_name: Jane
+      last_name: Smith
+      department: <hr_department_sys_id>
+  dry_run: true
+```
+
+Review the plan, then call again with `dry_run: false`. Send more than 100 records as several calls, or use an import set.
 
 ## Tool Usage Summary
 
 | Operation | MCP Tool | Purpose |
 |-----------|----------|---------|
-| Batch Create | SN-Batch-Create | Create multiple records |
-| Batch Update | SN-Batch-Update | Update multiple records by sys_id |
-| Parallel Create | SN-Create-Record (multiple) | Maximum throughput |
-| Parallel Update | SN-Update-Record (multiple) | Maximum throughput |
+| Batch Create | SN-Batch-Create | Create up to 100 records, with references between them |
+| Batch Update | SN-Batch-Update | Update up to 100 records by sys_id |
+| Bulk Update | SN-Bulk-Update | Same change to every record matching a query |
+| Bulk Delete | SN-Bulk-Delete | Delete every record matching a query |
+| Upsert | SN-Upsert-Records | Create or update by key fields |
+| Count | SN-Aggregate | Size an operation and verify the result |
+| Single record | SN-Create-Record, SN-Update-Record | One-off writes |
 | Complex Batch | SN-Execute-Background-Script | Advanced logic |
 | Query | SN-Query-Table | Find records for batch operations |
 
-## Performance Comparison
-
-| Method | 100 Records | 1,000 Records | 10,000 Records |
-|--------|-------------|---------------|-----------------|
-| Serial MCP calls | ~50 sec | ~500 sec | Not practical |
-| Parallel MCP (10) | ~5 sec | ~50 sec | ~500 sec |
-| SN-Batch-Create | ~3 sec | ~30 sec | ~300 sec |
-| Background script | ~2 sec | ~20 sec | ~200 sec |
-| setWorkflow(false) | ~1 sec | ~10 sec | ~100 sec |
-
 ## Best Practices
 
-- **Always Test First:** Run with DRY_RUN=true or on small subset
+- **Always Test First:** Use the dry run of the bulk and upsert tools, or run on a small subset
 - **Use Limits:** Never process unlimited records
 - **Batch Appropriately:** 100-500 records per batch for optimal performance
 - **Log Progress:** Report progress every 10-100 operations
@@ -878,7 +731,7 @@ Parameters:
 - **Track Changes:** Store old values for potential rollback
 - **Consider Business Rules:** Use setWorkflow(false) only when appropriate
 - **Monitor Performance:** Track processing rate (records/second)
-- **Use Transactions:** Group related changes for atomic operations
+- **Verify Afterwards:** Confirm the result with `SN-Aggregate` or `SN-Query-Table`; no tool here is all-or-nothing
 - **Document Operations:** Log what was changed for audit purposes
 
 ## Troubleshooting
@@ -912,7 +765,7 @@ Parameters:
 - Missing unique constraint check
 - Script ran multiple times
 **Solution:**
-- Always check for existing before insert
+- Use `SN-Upsert-Records`, or check for an existing record before inserting
 - Use unique keys for deduplication
 - Add idempotency checks
 
@@ -929,10 +782,10 @@ Parameters:
 
 ## Related Skills
 
-- `admin/script-execution` - Background script execution
-- `admin/update-set-management` - Track batch operation changes
-- `admin/user-provisioning` - Bulk user operations
-- `admin/deployment-workflow` - Deploy batch scripts between instances
+- `script-execution` - Background script execution
+- `update-set-management` - Track batch operation changes
+- `user-provisioning` - Bulk user operations
+- `deployment-workflow` - Deploy batch scripts between instances
 
 ## References
 

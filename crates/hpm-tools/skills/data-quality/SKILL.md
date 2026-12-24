@@ -1,7 +1,7 @@
 ---
 name: data-quality
-version: 1.0.2
-description: CMDB data quality management including KPIs, duplicate detection, stale records, and reconciliation
+version: 1.1.1
+description: CMDB data quality management including KPIs, duplicate detection, stale records, and reconciliation. Use when assessing CMDB health or cleaning up incomplete, duplicate, stale, or orphaned CIs.
 author: Happy Technologies LLC
 tags: [cmdb, data-quality, governance, reconciliation, compliance, itil]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -9,9 +9,8 @@ tools:
   mcp:
     - SN-Query-Table
     - SN-Update-Record
-    - SN-Create-Record
+    - SN-Aggregate
     - SN-List-CmdbCis
-    - SN-Discover-Table-Schema
     - SN-Execute-Background-Script
     - SN-Get-Table-Schema
   rest:
@@ -45,8 +44,10 @@ A CMDB is only as valuable as its data quality. Poor data leads to failed change
 
 - **Roles:** `cmdb_admin` for full access, `itil` for read-only assessment
 - **Access:** cmdb_ci, cmdb_rel_ci, sys_audit tables
+- **Server:** Happy Platform MCP 7.3.1 or later for `SN-Aggregate`. If the tool is not listed, say so; do not replace
+  it with a background script without approval.
 - **Knowledge:** CMDB structure, identification rules
-- **Related skills:** `cmdb/ci-discovery`, `cmdb/relationship-mapping`
+- **Related skills:** `ci-discovery`, `relationship-mapping`
 
 ## Data Quality Dimensions
 
@@ -71,8 +72,8 @@ Completeness measures whether required fields are populated.
 |----------|------------------|
 | cmdb_ci_server | name, ip_address, os, operational_status, support_group |
 | cmdb_ci_appl | name, version, operational_status, support_group, install_status |
-| cmdb_ci_service | name, operational_status, business_criticality, owned_by |
-| cmdb_ci_database | name, type, version, operational_status |
+| cmdb_ci_service | name, operational_status, busines_criticality, owned_by |
+| cmdb_ci_db_instance | name, version, operational_status |
 
 **Check completeness for servers:**
 ```
@@ -84,74 +85,20 @@ Parameters:
   limit: 100
 ```
 
-**Comprehensive completeness audit:**
+**Compute the completeness rate** for a class from two counts:
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Aggregate
 Parameters:
-  description: CMDB Completeness Audit
-  script: |
-    var mandatoryFields = {
-      'cmdb_ci_server': ['name', 'ip_address', 'os', 'operational_status', 'support_group'],
-      'cmdb_ci_appl': ['name', 'version', 'operational_status', 'support_group'],
-      'cmdb_ci_service': ['name', 'operational_status', 'business_criticality', 'owned_by'],
-      'cmdb_ci_database_instance': ['name', 'type', 'version', 'operational_status']
-    };
-
-    var results = {};
-
-    for (var ciClass in mandatoryFields) {
-      var fields = mandatoryFields[ciClass];
-      var total = 0;
-      var complete = 0;
-      var incomplete = [];
-
-      var gr = new GlideRecord(ciClass);
-      gr.addQuery('operational_status', '1'); // Only operational CIs
-      gr.query();
-
-      while (gr.next()) {
-        total++;
-        var isComplete = true;
-        var missingFields = [];
-
-        for (var i = 0; i < fields.length; i++) {
-          if (gr.getValue(fields[i]) === null || gr.getValue(fields[i]) === '') {
-            isComplete = false;
-            missingFields.push(fields[i]);
-          }
-        }
-
-        if (isComplete) {
-          complete++;
-        } else {
-          incomplete.push({
-            sys_id: gr.sys_id.toString(),
-            name: gr.name.toString(),
-            missing: missingFields
-          });
-        }
-      }
-
-      results[ciClass] = {
-        total: total,
-        complete: complete,
-        completeness: total > 0 ? Math.round((complete / total) * 100) : 100,
-        incomplete: incomplete.slice(0, 10) // First 10 examples
-      };
-    }
-
-    gs.info('=== COMPLETENESS AUDIT RESULTS ===');
-    for (var cls in results) {
-      var r = results[cls];
-      gs.info(cls + ': ' + r.completeness + '% complete (' + r.complete + '/' + r.total + ')');
-      if (r.incomplete.length > 0) {
-        gs.info('  Examples of incomplete records:');
-        r.incomplete.forEach(function(inc) {
-          gs.info('    ' + inc.name + ' - Missing: ' + inc.missing.join(', '));
-        });
-      }
-    }
+  table_name: cmdb_ci_server
+  query: operational_status=1
 ```
+```
+Tool: SN-Aggregate
+Parameters:
+  table_name: cmdb_ci_server
+  query: operational_status=1^nameISEMPTY^ORip_addressISEMPTY^ORosISEMPTY^ORoperational_statusISEMPTY^ORsupport_groupISEMPTY
+```
+Completeness = 1 - (incomplete / total). Repeat for each class in the table above with its mandatory fields.
 
 ### Step 2: Detect Duplicates
 
@@ -159,96 +106,44 @@ Duplicates undermine CMDB trust and cause confusion.
 
 **Find potential duplicates by name:**
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Aggregate
 Parameters:
-  description: Find duplicate CIs by name
-  script: |
-    var duplicates = new GlideAggregate('cmdb_ci');
-    duplicates.addQuery('operational_status', '1');
-    duplicates.addAggregate('COUNT');
-    duplicates.groupBy('name');
-    duplicates.addHaving('COUNT', '>', 1);
-    duplicates.orderByAggregate('COUNT', 'DESC');
-    duplicates.query();
-
-    gs.info('=== DUPLICATE CI NAMES ===');
-    var count = 0;
-    while (duplicates.next() && count < 20) {
-      var name = duplicates.name.toString();
-      var dupCount = duplicates.getAggregate('COUNT');
-      gs.info('Name: "' + name + '" - Count: ' + dupCount);
-
-      // Show details
-      var details = new GlideRecord('cmdb_ci');
-      details.addQuery('name', name);
-      details.addQuery('operational_status', '1');
-      details.query();
-      while (details.next()) {
-        gs.info('  sys_id=' + details.sys_id + ', class=' + details.sys_class_name + ', ip=' + details.ip_address + ', created=' + details.sys_created_on);
-      }
-      count++;
-    }
-    gs.info('Total duplicate name groups: ' + duplicates.getRowCount());
+  table_name: cmdb_ci
+  query: operational_status=1^nameISNOTEMPTY
+  group_by: name
+  having: count^name^>^1
+  order_by: COUNT^DESC
 ```
 
 **Find duplicates by IP address:**
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Aggregate
 Parameters:
-  description: Find duplicate CIs by IP address
-  script: |
-    var duplicates = new GlideAggregate('cmdb_ci_computer');
-    duplicates.addQuery('operational_status', '1');
-    duplicates.addNotNullQuery('ip_address');
-    duplicates.addAggregate('COUNT');
-    duplicates.groupBy('ip_address');
-    duplicates.addHaving('COUNT', '>', 1);
-    duplicates.query();
-
-    gs.info('=== DUPLICATE IP ADDRESSES ===');
-    while (duplicates.next()) {
-      var ip = duplicates.ip_address.toString();
-      var count = duplicates.getAggregate('COUNT');
-      gs.info('IP: ' + ip + ' - Count: ' + count);
-
-      var details = new GlideRecord('cmdb_ci_computer');
-      details.addQuery('ip_address', ip);
-      details.addQuery('operational_status', '1');
-      details.query();
-      while (details.next()) {
-        gs.info('  ' + details.name + ' (' + details.sys_class_name + ')');
-      }
-    }
+  table_name: cmdb_ci_computer
+  query: operational_status=1^ip_addressISNOTEMPTY
+  group_by: ip_address
+  having: count^ip_address^>^1
+  order_by: COUNT^DESC
 ```
 
 **Find duplicates by serial number:**
 ```
-Tool: SN-Query-Table
+Tool: SN-Aggregate
 Parameters:
   table_name: cmdb_ci_hardware
-  query: serial_numberISNOTEMPTY^operational_status=1
-  fields: serial_number,name,sys_class_name,sys_id
+  query: operational_status=1^serial_numberISNOTEMPTY
+  group_by: serial_number
+  having: count^serial_number^>^1
+  order_by: COUNT^DESC
 ```
 
-Then analyze for duplicates:
+**Show the records behind a duplicate group:**
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Query-Table
 Parameters:
-  description: Find duplicate serial numbers
-  script: |
-    var duplicates = new GlideAggregate('cmdb_ci_hardware');
-    duplicates.addQuery('operational_status', '1');
-    duplicates.addNotNullQuery('serial_number');
-    duplicates.addAggregate('COUNT');
-    duplicates.groupBy('serial_number');
-    duplicates.addHaving('COUNT', '>', 1);
-    duplicates.query();
-
-    gs.info('=== DUPLICATE SERIAL NUMBERS ===');
-    gs.info('Found: ' + duplicates.getRowCount() + ' duplicate serial numbers');
-    while (duplicates.next()) {
-      gs.info('Serial: ' + duplicates.serial_number + ' Count: ' + duplicates.getAggregate('COUNT'));
-    }
+  table_name: cmdb_ci
+  query: operational_status=1^name=[duplicate_name]
+  fields: sys_id,name,sys_class_name,ip_address,sys_created_on,sys_updated_on
 ```
 
 ### Step 3: Identify Stale Records
@@ -262,7 +157,7 @@ Stale records haven't been updated within acceptable timeframes.
 | Servers | 30 days | Should be scanned regularly |
 | Applications | 60 days | Less dynamic than infrastructure |
 | Services | 90 days | Business services change slowly |
-| Network | 14 days | Network scans are frequent |
+| Network (`cmdb_ci_netgear`) | 14 days | Network scans are frequent |
 
 **Find stale server records:**
 ```
@@ -274,71 +169,20 @@ Parameters:
   limit: 100
 ```
 
-**Comprehensive staleness audit:**
+**Measure freshness per class** with two counts (change the table and the number of days to match the thresholds above):
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Aggregate
 Parameters:
-  description: CMDB Staleness Audit
-  script: |
-    var thresholds = {
-      'cmdb_ci_server': 30,
-      'cmdb_ci_computer': 30,
-      'cmdb_ci_appl': 60,
-      'cmdb_ci_service': 90,
-      'cmdb_ci_network_gear': 14,
-      'cmdb_ci_database_instance': 30
-    };
-
-    var results = {};
-    var cutoffDate = new GlideDateTime();
-
-    for (var ciClass in thresholds) {
-      var days = thresholds[ciClass];
-      cutoffDate.setValue(new GlideDateTime());
-      cutoffDate.addDays(-days);
-
-      var gr = new GlideRecord(ciClass);
-      gr.addQuery('operational_status', '1');
-      gr.query();
-      var total = gr.getRowCount();
-
-      var stale = new GlideRecord(ciClass);
-      stale.addQuery('operational_status', '1');
-      stale.addQuery('sys_updated_on', '<', cutoffDate);
-      stale.query();
-      var staleCount = stale.getRowCount();
-
-      results[ciClass] = {
-        total: total,
-        stale: staleCount,
-        threshold: days,
-        freshness: total > 0 ? Math.round(((total - staleCount) / total) * 100) : 100
-      };
-
-      // Sample stale records
-      var samples = [];
-      stale.setLimit(5);
-      stale.query();
-      while (stale.next()) {
-        samples.push({
-          name: stale.name.toString(),
-          last_updated: stale.sys_updated_on.getDisplayValue()
-        });
-      }
-      results[ciClass].samples = samples;
-    }
-
-    gs.info('=== STALENESS AUDIT RESULTS ===');
-    for (var cls in results) {
-      var r = results[cls];
-      gs.info(cls + ': ' + r.freshness + '% fresh (' + r.stale + ' stale of ' + r.total + ', threshold: ' + r.threshold + ' days)');
-      if (r.samples.length > 0) {
-        r.samples.forEach(function(s) {
-          gs.info('  Stale: ' + s.name + ' (last updated: ' + s.last_updated + ')');
-        });
-      }
-    }
+  table_name: cmdb_ci_server
+  query: operational_status=1
 ```
+```
+Tool: SN-Aggregate
+Parameters:
+  table_name: cmdb_ci_server
+  query: operational_status=1^sys_updated_on<javascript:gs.daysAgo(30)
+```
+Freshness = 1 - (stale / total).
 
 ### Step 4: Check Relationship Health
 
@@ -350,7 +194,7 @@ Tool: SN-Execute-Background-Script
 Parameters:
   description: Find CIs with no relationships
   script: |
-    var ciClasses = ['cmdb_ci_server', 'cmdb_ci_appl', 'cmdb_ci_database_instance'];
+    var ciClasses = ['cmdb_ci_server', 'cmdb_ci_appl', 'cmdb_ci_db_instance'];
     var orphans = {};
 
     ciClasses.forEach(function(ciClass) {
@@ -362,8 +206,8 @@ Parameters:
 
       while (gr.next()) {
         var hasRel = new GlideRecord('cmdb_rel_ci');
-        hasRel.addQuery('parent', gr.sys_id);
-        hasRel.addOrCondition('child', gr.sys_id);
+        hasRel.addQuery('parent', gr.getUniqueValue())
+          .addOrCondition('child', gr.getUniqueValue());
         hasRel.setLimit(1);
         hasRel.query();
 
@@ -420,7 +264,8 @@ Parameters:
       if (gr.last_discovered) {
         var lastDisc = new GlideDateTime(gr.last_discovered);
         var now = new GlideDateTime();
-        var daysSince = gs.dateDiff(lastDisc, now, true) / (24 * 60 * 60 * 1000);
+        // getNumericValue() is in milliseconds
+        var daysSince = (now.getNumericValue() - lastDisc.getNumericValue()) / (24 * 60 * 60 * 1000);
 
         if (daysSince > 30) {
           issues.push('Not discovered in ' + Math.round(daysSince) + ' days');
@@ -456,141 +301,16 @@ Parameters:
 
 ### Step 6: Generate Data Quality Dashboard
 
-Create a comprehensive quality score:
+Score operational CIs from `SN-Aggregate` counts on `cmdb_ci`:
 
-```
-Tool: SN-Execute-Background-Script
-Parameters:
-  description: Generate CMDB Data Quality Score
-  script: |
-    var dashboard = {
-      generatedAt: new GlideDateTime().getDisplayValue(),
-      totalCIs: 0,
-      operationalCIs: 0,
-      scores: {
-        completeness: 0,
-        uniqueness: 0,
-        freshness: 0,
-        relationships: 0
-      },
-      overallScore: 0,
-      grade: '',
-      topIssues: []
-    };
+| Score | Weight | Count | Formula |
+|-------|--------|-------|---------|
+| Completeness | 0.30 | `operational_status=1^nameISEMPTY^ORsys_class_nameISEMPTY` | 100 - incomplete / operational |
+| Uniqueness | 0.25 | Duplicate-name groups (`group_count`, Step 2) | 100 - 10 x groups / operational |
+| Freshness | 0.25 | `operational_status=1^sys_updated_on<javascript:gs.daysAgo(30)` | 100 - stale / operational |
+| Relationships | 0.20 | Orphans (Step 4) | 100 - orphans / CIs checked |
 
-    // Count total CIs
-    var totalGr = new GlideAggregate('cmdb_ci');
-    totalGr.addAggregate('COUNT');
-    totalGr.query();
-    if (totalGr.next()) {
-      dashboard.totalCIs = parseInt(totalGr.getAggregate('COUNT'));
-    }
-
-    // Count operational CIs
-    var opGr = new GlideAggregate('cmdb_ci');
-    opGr.addQuery('operational_status', '1');
-    opGr.addAggregate('COUNT');
-    opGr.query();
-    if (opGr.next()) {
-      dashboard.operationalCIs = parseInt(opGr.getAggregate('COUNT'));
-    }
-
-    // Completeness Score (check name and class are set)
-    var completeGr = new GlideAggregate('cmdb_ci');
-    completeGr.addQuery('operational_status', '1');
-    completeGr.addNotNullQuery('name');
-    completeGr.addNotNullQuery('sys_class_name');
-    completeGr.addAggregate('COUNT');
-    completeGr.query();
-    if (completeGr.next()) {
-      var complete = parseInt(completeGr.getAggregate('COUNT'));
-      dashboard.scores.completeness = Math.round((complete / dashboard.operationalCIs) * 100);
-    }
-
-    // Uniqueness Score (inverse of duplicate rate)
-    var dupGr = new GlideAggregate('cmdb_ci');
-    dupGr.addQuery('operational_status', '1');
-    dupGr.addAggregate('COUNT');
-    dupGr.groupBy('name');
-    dupGr.addHaving('COUNT', '>', 1);
-    dupGr.query();
-    var dupGroups = dupGr.getRowCount();
-    dashboard.scores.uniqueness = Math.max(0, 100 - Math.round((dupGroups / dashboard.operationalCIs) * 100 * 10));
-
-    // Freshness Score (updated in last 30 days)
-    var cutoff = new GlideDateTime();
-    cutoff.addDays(-30);
-    var freshGr = new GlideAggregate('cmdb_ci');
-    freshGr.addQuery('operational_status', '1');
-    freshGr.addQuery('sys_updated_on', '>', cutoff);
-    freshGr.addAggregate('COUNT');
-    freshGr.query();
-    if (freshGr.next()) {
-      var fresh = parseInt(freshGr.getAggregate('COUNT'));
-      dashboard.scores.freshness = Math.round((fresh / dashboard.operationalCIs) * 100);
-    }
-
-    // Relationship Score (CIs with at least one relationship)
-    var withRelGr = new GlideAggregate('cmdb_rel_ci');
-    withRelGr.addAggregate('COUNT', 'DISTINCT', 'parent');
-    withRelGr.query();
-    var withRel = 0;
-    if (withRelGr.next()) {
-      withRel = parseInt(withRelGr.getAggregate('COUNT', 'DISTINCT', 'parent'));
-    }
-    dashboard.scores.relationships = Math.min(100, Math.round((withRel / dashboard.operationalCIs) * 100));
-
-    // Overall Score (weighted average)
-    dashboard.overallScore = Math.round(
-      (dashboard.scores.completeness * 0.3) +
-      (dashboard.scores.uniqueness * 0.25) +
-      (dashboard.scores.freshness * 0.25) +
-      (dashboard.scores.relationships * 0.2)
-    );
-
-    // Grade
-    if (dashboard.overallScore >= 90) dashboard.grade = 'A';
-    else if (dashboard.overallScore >= 80) dashboard.grade = 'B';
-    else if (dashboard.overallScore >= 70) dashboard.grade = 'C';
-    else if (dashboard.overallScore >= 60) dashboard.grade = 'D';
-    else dashboard.grade = 'F';
-
-    // Top Issues
-    if (dashboard.scores.completeness < 90) {
-      dashboard.topIssues.push('Completeness below 90%: Review mandatory field requirements');
-    }
-    if (dashboard.scores.uniqueness < 95) {
-      dashboard.topIssues.push('Duplicate CIs detected: Run deduplication process');
-    }
-    if (dashboard.scores.freshness < 80) {
-      dashboard.topIssues.push('Stale data: ' + (100 - dashboard.scores.freshness) + '% of CIs not updated in 30 days');
-    }
-    if (dashboard.scores.relationships < 70) {
-      dashboard.topIssues.push('Orphan CIs: Many CIs lack relationships');
-    }
-
-    gs.info('=== CMDB DATA QUALITY DASHBOARD ===');
-    gs.info('Generated: ' + dashboard.generatedAt);
-    gs.info('');
-    gs.info('CI Population:');
-    gs.info('  Total CIs: ' + dashboard.totalCIs);
-    gs.info('  Operational CIs: ' + dashboard.operationalCIs);
-    gs.info('');
-    gs.info('Quality Scores:');
-    gs.info('  Completeness: ' + dashboard.scores.completeness + '%');
-    gs.info('  Uniqueness: ' + dashboard.scores.uniqueness + '%');
-    gs.info('  Freshness: ' + dashboard.scores.freshness + '%');
-    gs.info('  Relationships: ' + dashboard.scores.relationships + '%');
-    gs.info('');
-    gs.info('OVERALL SCORE: ' + dashboard.overallScore + '% (Grade: ' + dashboard.grade + ')');
-    gs.info('');
-    if (dashboard.topIssues.length > 0) {
-      gs.info('Top Issues to Address:');
-      dashboard.topIssues.forEach(function(issue) {
-        gs.info('  - ' + issue);
-      });
-    }
-```
+Express each ratio as a percentage, floor at 0, and take the weighted sum. Grade: A at 90 or above, B 80, C 70, D 60, otherwise F. Report each score with its counts, and list as top issues any of: completeness below 90, uniqueness below 95, freshness below 80, relationships below 70.
 
 ### Step 7: Remediate Issues
 
@@ -663,7 +383,7 @@ Parameters:
 | Update CI | SN-Update-Record | PATCH /cmdb_ci/{id} |
 | Get schema | SN-Get-Table-Schema | GET /sys_dictionary |
 | Complex analysis | SN-Execute-Background-Script | N/A |
-| Aggregate queries | SN-Execute-Background-Script | GET /stats/cmdb_ci |
+| Aggregate queries | SN-Aggregate | GET /stats/cmdb_ci |
 
 ## Best Practices
 
@@ -691,7 +411,7 @@ Parameters:
 
 **Symptom:** Dashboard shows significant quality decrease
 **Cause:** Discovery import, bulk data load, or schema change
-**Solution:** Check recent bulk operations in sys_import_log; review discovery patterns
+**Solution:** Check recent import runs in sys_import_set_run; review discovery patterns
 
 ### Cannot Find Duplicates
 
@@ -715,29 +435,18 @@ Parameters:
 
 ### Example 1: Weekly Quality Report
 
-```
-# Run weekly via scheduled job
-Tool: SN-Execute-Background-Script
-Parameters:
-  description: Weekly CMDB Quality Report
-  script: |
-    // [Include dashboard script from Step 6]
-
-    // Email results
-    var email = new GlideEmailOutbound();
-    email.setSubject('Weekly CMDB Quality Report - Score: ' + dashboard.overallScore + '%');
-    email.setBody(JSON.stringify(dashboard, null, 2));
-    email.addRecipient('cmdb-team@company.com');
-    email.send();
-```
+Run the Step 6 counts on the same day each week, record the four scores, and compare them with the previous week. For delivery inside ServiceNow, schedule a CMDB Health or reporting dashboard instead of a custom email script.
 
 ### Example 2: Batch Deduplication
 
 ```
 # 1. Identify duplicates
-Tool: SN-Execute-Background-Script
+Tool: SN-Aggregate
 Parameters:
-  script: [duplicate detection script from Step 2]
+  table_name: cmdb_ci
+  query: operational_status=1^nameISNOTEMPTY
+  group_by: name
+  having: count^name^>^1
 
 # 2. Review and approve merge candidates
 # (Manual review step)
@@ -783,10 +492,10 @@ Parameters:
 
 ## Related Skills
 
-- `cmdb/ci-discovery` - CI creation and classification
-- `cmdb/relationship-mapping` - Managing CI relationships
-- `cmdb/impact-analysis` - Using quality CMDB for impact analysis
-- `cmdb/service-graph-diagnosis` - Diagnose topology and discovery quality gaps
+- `ci-discovery` - CI creation and classification
+- `relationship-mapping` - Managing CI relationships
+- `impact-analysis` - Using quality CMDB for impact analysis
+- `service-graph-diagnosis` - Diagnose topology and discovery quality gaps
 
 ## References
 

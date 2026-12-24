@@ -1,16 +1,18 @@
 ---
 name: query-generation
-version: 1.0.1
-description: Generate ServiceNow queries, GlideAggregate scripts, and reporting filters from natural language descriptions
+version: 1.1.1
+description: Generate ServiceNow encoded queries, aggregates, and report filters from natural language descriptions. Use when a data question has to become a query, a count or other total, or a report.
 author: Happy Technologies LLC
-tags: [reporting, queries, glide-aggregate, filters, encoded-query, sys-report, natural-language, data-analysis]
+tags: [reporting, queries, aggregate, glide-aggregate, filters, encoded-query, sys-report, natural-language, data-analysis]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
 tools:
   mcp:
     - SN-Query-Table
-    - SN-Get-Record
+    - SN-Aggregate
     - SN-Get-Table-Schema
+    - SN-Discover-Table-Schema
     - SN-Create-Record
+    - SN-Execute-Background-Script
   rest:
     - /api/now/table/sys_report
     - /api/now/table/pa_indicators
@@ -29,7 +31,7 @@ This skill covers translating natural language descriptions into ServiceNow quer
 
 - Converting plain English requirements into encoded queries
 - Building GlideRecord queries with proper filter operators
-- Generating GlideAggregate scripts for data summarization
+- Counting, summing, and averaging records with `SN-Aggregate`
 - Creating report filter conditions for dashboards
 - Translating complex multi-condition queries with AND/OR logic
 - Generating date-based, relative time, and dynamic queries
@@ -40,8 +42,10 @@ This skill covers translating natural language descriptions into ServiceNow quer
 
 - **Roles:** `itil`, `report_user`, `admin`, or any role with read access to target tables
 - **Access:** Target data tables, sys_dictionary for field validation, sys_report for report creation
-- **Knowledge:** ServiceNow encoded query syntax, GlideRecord API, GlideAggregate API, data types
-- **Related Skills:** Complete `reporting/analytics-generation` for dashboard creation
+- **Server:** Happy Platform MCP 7.3.1 or later for `SN-Aggregate`. If the tool is not listed, say so; do not replace
+  it with a background script without approval.
+- **Knowledge:** ServiceNow encoded query syntax, GlideRecord API, data types
+- **Related Skills:** See `analytics-generation` for dashboard creation
 
 ## Procedure
 
@@ -75,7 +79,7 @@ ServiceNow encoded queries use a specific syntax for filtering records:
 **Date Operators:**
 | Function | Syntax | Meaning |
 |----------|--------|---------|
-| Today | javascript:gs.daysAgo(0) | Current day |
+| Today | javascript:gs.beginningOfToday() | Since midnight |
 | Last 7 days | javascript:gs.daysAgo(7) | Past week |
 | Last 30 days | javascript:gs.daysAgo(30) | Past month |
 | This month start | javascript:gs.beginningOfThisMonth() | First day of current month |
@@ -83,6 +87,8 @@ ServiceNow encoded queries use a specific syntax for filtering records:
 | This year start | javascript:gs.beginningOfThisYear() | First day of current year |
 | Last month start | javascript:gs.beginningOfLastMonth() | First day of previous month |
 | End of last month | javascript:gs.endOfLastMonth() | Last day of previous month |
+
+`SN-Query-Table` and `SN-Aggregate` accept a `javascript:` value only when it is a single `gs.getUserID()`, `gs.getUserName()`, `gs.beginningOf*()`, `gs.endOf*()`, or `gs.*Ago*(n)` call, as in `opened_at>=javascript:gs.daysAgoStart(7)`. Anything else, including other functions and a `javascript:` value on either side of `BETWEEN`, is refused with `QUERY_SCRIPT_NOT_ALLOWED`. Write a date range as two conditions.
 
 ### Step 2: Translate Natural Language to Encoded Queries
 
@@ -93,7 +99,7 @@ ServiceNow encoded queries use a specific syntax for filtering records:
 | "All open critical incidents" | `active=true^priority=1` |
 | "Incidents assigned to Service Desk opened this week" | `assignment_group.name=Service Desk^sys_created_on>=javascript:gs.daysAgo(7)` |
 | "Unresolved P1 or P2 incidents" | `active=true^priority=1^ORpriority=2` |
-| "Changes approved but not implemented" | `state=authorized^ORstate=scheduled` |
+| "Changes approved but not implemented" | `approval=approved^state=-2` (Scheduled) |
 | "Users without a manager" | `managerISEMPTY^active=true` |
 | "Incidents created in Q1 2025" | `sys_created_on>=2025-01-01^sys_created_on<2025-04-01` |
 | "High priority incidents not updated in 3 days" | `priority IN 1,2^sys_updated_on<javascript:gs.daysAgo(3)^active=true` |
@@ -102,12 +108,19 @@ ServiceNow encoded queries use a specific syntax for filtering records:
 
 Before using a query, verify the fields exist on the target table.
 
+ServiceNow ignores a condition on a field that does not exist, so a mistyped field name widens the result instead of failing.
+
 **MCP Approach:**
 ```
-Tool: SN-Get-Table-Schema
+Tool: SN-Query-Table
 Parameters:
-  table_name: incident
+  table_name: sys_dictionary
+  query: nameINincident,task^elementISNOTEMPTY
+  fields: name,element,column_label,internal_type
+  limit: 200
 ```
+
+`incident` inherits fields from `task`, so list both. For most custom tables `SN-Get-Table-Schema` returns the fields defined on that table; `SN-Discover-Table-Schema` adds reference targets and the parent table.
 
 **REST Alternative:**
 ```bash
@@ -175,7 +188,7 @@ gs.info('Found {0} unassigned high-priority incidents', gr.getRowCount());
 // Natural Language: "All resolved incidents from this month
 // where the resolution was a workaround"
 var gr = new GlideRecord('incident');
-gr.addEncodedQuery('state=6^sys_resolved_on>=javascript:gs.beginningOfThisMonth()^close_notesLIKEworkaround');
+gr.addEncodedQuery('state=6^resolved_at>=javascript:gs.beginningOfThisMonth()^close_notesLIKEworkaround');
 gr.query();
 
 while (gr.next()) {
@@ -183,78 +196,70 @@ while (gr.next()) {
 }
 ```
 
-### Step 6: Generate GlideAggregate Scripts
+### Step 6: Count and Summarize with SN-Aggregate
+
+When the answer is a number, use `SN-Aggregate`. It is read-only, returns counts, sums, averages, minimums, and maximums, and needs no script and no paging through records.
 
 **Count with grouping:**
-```javascript
+```
 // Natural Language: "How many incidents are open per priority?"
-var ga = new GlideAggregate('incident');
-ga.addQuery('active', true);
-ga.addAggregate('COUNT');
-ga.groupBy('priority');
-ga.orderBy('priority');
-ga.query();
-
-while (ga.next()) {
-    gs.info('Priority {0}: {1} incidents',
-        ga.getDisplayValue('priority'),
-        ga.getAggregate('COUNT'));
-}
+Tool: SN-Aggregate
+Parameters:
+  table_name: incident
+  query: active=true
+  group_by: priority
+  display_value: true
 ```
 
-**Average calculation:**
-```javascript
+**Average:**
+```
 // Natural Language: "What is the average resolution time by category?"
-var ga = new GlideAggregate('incident');
-ga.addQuery('state', 6); // Resolved
-ga.addQuery('sys_resolved_on', '>=', gs.daysAgo(90));
-ga.addAggregate('AVG', 'business_duration');
-ga.groupBy('category');
-ga.query();
-
-while (ga.next()) {
-    var avgDuration = ga.getAggregate('AVG', 'business_duration');
-    var hours = (parseInt(avgDuration, 10) / 3600).toFixed(1);
-    gs.info('Category: {0} - Avg Resolution: {1} hours',
-        ga.getDisplayValue('category'), hours);
-}
+Tool: SN-Aggregate
+Parameters:
+  table_name: incident
+  query: resolved_at>=javascript:gs.daysAgoStart(90)
+  group_by: category
+  avg_fields: business_duration
+  display_value: true
 ```
 
-**Sum with filtering:**
-```javascript
+**Sum:**
+```
 // Natural Language: "Total cost of all hardware assets purchased this year"
-var ga = new GlideAggregate('alm_hardware');
-ga.addQuery('purchase_date', '>=', gs.beginningOfThisYear());
-ga.addAggregate('SUM', 'cost');
-ga.query();
-
-if (ga.next()) {
-    gs.info('Total hardware cost this year: ${0}',
-        ga.getAggregate('SUM', 'cost'));
-}
+Tool: SN-Aggregate
+Parameters:
+  table_name: alm_hardware
+  query: purchase_date>=javascript:gs.beginningOfThisYear()
+  sum_fields: cost
 ```
 
-**Multiple aggregates:**
-```javascript
+**Several aggregates, sorted:**
+```
 // Natural Language: "For each assignment group, show count,
 // average priority, and oldest open incident"
-var ga = new GlideAggregate('incident');
-ga.addQuery('active', true);
-ga.addAggregate('COUNT');
-ga.addAggregate('AVG', 'priority');
-ga.addAggregate('MIN', 'sys_created_on');
-ga.groupBy('assignment_group');
-ga.orderByAggregate('COUNT');
-ga.query();
-
-while (ga.next()) {
-    gs.info('Group: {0} | Count: {1} | Avg Priority: {2} | Oldest: {3}',
-        ga.getDisplayValue('assignment_group'),
-        ga.getAggregate('COUNT'),
-        parseFloat(ga.getAggregate('AVG', 'priority')).toFixed(1),
-        ga.getAggregate('MIN', 'sys_created_on'));
-}
+Tool: SN-Aggregate
+Parameters:
+  table_name: incident
+  query: active=true
+  group_by: assignment_group
+  avg_fields: priority
+  min_fields: sys_created_on
+  order_by: COUNT^DESC
+  display_value: true
 ```
+
+**Filter the groups:**
+```
+// Natural Language: "Which callers have more than 10 incidents?"
+Tool: SN-Aggregate
+Parameters:
+  table_name: incident
+  group_by: caller_id
+  having: count^caller_id^>^10
+  display_value: true
+```
+
+`having` has the form `<aggregate>^<field>^<operator>^<value>`.
 
 ### Step 7: Generate Report Filters
 
@@ -321,16 +326,20 @@ curl -u "$SN_USER:$SN_PASS" \
 query: caller_id.department.name=IT^active=true
 ```
 
-**Dynamic reference qualifiers:**
+**Current user and dynamic filters:**
 ```
-// Natural Language: "Incidents assigned to the current user's group"
-query: assignment_group=javascript:getMyGroups()^active=true
+// Natural Language: "Incidents assigned to me"
+query: assigned_to=javascript:gs.getUserID()^active=true
+
+// Natural Language: "Incidents assigned to one of my groups"
+// DYNAMIC takes the sys_id of a sys_filter_option_dynamic record ("One of My Groups")
+query: assignment_groupDYNAMICd6435e965f510100a9ad2572f2b47744^active=true
 ```
 
 **Relative date queries:**
 ```
 // Natural Language: "Changes scheduled for next week"
-query: start_date>=javascript:gs.daysAgo(-1)^start_date<javascript:gs.daysAgo(-8)
+query: start_date>=javascript:gs.beginningOfNextWeek()^start_date<=javascript:gs.endOfNextWeek()
 ```
 
 **INSTANCEOF for hierarchy queries:**
@@ -344,6 +353,7 @@ query: sys_class_nameINSTANCEOFtask^active=true
 | Action | MCP Tool | REST Endpoint |
 |--------|----------|---------------|
 | Test query | SN-Query-Table | GET /api/now/table/{table}?sysparm_query={query} |
+| Count, sum, average | SN-Aggregate | GET /api/now/stats/{table} |
 | Get table schema | SN-Get-Table-Schema | GET /api/now/table/sys_dictionary |
 | Create report | SN-Create-Record | POST /api/now/table/sys_report |
 | Create PA indicator | SN-Create-Record | POST /api/now/table/pa_indicators |
@@ -354,7 +364,7 @@ query: sys_class_nameINSTANCEOFtask^active=true
 - **Validate fields first:** Always check sys_dictionary to confirm field names before building queries
 - **Test incrementally:** Build complex queries one condition at a time, testing each addition
 - **Use encoded queries for reports:** Encoded queries are more portable and URL-safe than scripted filters
-- **Prefer GlideAggregate over GlideRecord for counts:** GlideAggregate is far more efficient for aggregations
+- **Use SN-Aggregate for totals:** It is far cheaper than reading records and counting them
 - **Use setLimit for testing:** Always limit results during development to avoid performance issues
 - **Leverage dot-walking judiciously:** Dot-walking across multiple references can impact performance
 - **Use IN operator for multiple values:** `priority IN 1,2,3` is cleaner than chained OR conditions
@@ -369,9 +379,8 @@ query: sys_class_nameINSTANCEOFtask^active=true
 
 **Symptom:** Encoded query returns empty set when data should exist
 **Causes:**
-1. Field name misspelled or does not exist on table
-2. Value does not match (case sensitivity, display vs. internal value)
-3. ACL restrictions filtering results
+1. Value does not match (display vs. internal value)
+2. ACL restrictions filtering results
 **Solution:** Validate field names and values:
 ```
 Tool: SN-Get-Table-Schema
@@ -392,7 +401,7 @@ Parameters:
 
 **Symptom:** Query is too broad, returning excessive records
 **Causes:**
-1. Missing filter conditions
+1. Missing filter conditions, or a mistyped field name, which ServiceNow ignores
 2. OR conditions too broad
 3. Missing active=true filter
 **Solution:** Add constraints incrementally:
@@ -421,20 +430,19 @@ query: sys_created_on>=javascript:gs.daysAgo(30)
 query: sys_created_on>=2025-01-01 00:00:00^sys_created_on<2025-02-01 00:00:00
 ```
 
-### GlideAggregate Returns Unexpected Counts
+### Aggregate Returns Unexpected Counts
 
-**Symptom:** Aggregate counts do not match manual counts
+**Symptom:** Counts do not match manual counts
 **Causes:**
-1. ACL restrictions filtering records from aggregate
-2. Missing addQuery conditions
+1. ACL restrictions filtering records
+2. Missing or ignored query conditions
 3. Grouping on wrong field
-**Solution:** Compare with a simple count:
-```javascript
-// Verify with GlideRecord count
-var gr = new GlideRecord('incident');
-gr.addEncodedQuery('active=true^priority=1');
-gr.query();
-gs.info('GlideRecord count: ' + gr.getRowCount());
+**Solution:** Compare the ungrouped count with the records the same query returns:
+```
+Tool: SN-Aggregate
+Parameters:
+  table_name: incident
+  query: active=true^priority=1
 ```
 
 ### Dot-Walk Query Performance
@@ -466,7 +474,7 @@ Test:
 Tool: SN-Query-Table
 Parameters:
   table_name: incident
-  query: active=true^priority IN 1,2^sys_created_on>=javascript:gs.daysAgo(30)^sys_updated_on<javascript:gs.daysAgo(2)
+  query: active=true^priority IN 1,2^sys_created_on>=javascript:gs.daysAgo(30)^assignment_group.nameLIKENetwork^ORassignment_group.nameLIKEServer^sys_updated_on<javascript:gs.daysAgo(2)
   fields: sys_id,number,priority,assignment_group,sys_updated_on
   limit: 20
 ```
@@ -477,7 +485,8 @@ Parameters:
 Natural Language: "Create a summary showing the number of incidents
 created each month this year, broken down by category"
 
-GlideAggregate Script:
+The Aggregate API cannot bucket a date by month, so this needs GlideAggregate
+in SN-Execute-Background-Script:
 var ga = new GlideAggregate('incident');
 ga.addQuery('sys_created_on', '>=', gs.beginningOfThisYear());
 ga.addAggregate('COUNT');
@@ -515,7 +524,7 @@ Parameters:
 
 ## Related Skills
 
-- `reporting/analytics-generation` - Build full dashboards with PA indicators
-- `development/code-assist` - Generate complete scripts with query logic
-- `itsm/incident-lifecycle` - Incident data model and field reference
-- `admin/schema-discovery` - Apply queries to list views and filters
+- `analytics-generation` - Build full dashboards with PA indicators
+- `code-assist` - Generate complete scripts with query logic
+- `incident-lifecycle` - Incident data model and field reference
+- `schema-discovery` - Apply queries to list views and filters

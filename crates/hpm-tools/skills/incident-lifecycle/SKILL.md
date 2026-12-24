@@ -1,7 +1,7 @@
 ---
 name: incident-lifecycle
-version: 1.0.2
-description: Complete incident lifecycle management from creation through resolution and closure
+version: 1.0.3
+description: "Use when creating, updating, assigning, resolving or closing incidents: the complete incident lifecycle from creation through closure."
 author: Happy Technologies LLC
 tags: [itsm, incident, lifecycle, resolution, closure, itil]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -18,7 +18,6 @@ tools:
     - SN-Query-Table
   rest:
     - /api/now/table/incident
-    - /api/now/table/sys_journal_field
   native:
     - Bash
 complexity: intermediate
@@ -63,7 +62,7 @@ Parameters:
     - What has been tried"
   caller_id: [user_sys_id or username]
   category: software
-  subcategory: application
+  subcategory: email
   impact: 2
   urgency: 2
   assignment_group: Service Desk
@@ -95,29 +94,13 @@ Content-Type: application/json
 
 Ensure the incident is properly classified.
 
-**Category Hierarchy:**
+**Category Hierarchy** (baseline choice values; instances customize them, so check `sys_choice`):
 ```
-Hardware
-├── Computer
-├── Monitor
-├── Printer
-└── Mobile Device
-
-Software
-├── Operating System
-├── Application
-├── Email
-└── Database
-
-Network
-├── Connectivity
-├── VPN
-└── WiFi
-
-Request
-├── Access
-├── Installation
-└── Information
+inquiry   ── antivirus, email, internal application
+software  ── os, email
+hardware  ── cpu, disk, keyboard, memory, monitor, mouse
+network   ── dhcp, dns, ip address, vpn, wireless
+database  ── db2, sql server, oracle
 ```
 
 **Priority Matrix:**
@@ -127,6 +110,8 @@ Request
 | 2-Medium             | P2     | P3       | P4    |
 | 3-Low                | P3     | P4       | P5    |
 
+Priority is calculated from impact and urgency; a value written to `priority` is ignored.
+
 ### Phase 3: Assignment
 
 Route to the appropriate resolution team.
@@ -135,11 +120,12 @@ Route to the appropriate resolution team.
 ```
 Tool: SN-Assign-Incident
 Parameters:
-  sys_id: [incident_sys_id]
-  assignment_group: Desktop Support
-  assigned_to: john.smith  # Optional: specific person
-  work_notes: "Assigned based on hardware category"
+  incident_number: INC0012345
+  assigned_to: john.smith           # Required: user name or sys_id
+  assignment_group: Desktop Support  # Optional
 ```
+
+To assign only a group, use `SN-Update-Record` with `assignment_group` set to the group's sys_id.
 
 ### Phase 4: Investigation & Diagnosis
 
@@ -149,7 +135,7 @@ Document all investigation steps.
 ```
 Tool: SN-Add-Work-Notes
 Parameters:
-  sys_id: [incident_sys_id]
+  incident_number: INC0012345
   work_notes: |
     Investigation Steps:
     1. Verified user credentials - OK
@@ -164,7 +150,7 @@ Parameters:
 ```
 Tool: SN-Add-Comment
 Parameters:
-  sys_id: [incident_sys_id]
+  incident_number: INC0012345
   comment: "We are investigating your issue and have identified a potential cause. We will update you shortly with a solution."
 ```
 
@@ -172,6 +158,9 @@ Parameters:
 ```
 New (1) → In Progress (2) → On Hold (3) → In Progress (2) → Resolved (6)
 ```
+
+`Canceled` is state 8. When moving to On Hold, also set `hold_reason` (1 = Awaiting Caller,
+3 = Awaiting Problem, 4 = Awaiting Vendor, 5 = Awaiting Change).
 
 **Update State:**
 ```
@@ -184,6 +173,9 @@ Parameters:
     work_notes: "Starting investigation"
 ```
 
+Read the incident back with `SN-Get-Incident` (by `sys_id`) after a state change: the instance can ignore a
+refused change without returning an error.
+
 ### Phase 5: Resolution
 
 Document the fix and resolve the incident.
@@ -192,8 +184,8 @@ Document the fix and resolve the incident.
 ```
 Tool: SN-Resolve-Incident
 Parameters:
-  sys_id: [incident_sys_id]
-  resolution_code: Solved (Permanently)
+  incident_number: INC0012345
+  resolution_code: Solution provided
   resolution_notes: |
     Root Cause: Application cache was corrupted after update
 
@@ -205,12 +197,15 @@ Parameters:
     Prevention: Scheduled cache cleanup added to maintenance window
 ```
 
-**Resolution Codes:**
-- `Solved (Permanently)` - Issue fully resolved
-- `Solved (Workaround)` - Temporary fix applied
-- `Not Solved (Not Reproducible)` - Could not reproduce
-- `Not Solved (Too Costly)` - Fix not cost-effective
-- `Closed/Resolved by Caller` - User resolved themselves
+**Resolution Codes** (required by the baseline data policy when resolving or closing):
+- `Solution provided` - Issue fully resolved
+- `Workaround provided` - Temporary fix applied
+- `Resolved by caller` - User resolved themselves
+- `Resolved by change`, `Resolved by problem`, `Resolved by request` - Fixed through that record
+- `Known error`, `Duplicate`, `User error`, `No resolution provided`
+
+Releases and instances differ. List the valid values with `SN-Query-Table` on `sys_choice`
+(`name=incident^element=close_code^inactive=false`).
 
 ### Phase 6: Closure
 
@@ -220,7 +215,7 @@ Verify with user and close the incident.
 ```
 Tool: SN-Add-Comment
 Parameters:
-  sys_id: [incident_sys_id]
+  incident_number: INC0012345
   comment: "Your incident has been resolved. Please confirm the issue is fixed. If you don't respond within 3 business days, this incident will be automatically closed."
 ```
 
@@ -228,8 +223,8 @@ Parameters:
 ```
 Tool: SN-Close-Incident
 Parameters:
-  sys_id: [incident_sys_id]
-  close_code: Solved (Permanently)
+  incident_number: INC0012345
+  close_code: Solution provided  # Optional: the code set at resolution is kept
   close_notes: "User confirmed resolution. Closing incident."
 ```
 
@@ -255,7 +250,7 @@ Parameters:
 | Create | SN-Create-Incident | POST /incident |
 | Update | SN-Update-Record | PATCH /incident/{id} |
 | Assign | SN-Assign-Incident | PATCH /incident/{id} |
-| Notes | SN-Add-Work-Notes, SN-Add-Comment | POST /sys_journal_field |
+| Notes | SN-Add-Work-Notes, SN-Add-Comment | PATCH /incident/{id} (`work_notes`, `comments`) |
 | Resolve | SN-Resolve-Incident | PATCH /incident/{id} |
 | Close | SN-Close-Incident | PATCH /incident/{id} |
 
@@ -286,10 +281,10 @@ Parameters:
 
 ## Related Skills
 
-- `itsm/incident-triage` - Initial triage process
-- `itsm/major-incident` - P1 incident handling
-- `itsm/problem-analysis` - Root cause analysis
-- `reporting/sla-analysis` - SLA tracking
+- `incident-triage` - Initial triage process
+- `major-incident` - P1 incident handling
+- `problem-analysis` - Root cause analysis
+- `sla-analysis` - SLA tracking
 
 ## References
 

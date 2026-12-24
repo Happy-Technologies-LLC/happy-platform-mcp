@@ -1,13 +1,12 @@
 ---
 name: incident-triage
-version: 1.0.3
-description: "Triage, prioritize, and assign incidents by impact, urgency, category, escalation risk, ownership, and SLA exposure."
+version: 1.0.4
+description: "Use when new or unassigned incidents need triage: classify, prioritize and assign them by impact, urgency, category, escalation risk, ownership and SLA exposure."
 author: Happy Technologies LLC
 tags: [itsm, incident, triage, assignment, priority, itil]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
 tools:
   mcp:
-    - SN-Natural-Language-Search
     - SN-Query-Table
     - SN-Assign-Incident
     - SN-Update-Record
@@ -40,8 +39,8 @@ Query for active incidents that are unassigned or in "New" state.
 Tool: SN-Query-Table
 Parameters:
   table_name: incident
-  query: active=true^priorityIN1,2^assigned_toISEMPTY
-  fields: number,short_description,description,impact,urgency,category,priority
+  query: active=true^assigned_toISEMPTY^ORstate=1^ORDERBYpriority
+  fields: sys_id,number,short_description,description,impact,urgency,category,priority
   limit: 20
 ```
 
@@ -65,7 +64,10 @@ For each incident, determine:
    | Medium (2)           | P2       | P3         | P4      |
    | Low (3)              | P3       | P4         | P5      |
 
-3. **Escalation triggers** — Bump to P1 if any apply:
+   Priority is calculated from impact and urgency, and a value written to `priority` is ignored. To change the
+   priority, set `impact` and `urgency`.
+
+3. **Escalation triggers** — Raise to P1 (`impact: 1`, `urgency: 1`) if any apply:
    - Executive mentioned or revenue impact
    - Security breach or phishing confirmed
    - Outage affecting multiple users
@@ -73,7 +75,7 @@ For each incident, determine:
 
 ### Step 3: Resolve Assignment Group
 
-Map the category to an assignment group:
+Map the category to an assignment group (example names; use the groups that exist on your instance):
 
 | Category | Assignment Group |
 |----------|------------------|
@@ -101,21 +103,27 @@ Parameters:
 ### Step 4: Assign the Incident
 
 ```
-Tool: SN-Assign-Incident
+Tool: SN-Update-Record
 Parameters:
+  table_name: incident
   sys_id: [incident_sys_id]
-  assignment_group: Network Operations
-  work_notes: "Triage: Assigned to Network Operations based on keyword analysis (VPN connectivity issue). Priority validated as P2 per impact/urgency matrix."
+  data:
+    assignment_group: [group_sys_id]
+    work_notes: "Triage: Assigned to Network Operations based on keyword analysis (VPN connectivity issue). Priority validated as P2 per impact/urgency matrix."
 ```
 
-**Validation checkpoint:** After assignment, query the incident to confirm `assignment_group` and `state` were updated. If the update failed (permissions, read-only state), log the error in work notes and flag for manual review.
+Pass the group's sys_id: a group name that does not exist is stored as an invalid reference without an error.
+To assign a named person as well, use `SN-Assign-Incident` with `incident_number`, `assigned_to` (required;
+user name or sys_id) and `assignment_group`.
+
+**Validation checkpoint:** After assignment, query the incident to confirm `assignment_group` was updated. If the update failed (permissions, read-only state), log the error in work notes and flag for manual review.
 
 ### Step 5: Document Triage Decision
 
 ```
 Tool: SN-Add-Work-Notes
 Parameters:
-  sys_id: [incident_sys_id]
+  incident_number: INC0012345
   work_notes: "TRIAGE: Category=Network (VPN, connectivity). Impact=2 Urgency=1 → P2. Assigned Network Operations. Next: investigate VPN tunnel status."
 ```
 
@@ -138,11 +146,15 @@ Incident INC0012345 — "Cannot connect to VPN from home"
 - Assignment: **Network Operations**
 
 ```
-Tool: SN-Assign-Incident
+Tool: SN-Update-Record
 Parameters:
-  sys_id: abc123
-  assignment_group: Network Operations
-  work_notes: "Triage: VPN connectivity issue assigned to Network Ops. P2 priority."
+  table_name: incident
+  sys_id: [incident_sys_id]
+  data:
+    impact: 2
+    urgency: 1
+    assignment_group: [network_operations_sys_id]
+    work_notes: "Triage: VPN connectivity issue assigned to Network Ops. P2 priority."
 ```
 
 ### Security Escalation
@@ -155,12 +167,18 @@ Incident INC0012346 — "Suspicious email with attachment clicked"
 ```
 Tool: SN-Update-Record
 Parameters:
-  sys_id: def456
   table_name: incident
-  fields: { priority: 1, assignment_group: Security Operations, work_notes: "Triage: Escalated to P1. Phishing indicator. Security Ops notified." }
+  sys_id: [incident_sys_id]
+  data:
+    impact: 1
+    urgency: 1
+    assignment_group: [security_operations_sys_id]
+    work_notes: "Triage: Escalated to P1. Phishing indicator. Security Ops notified."
 ```
+
 ## Best Practices
 
 - Verify impact and urgency independently before accepting the calculated priority.
+- Read the record back after writing: the instance can ignore a refused value without returning an error.
 - Confirm the assignment group exists before updating the incident.
 - Record the evidence and reasoning behind every triage decision.

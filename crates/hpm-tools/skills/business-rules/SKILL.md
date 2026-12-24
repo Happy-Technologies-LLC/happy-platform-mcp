@@ -1,7 +1,7 @@
 ---
 name: business-rules
-version: 1.0.2
-description: "Develop secure, efficient business rules with correct timing, conditions, Glide API patterns, error handling, and tests."
+version: 1.0.3
+description: "Use when writing, changing or debugging ServiceNow business rules: timing, conditions, Glide APIs, recursion, error handling and testing."
 author: Happy Technologies LLC
 tags: [development, business-rules, scripting, server-side, glide, automation]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -40,7 +40,7 @@ Business rules are server-side scripts that execute when records are displayed, 
 - **Roles:** `admin` or scoped app developer role
 - **Knowledge:** JavaScript fundamentals, GlideRecord API basics
 - **Access:** sys_script table, target table for business rule
-- **Related skills:** `admin/script-execution`, `admin/update-set-management`
+- **Related skills:** `script-execution`, `update-set-management`
 
 ## When to Use Business Rules
 
@@ -78,6 +78,10 @@ Business rules are server-side scripts that execute when records are displayed, 
 - Populating g_scratchpad for client scripts
 - Runtime-only field values (not stored)
 
+In `sys_script`, the `when` values are `before`, `after`, `async_always` (async) and `before_display`
+(display). A rule runs only for the operations flagged on it: `action_insert`, `action_update`,
+`action_delete`, `action_query`. All are off by default when a record is created through the API.
+
 ## Procedure
 
 ### Phase 1: Create a Business Rule
@@ -106,7 +110,9 @@ Parameters:
     active: true
     when: before
     order: 100
-    filter_condition: impactCHANGES^ORurgencyCHANGES
+    action_insert: true
+    action_update: true
+    filter_condition: impactVALCHANGES^ORurgencyVALCHANGES
     script: |
       (function executeRule(current, previous /*null when async*/) {
 
@@ -145,7 +151,9 @@ Parameters:
     active: true
     when: after
     order: 200
-    filter_condition: priority=1^stateVALCHANGES1
+    action_insert: true
+    action_update: true
+    filter_condition: priority=1
     script: |
       (function executeRule(current, previous /*null when async*/) {
 
@@ -180,8 +188,8 @@ Parameters:
     name: Notify External System on Incident Create
     collection: incident
     active: true
-    when: async
-    order: 500
+    when: async_always
+    priority: 100
     action_insert: true
     script: |
       (function executeRule(current, previous /*null when async*/) {
@@ -232,8 +240,9 @@ Parameters:
     name: Log State Changes
     collection: incident
     active: true
-    when: after
+    when: before   # so the work note below is saved with the record
     order: 100
+    action_update: true
     script: |
       (function executeRule(current, previous /*null when async*/) {
 
@@ -317,23 +326,22 @@ The condition field uses encoded queries and is evaluated BEFORE the script runs
 active=true^priority=1
 
 # Only when state changes to Resolved
-stateVALCHANGES6
+stateCHANGESTO6
 
 # Only when assigned_to changes
-assigned_toCHANGES
+assigned_toVALCHANGES
 
 # Multiple conditions (AND)
-active=true^priority=1^stateVALCHANGES6
-
-# Only on insert (no previous value for state)
-stateISEMPTYfalse^ORstateISEMPTY
+active=true^priority=1^stateCHANGESTO6
 ```
+
+For an insert-only rule, set `action_insert` and leave `action_update` off.
 
 **Common Condition Operators:**
 | Operator | Meaning | Example |
 |----------|---------|---------|
-| CHANGES | Field value changed | `stateCHANGES` |
-| VALCHANGES | Changed TO specific value | `stateVALCHANGES6` |
+| VALCHANGES | Field value changed | `stateVALCHANGES` |
+| CHANGESTO | Changed TO specific value | `stateCHANGESTO6` |
 | CHANGESFROM | Changed FROM specific value | `stateCHANGESFROM1` |
 | = | Equals | `priority=1` |
 | != | Not equals | `state!=7` |
@@ -355,17 +363,9 @@ Parameters:
     active: true
     when: before
     order: 100
-    condition: |
-      // Script condition - returns true/false
-      // Available: current, previous
-
-      // Check if escalating (priority going from higher number to lower)
-      if (current.priority.changes()) {
-        var oldPri = previous ? parseInt(previous.priority) : 5;
-        var newPri = parseInt(current.priority);
-        return newPri < oldPri;  // True if escalating
-      }
-      return false;
+    action_update: true
+    # An expression that is true or false (254 characters at most), not a function body
+    condition: current.priority.changes() && parseInt(current.priority) < parseInt(previous.priority)
     script: |
       (function executeRule(current, previous /*null when async*/) {
 
@@ -456,10 +456,10 @@ if (gs.hasRole('itil') || gs.hasRole('catalog_admin')) {
 }
 
 // Date/Time
-var now = gs.now();                    // Current date/time string
-var nowDT = gs.nowDateTime();          // GlideDateTime
-var today = gs.beginningOfToday();     // Start of today
+var nowDT = new GlideDateTime();       // Current time, works in every scope
 var daysAgo = gs.daysAgo(7);           // 7 days ago
+var now = gs.now();                    // Global scope only
+var today = gs.beginningOfToday();     // Global scope only
 
 // Properties
 var propValue = gs.getProperty('my.property.name', 'default');
@@ -576,6 +576,7 @@ Parameters:
     active: true
     when: after
     order: 100
+    action_insert: true
     script: |
       (function executeRule(current, previous /*null when async*/) {
 
@@ -595,7 +596,7 @@ Parameters:
           }
 
           // Perform operations
-          relatedCI.operational_status = 2;  // Under maintenance
+          relatedCI.operational_status = 3;  // Repair in Progress
           relatedCI.update();
 
           gs.info('[' + BR_NAME + '] Updated CI: ' + relatedCI.name);
@@ -627,7 +628,7 @@ Parameters:
   }
 
   // Validation 2: Business logic
-  if (current.state == 6 && gs.nil(current.resolution_notes)) {
+  if (current.state == 6 && gs.nil(current.close_notes)) {
     errors.push('Resolution notes are required when resolving');
   }
 
@@ -663,7 +664,7 @@ Parameters:
 
 **RIGHT - Use condition field + .changes():**
 ```
-Filter Condition: stateCHANGES
+Filter Condition: stateVALCHANGES
 
 Script:
 (function executeRule(current, previous) {
@@ -738,7 +739,7 @@ if (userIds.length > 0) {
 ```javascript
 // After business rule on incident
 (function executeRule(current, previous) {
-  current.work_notes = 'Updated at ' + gs.now();
+  current.work_notes = 'Updated at ' + new GlideDateTime().getDisplayValue();
   current.update();  // DANGER: Triggers business rules again!
 })(current, previous);
 ```
@@ -750,14 +751,14 @@ var gr = new GlideRecord('incident');
 if (gr.get(current.sys_id)) {
   gr.setWorkflow(false);  // Skip business rules
   gr.autoSysFields(false);  // Skip sys field updates
-  gr.work_notes = 'Updated at ' + gs.now();
+  gr.work_notes = 'Updated at ' + new GlideDateTime().getDisplayValue();
   gr.update();
 }
 
 // Option 2: Use before rule instead (preferred)
 // Before business rule - modifies current directly
 (function executeRule(current, previous) {
-  current.work_notes = 'Updated at ' + gs.now();
+  current.work_notes = 'Updated at ' + new GlideDateTime().getDisplayValue();
   // No .update() needed - current is saved automatically
 })(current, previous);
 ```
@@ -896,7 +897,7 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_script
-  query: collection=incident^name=*priority*
+  query: collection=incident^nameLIKEpriority
   fields: name,active,when,filter_condition,order
 ```
 
@@ -941,7 +942,7 @@ gs.info('Current state: ' + current.state + ', Previous: ' + (previous ? previou
 gs.info('Changes: ' + current.state.changes());
 
 // Use condition field for reliable change detection
-// Filter: stateCHANGES
+// Filter: stateVALCHANGES
 ```
 
 ## Examples
@@ -1041,11 +1042,11 @@ gs.info('Changes: ' + current.state.changes());
 
 ## Related Skills
 
-- `admin/script-execution` - Background script patterns and execution
-- `admin/update-set-management` - Track business rule changes
-- `development/script-includes` - Reusable server-side libraries
-- `catalog/ui-policies` - Client-side field control (complement to BRs)
-- `security/acl-management` - Access control that affects BR execution
+- `script-execution` - Background script patterns and execution
+- `update-set-management` - Track business rule changes
+- `script-includes` - Reusable server-side libraries
+- `ui-policies` - Client-side field control (complement to BRs)
+- `acl-management` - Access control that affects BR execution
 
 ## References
 

@@ -1,12 +1,12 @@
 ---
 name: debugging-techniques
-version: 1.0.1
-description: Comprehensive guide to debugging ServiceNow server-side and client-side code
+version: 1.1.1
+description: "Use when a ServiceNow script, business rule, client script, workflow or flow misbehaves: logs, Script Debugger, session debug, transaction and slow query analysis."
 author: Happy Technologies LLC
 tags: [development, debugging, troubleshooting, logs, errors]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
 tools:
-  mcp: [SN-Query-Table, SN-Execute-Background-Script, SN-Get-Record]
+  mcp: [SN-Query-Table, SN-Aggregate, SN-Execute-Background-Script, SN-Get-Record]
   rest: [/api/now/table/syslog, /api/now/table/sys_script_execution_history]
   native: [Bash, Read]
 complexity: intermediate
@@ -29,6 +29,8 @@ Master the art of debugging ServiceNow applications using built-in tools and tec
 - Access to System Logs (System Logs > All)
 - Browser Developer Tools knowledge (Chrome DevTools, Firefox Developer Tools)
 - Understanding of JavaScript fundamentals
+- Happy Platform MCP 7.3.1 or later for `SN-Aggregate`. If the tool is not listed, say so; do not replace it with a
+  background script without approval.
 
 ## Procedure
 
@@ -40,7 +42,7 @@ ServiceNow provides multiple logging functions for server-side scripts. Choose b
 
 | Function | Log Level | Use Case |
 |----------|-----------|----------|
-| `gs.log(message, source)` | Debug | Development/testing - legacy, prefer gs.debug |
+| `gs.log(message, source)` | Info | Global scope only (not available in scoped apps); prefer gs.info/gs.debug |
 | `gs.debug(message)` | Debug | Detailed troubleshooting (requires debug enabled) |
 | `gs.info(message)` | Info | Informational messages for normal operations |
 | `gs.warn(message)` | Warning | Potential issues that don't stop execution |
@@ -53,7 +55,7 @@ gs.info('Record updated');
 
 // GOOD - Full context
 gs.info('[IncidentHandler] Incident ' + current.number + ' updated by ' + gs.getUserName() +
-        ' - State changed from ' + current.state.getDisplayValue() + ' to ' + previous.state.getDisplayValue());
+        ' - State changed from ' + previous.state.getDisplayValue() + ' to ' + current.state.getDisplayValue());
 ```
 
 **Querying System Logs:**
@@ -61,12 +63,12 @@ gs.info('[IncidentHandler] Incident ' + current.number + ' updated by ' + gs.get
 Tool: SN-Query-Table
 Parameters:
   table_name: syslog
-  query: source=IncidentHandler^sys_created_onONToday@javascript:gs.beginningOfToday()@javascript:gs.endOfToday()
+  query: source=IncidentHandler^sys_created_on>=javascript:gs.beginningOfToday()^ORDERBYDESCsys_created_on
   fields: sys_created_on,level,message,source
   limit: 50
-  order_by: sys_created_on
-  order_by_desc: true
 ```
+
+`syslog.level` values: -1 Debug, 0 Information, 1 Warning, 2 Error, 3 Fatal.
 
 ### Script Debugger
 
@@ -74,21 +76,19 @@ The Script Debugger allows step-by-step execution of server-side scripts.
 
 **Enabling the Script Debugger:**
 
-1. Navigate to **System Diagnostics > Script Debugger**
-2. Click **Enable Debugging** for your session
-3. Set breakpoints in scripts using the debugger UI
-4. Trigger the script (e.g., update a record)
-5. Step through code using F10 (step over), F11 (step into), F5 (continue)
+1. Navigate to **System Diagnostics > Script Debugger** (it debugs your own session while open)
+2. Set breakpoints in scripts using the debugger UI or the script editor margin
+3. Trigger the script (e.g., update a record)
+4. Step through code with the Resume, Step over, Step into and Step out buttons
 
 **Debugging Business Rules:**
 ```
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_script
-  query: collection=incident^active=true
-  fields: name,order,when,script,condition
+  query: collection=incident^active=true^ORDERBYorder
+  fields: name,order,when,script,condition,filter_condition
   limit: 50
-  order_by: order
 ```
 
 **Key Features:**
@@ -101,35 +101,30 @@ Parameters:
 
 Enable detailed logging for specific components during your session.
 
-**Common Session Debug Modules:**
+**Common Session Debug Modules** (under **System Diagnostics > Session Debug**):
 
-| Module | Purpose | Enable Path |
-|--------|---------|-------------|
-| `Session Debug` | All session debugging | System Diagnostics > Session Debug > All |
-| `Business Rules` | Log BR execution | System Diagnostics > Session Debug > Business Rules |
-| `SQL` | Log database queries | System Diagnostics > Session Debug > SQL |
-| `Security` | ACL debugging | System Diagnostics > Session Debug > Security |
-| `Client Scripts` | Log client script data | System Diagnostics > Session Debug > Client Scripts |
+| Module | Purpose |
+|--------|---------|
+| `Debug Business Rule` | Log BR execution |
+| `Debug SQL` | Log database queries |
+| `Debug Security` | ACL debugging |
+| `Debug UI Policies` | UI policy evaluation |
+| `Debug Log` | Show log messages for your session |
 
-**Enable via Script:**
-```javascript
-// Enable business rule debugging for current session
-gs.setProperty('glide.debugger.current.enabled', 'true');
-```
+Client scripts are debugged in the browser (see Client-Side Debugging). Do not use
+`gs.setProperty` to switch debugging on: it writes a system property for everyone.
 
 ### Script Execution History
 
-Track script execution for troubleshooting.
+History of background script runs (not business rules or other scripts).
 
 ```
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_script_execution_history
-  query: sys_created_onONLast 1 hour@javascript:gs.hoursAgo(1)@javascript:gs.nowDateTime()
-  fields: script,execution_time,status,error_message,sys_created_on
+  query: sys_created_on>=javascript:gs.hoursAgo(1)^ORDERBYDESCsys_created_on
+  fields: script,executed_by,started,finished,result,sys_created_on
   limit: 100
-  order_by: sys_created_on
-  order_by_desc: true
 ```
 
 ## Client-Side Debugging
@@ -191,7 +186,7 @@ Monitor AJAX calls and API requests:
 3. Look for calls to:
    - `xmlhttp.do` - GlideAjax calls
    - `api/now/` - REST API calls
-   - `sysparm_processor` - Form submissions
+   - `sysparm_processor` - the Script Include name in a GlideAjax request
 
 **Common Network Issues:**
 - 401/403 errors - Authentication/ACL issues
@@ -206,11 +201,9 @@ Monitor AJAX calls and API requests:
 Tool: SN-Query-Table
 Parameters:
   table_name: syslog_transaction
-  query: sys_created_onONLast 1 hour@javascript:gs.hoursAgo(1)@javascript:gs.nowDateTime()^urlLIKEincident
-  fields: url,response_time,user,sys_created_on,status
+  query: sys_created_on>=javascript:gs.hoursAgo(1)^urlLIKEincident^ORDERBYDESCresponse_time
+  fields: url,response_time,sql_time,business_rule_time,sys_created_by,sys_created_on
   limit: 50
-  order_by: response_time
-  order_by_desc: true
 ```
 
 ### Slow Query Detection
@@ -218,10 +211,10 @@ Parameters:
 ```
 Tool: SN-Query-Table
 Parameters:
-  table_name: syslog
-  query: messageLIKEslow query^sys_created_onONToday@javascript:gs.beginningOfToday()@javascript:gs.endOfToday()
-  fields: sys_created_on,message,source
-  limit: 100
+  table_name: sys_query_pattern
+  query: ORDERBYDESCmoving_average
+  fields: example,moving_count,moving_average
+  limit: 20
 ```
 
 ## Debugging Business Rules
@@ -239,10 +232,9 @@ Business rules execute in this order for each operation (insert, update, delete)
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_script
-  query: collection=incident^active=true^when=before
+  query: collection=incident^active=true^when=before^ORDERBYorder
   fields: name,order,when,condition,script
   limit: 100
-  order_by: order
 ```
 
 **Debugging Order Issues:**
@@ -278,11 +270,9 @@ gs.info('[BR_NAME] Condition check - current.state: ' + current.state +
 
 **Inspect Current vs Previous:**
 ```javascript
-// Log all changed fields
-var changes = current.changesLog();
-if (changes) {
-    gs.info('[BR_NAME] Changes: ' + changes);
-}
+// Log all changed fields (before rule)
+var changed = GlideScriptRecordUtil.get(current).getChangedFieldNames();
+gs.info('[BR_NAME] Changed fields: ' + changed);
 ```
 
 ## Debugging Workflows and Flows
@@ -294,11 +284,9 @@ if (changes) {
 Tool: SN-Query-Table
 Parameters:
   table_name: wf_context
-  query: active=true
+  query: active=true^ORDERBYDESCsys_created_on
   fields: name,state,started,ended,id,scratchpad
   limit: 50
-  order_by: sys_created_on
-  order_by_desc: true
 ```
 
 **Check Workflow History:**
@@ -306,11 +294,9 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: wf_history
-  query: context.active=false^sys_created_onONLast 7 days@javascript:gs.daysAgo(7)@javascript:gs.nowDateTime()
-  fields: activity,from_state,to_state,additional_info,sys_created_on
+  query: context.active=false^sys_created_on>=javascript:gs.daysAgoStart(7)^ORDERBYDESCsys_created_on
+  fields: activity,context,state,started,ended,result,fault_description
   limit: 100
-  order_by: sys_created_on
-  order_by_desc: true
 ```
 
 ### Flow Designer Debugging
@@ -320,11 +306,9 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_flow_context
-  query: state!=complete^ORstate=error
-  fields: name,state,started,ended,error_message
+  query: state!=COMPLETE^ORDERBYDESCsys_created_on
+  fields: name,state,run_time,error_message,sys_created_on
   limit: 50
-  order_by: sys_created_on
-  order_by_desc: true
 ```
 
 **Enable Flow Debug Mode:**
@@ -361,10 +345,12 @@ if (gr.next()) {
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_security_acl
-  query: name=incident
-  fields: name,operation,condition,script,role
+  query: name=incident^ORnameSTARTSWITHincident.
+  fields: sys_id,name,operation,condition,script
   limit: 100
 ```
+Required roles are stored separately in `sys_security_acl_role`
+(`sys_security_acl=<acl_sys_id>`, fields `sys_user_role.name`).
 
 ### "Invalid script" or "Script error"
 
@@ -387,11 +373,7 @@ Parameters:
 **Cause:** Same record being updated by multiple processes
 **Solution:**
 - Check for recursive business rules
-- Add condition to prevent re-entry:
-```javascript
-if (current.update_in_progress) return;
-current.update_in_progress = true;
-```
+- Don't call `current.update()` in a business rule; set fields in a before rule
 
 ### "Nested call limit exceeded"
 
@@ -408,6 +390,7 @@ current.update_in_progress = true;
 | Tool | Purpose |
 |------|---------|
 | `SN-Query-Table` | Query syslog, execution history, script records |
+| `SN-Aggregate` | Count log entries by source, level or table |
 | `SN-Execute-Background-Script` | Run diagnostic scripts on the instance |
 | `SN-Get-Record` | Retrieve specific log or script records |
 
@@ -442,9 +425,10 @@ current.update_in_progress = true;
 **Symptom:** gs.log/gs.info statements not showing in System Logs
 **Cause:** Log level filtered or property disabled
 **Solution:**
-1. Check System Properties for `glide.log.level`
-2. Ensure `glide.script.log.level` allows your log level
-3. Use `gs.error()` which always logs
+1. For `gs.debug` in a scoped app, set the property `<scope>.logging.verbosity` to `debug`,
+   or enable **Session Debug > Debug Log**
+2. Check the `level` and `source` filters on the log list
+3. Use `gs.info()`, `gs.warn()` or `gs.error()` for messages that must be visible
 
 ### Script Debugger Not Triggering
 
@@ -503,11 +487,9 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: syslog
-  query: level=error^sys_created_onONLast 24 hours@javascript:gs.hoursAgo(24)@javascript:gs.nowDateTime()
+  query: level=2^sys_created_on>=javascript:gs.hoursAgo(24)^ORDERBYDESCsys_created_on
   fields: sys_created_on,source,message
   limit: 100
-  order_by: sys_created_on
-  order_by_desc: true
 ```
 
 ### Example 3: Debug Client Script with GlideAjax
@@ -539,39 +521,25 @@ function onLoad() {
 }
 ```
 
-### Example 4: Background Script for Log Analysis
+### Example 4: Find the Noisiest Error Sources
+
+Count instead of reading every row, then query the top sources for their messages.
 
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Aggregate
 Parameters:
-  script: |
-    // Find all errors in last hour with stack traces
-    var gr = new GlideRecord('syslog');
-    gr.addQuery('level', 'error');
-    gr.addQuery('sys_created_on', '>=', gs.hoursAgo(1));
-    gr.orderByDesc('sys_created_on');
-    gr.setLimit(20);
-    gr.query();
-
-    var results = [];
-    while (gr.next()) {
-        results.push({
-            time: gr.sys_created_on.getDisplayValue(),
-            source: gr.source.toString(),
-            message: gr.message.toString().substring(0, 200)
-        });
-    }
-
-    gs.info('=== Recent Errors ===\n' + JSON.stringify(results, null, 2));
-  description: Analyze recent error logs
+  table_name: syslog
+  query: level=2^sys_created_on>=javascript:gs.hoursAgo(1)
+  group_by: source
+  order_by: COUNT^DESC
 ```
 
 ## Related Skills
 
-- `development/script-includes` - Writing reusable server-side scripts
-- `development/business-rules` - Business rule development and best practices
-- `development/client-scripts` - Client-side scripting techniques
-- `admin/script-execution` - System log configuration and management
+- `script-includes` - Writing reusable server-side scripts
+- `business-rules` - Business rule development and best practices
+- `client-scripts` - Client-side scripting techniques
+- `script-execution` - Running diagnostic scripts
 
 ## References
 

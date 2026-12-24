@@ -1,7 +1,7 @@
 ---
 name: scripted-rest-apis
-version: 1.0.0
-description: Comprehensive guide to creating, securing, and testing Scripted REST APIs in ServiceNow for custom integrations and external system connectivity
+version: 1.0.1
+description: "Use when building, securing, versioning or testing ServiceNow Scripted REST APIs for custom integrations."
 author: Happy Technologies LLC
 tags: [development, rest-api, integration, scripted-rest, web-services, api-design, security]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -18,7 +18,7 @@ tools:
     - /api/now/table/sys_ws_definition
     - /api/now/table/sys_ws_operation
     - /api/now/table/sys_script_include
-    - /api/now/table/sys_properties
+    - /api/now/table/sys_ws_version
   native:
     - Bash
     - Read
@@ -55,9 +55,9 @@ This skill provides a comprehensive guide to developing custom Scripted REST API
 - **Knowledge:** JavaScript, REST principles, HTTP methods, JSON
 - **Environment:** Development instance (never develop APIs directly in production)
 - **Related Skills:**
-  - `admin/update-set-management` - Capture API definitions
-  - `admin/application-scope` - Scoped app API development
-  - `security/acl-management` - API security controls
+  - `update-set-management` - Capture API definitions
+  - `application-scope` - Scoped app API development
+  - `acl-management` - API security controls
 
 ## Table Architecture
 
@@ -80,15 +80,16 @@ sys_ws_definition (API Definition)
 
 | Table | Purpose | Key Fields |
 |-------|---------|------------|
-| `sys_ws_definition` | API container | name, namespace, base_path, active |
+| `sys_ws_definition` | API container | name, service_id, namespace, base_uri, enforce_acl, active |
 | `sys_ws_operation` | Individual endpoints | name, http_method, relative_path, script |
 | `sys_script_include` | Reusable logic | name, script, api_name |
-| `sys_ws_api_header` | Custom headers | name, api_id, direction |
+| `sys_ws_header` | Request headers | name, web_service_definition, required |
+| `sys_ws_version` | API versions | version_id, web_service_definition, is_default, deprecated |
 
 ### API URL Structure
 
 ```
-https://<instance>.service-now.com/api/<namespace>/<api_name>/<version>/<resource>/<path_param>
+https://<instance>.service-now.com/api/<namespace>/<api_id>[/<version>]/<resource>/<path_param>
 
 Example:
 https://dev12345.service-now.com/api/x_company/customer_api/v1/customers/12345
@@ -108,7 +109,7 @@ Document the API specification:
 
 ```markdown
 API Name: Customer Integration API
-Namespace: x_company (scoped app) or now (global)
+Namespace: assigned by the platform from the application scope (e.g. x_company)
 Version: v1
 Base Path: /api/x_company/customer_api
 
@@ -127,7 +128,7 @@ Resources:
 |-----------|----------|---------------|
 | Basic Auth | Service accounts | Enabled by default |
 | OAuth 2.0 | Third-party apps | Configure OAuth provider |
-| API Key | Simple integrations | Custom header validation |
+| API Key | Simple integrations | API key authentication profile (`x-sn-apikey`) |
 | Session | Browser-based | Cookie-based auth |
 | Mutual TLS | High security | Certificate validation |
 
@@ -159,25 +160,20 @@ Parameters:
   table_name: sys_ws_definition
   data:
     name: Customer Integration API
+    service_id: customer_api
     short_description: API for customer management and integration
-    namespace: x_company
     doc_link: https://docs.company.com/api/customers
     active: true
-    enforce_acl: true
-    is_versioned: true
-    baseline_version: v1
-    published: false
 ```
 
 **Key Fields Explained:**
 
 | Field | Purpose | Recommendation |
 |-------|---------|----------------|
-| `namespace` | URL segment, typically app scope | Use app scope (x_company) |
-| `enforce_acl` | Check ACLs on underlying tables | Set true for security |
-| `is_versioned` | Enable API versioning | Always true |
-| `baseline_version` | Default version if none specified | Start with v1 |
-| `published` | Make API discoverable | Set false during development |
+| `service_id` | API ID, the URL segment after the namespace | Short, stable name |
+| `namespace` | URL segment, set from the application scope | Select the app first (Step 2.1) |
+| `enforce_acl` | Default ACLs: sys_ids of `REST_Endpoint` ACLs (not a boolean) | Set on each resource (Step 4.1) |
+| `is_versioned` | Versioning | Turn on with **Enable versioning** on the form (Step 7.1) |
 
 **Save the sys_id:** `api_definition_sys_id`
 
@@ -188,16 +184,20 @@ Tool: SN-Query-Table
 Parameters:
   table_name: sys_ws_definition
   query: name=Customer Integration API
-  fields: sys_id,name,namespace,active,service_address
+  fields: sys_id,name,namespace,active,base_uri
 ```
 
-The `service_address` field shows the full API URL.
+The `base_uri` field shows the API path.
 
 ### Phase 3: Create Resources (Operations)
 
 #### Step 3.1: GET Collection Resource (List)
 
 Create an endpoint to list customers with pagination.
+
+Every resource below requires authentication and a `REST_Endpoint` ACL (`[rest_acl_sys_id]`, see
+Step 4.1), and reads and writes through `GlideRecordSecure` so table and field ACLs apply to the
+caller. `GlideRecord` ignores ACLs.
 
 **Using MCP:**
 ```
@@ -223,7 +223,7 @@ Parameters:
         if (limit < 1) limit = 20;
 
         // Build query
-        var gr = new GlideRecord('customer');
+        var gr = new GlideRecordSecure('customer');
 
         if (active !== undefined) {
           gr.addQuery('active', active === 'true');
@@ -235,7 +235,8 @@ Parameters:
           qc.addOrCondition('account_number', 'CONTAINS', search);
         }
 
-        // Get total count before pagination
+        // Get total count before pagination. GlideAggregate ignores ACLs: return a total
+        // only if every caller of this resource may read every counted row.
         var countGR = new GlideAggregate('customer');
         countGR.addAggregate('COUNT');
         if (active !== undefined) {
@@ -280,9 +281,9 @@ Parameters:
 
       })(request, response);
     short_description: Retrieve list of customers with pagination
-    requires_acl_authorization: true
     requires_authentication: true
-    requires_snc_internal_role: false
+    requires_acl_authorization: true
+    enforce_acl: [rest_acl_sys_id]
 ```
 
 **Save the sys_id:** `list_customers_operation_id`
@@ -320,7 +321,7 @@ Parameters:
         }
 
         // Query customer
-        var gr = new GlideRecord('customer');
+        var gr = new GlideRecordSecure('customer');
 
         // Support both sys_id and account_number lookup
         if (customerId.length === 32) {
@@ -343,7 +344,7 @@ Parameters:
           return;
         }
 
-        // Check ACL (optional if enforce_acl is true on definition)
+        // Table and record ACL check
         if (!gr.canRead()) {
           response.setStatus(403);
           response.setBody({
@@ -378,7 +379,7 @@ Parameters:
         };
 
         // Get related contacts
-        var contacts = new GlideRecord('customer_contact');
+        var contacts = new GlideRecordSecure('customer_contact');
         contacts.addQuery('customer', gr.getUniqueValue());
         contacts.query();
         while (contacts.next()) {
@@ -396,8 +397,9 @@ Parameters:
 
       })(request, response);
     short_description: Retrieve a specific customer by ID
-    requires_acl_authorization: true
     requires_authentication: true
+    requires_acl_authorization: true
+    enforce_acl: [rest_acl_sys_id]
 ```
 
 #### Step 3.3: POST Resource (Create)
@@ -451,15 +453,14 @@ Parameters:
           response.setBody({
             error: {
               message: 'Customer with this email already exists',
-              code: 'DUPLICATE_ERROR',
-              existing_id: existing.getUniqueValue()
+              code: 'DUPLICATE_ERROR'
             }
           });
           return;
         }
 
         // Create customer
-        var gr = new GlideRecord('customer');
+        var gr = new GlideRecordSecure('customer');
         gr.initialize();
 
         // Required fields
@@ -515,8 +516,9 @@ Parameters:
 
       })(request, response);
     short_description: Create a new customer
-    requires_acl_authorization: true
     requires_authentication: true
+    requires_acl_authorization: true
+    enforce_acl: [rest_acl_sys_id]
 ```
 
 #### Step 3.4: PUT Resource (Update)
@@ -540,7 +542,7 @@ Parameters:
         var body = request.body.data;
 
         // Find customer
-        var gr = new GlideRecord('customer');
+        var gr = new GlideRecordSecure('customer');
         if (!gr.get(customerId)) {
           response.setStatus(404);
           response.setBody({
@@ -635,8 +637,9 @@ Parameters:
 
       })(request, response);
     short_description: Update an existing customer
-    requires_acl_authorization: true
     requires_authentication: true
+    requires_acl_authorization: true
+    enforce_acl: [rest_acl_sys_id]
 ```
 
 #### Step 3.5: DELETE Resource
@@ -659,7 +662,7 @@ Parameters:
         var customerId = request.pathParams.id;
 
         // Find customer
-        var gr = new GlideRecord('customer');
+        var gr = new GlideRecordSecure('customer');
         if (!gr.get(customerId)) {
           response.setStatus(404);
           response.setBody({
@@ -704,202 +707,54 @@ Parameters:
 
       })(request, response);
     short_description: Delete (deactivate) a customer
-    requires_acl_authorization: true
     requires_authentication: true
+    requires_acl_authorization: true
+    enforce_acl: [rest_acl_sys_id]
 ```
 
 ### Phase 4: Authentication and Security
 
-#### Step 4.1: Configure API-Level Authentication
+#### Step 4.1: Require Authentication and an ACL per Resource
 
-The API definition controls authentication requirements:
+Create a `REST_Endpoint` ACL (operation `execute`) with the roles allowed to call the API. This
+needs elevated `security_admin`, so create it in the UI (see the `acl-management` skill). Then
+require it on every resource:
 
 ```
 Tool: SN-Update-Record
 Parameters:
-  table_name: sys_ws_definition
-  sys_id: [api_definition_sys_id]
+  table_name: sys_ws_operation
+  sys_id: [operation_sys_id]
   data:
     requires_authentication: true
-    enforce_acl: true
-    acl_failure_result: UNAUTHORIZED
+    requires_acl_authorization: true
+    enforce_acl: [rest_acl_sys_id]
+    requires_snc_internal_role: true
 ```
+
+- Clearing `requires_authentication` makes the resource public: no credentials, and no ACL check.
+- Keep `requires_snc_internal_role: true` unless external users (`snc_external`) must call it.
+- Require a stricter ACL for POST, PUT and DELETE than for GET.
 
 #### Step 4.2: Implement API Key Authentication
 
-For simple integrations, implement API key validation:
+Use the platform's API key authentication (plugin `com.glide.tokenbased_auth`). Do not store
+keys in a custom table or check them in script.
 
-**Create API Key Script Include:**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_script_include
-  data:
-    name: CustomerAPIAuth
-    script: |
-      var CustomerAPIAuth = Class.create();
-      CustomerAPIAuth.prototype = {
-        initialize: function() {
-          this.API_KEY_HEADER = 'X-API-Key';
-          this.API_KEY_TABLE = 'x_company_api_keys';
-        },
+1. **System Web Services > API Access Policies > Inbound Authentication Profiles:** create an
+   API Key profile with auth parameter `x-sn-apikey` (header, not query parameter: URLs are logged).
+2. **REST API Key:** create a key tied to a dedicated integration user with only the roles the
+   API needs. ACLs and roles apply to that user.
+3. **REST API Access Policies:** map the profile to your Scripted REST API.
 
-        validateApiKey: function(request) {
-          var apiKey = request.getHeader(this.API_KEY_HEADER);
-
-          if (!apiKey) {
-            return {
-              valid: false,
-              error: 'API key required',
-              code: 'MISSING_API_KEY'
-            };
-          }
-
-          // Look up API key
-          var keyRecord = new GlideRecord(this.API_KEY_TABLE);
-          keyRecord.addQuery('key_value', apiKey);
-          keyRecord.addQuery('active', true);
-          keyRecord.addQuery('expires', '>', new GlideDateTime());
-          keyRecord.query();
-
-          if (!keyRecord.next()) {
-            return {
-              valid: false,
-              error: 'Invalid or expired API key',
-              code: 'INVALID_API_KEY'
-            };
-          }
-
-          // Update last used timestamp
-          keyRecord.setValue('last_used', new GlideDateTime());
-          keyRecord.update();
-
-          return {
-            valid: true,
-            client_id: keyRecord.getValue('client_id'),
-            permissions: keyRecord.getValue('permissions').split(','),
-            rate_limit: parseInt(keyRecord.getValue('rate_limit')) || 1000
-          };
-        },
-
-        type: 'CustomerAPIAuth'
-      };
-    api_name: CustomerAPIAuth
-    active: true
-    access: public
-```
-
-**Use in API Operation:**
-```javascript
-(function process(/*RESTAPIRequest*/ request, /*RESTAPIResponse*/ response) {
-
-  // Validate API key
-  var auth = new CustomerAPIAuth();
-  var authResult = auth.validateApiKey(request);
-
-  if (!authResult.valid) {
-    response.setStatus(401);
-    response.setBody({
-      error: {
-        message: authResult.error,
-        code: authResult.code
-      }
-    });
-    return;
-  }
-
-  // Check permission
-  if (authResult.permissions.indexOf('read:customers') === -1) {
-    response.setStatus(403);
-    response.setBody({
-      error: {
-        message: 'Insufficient permissions',
-        code: 'FORBIDDEN',
-        required: 'read:customers'
-      }
-    });
-    return;
-  }
-
-  // Continue with request processing...
-
-})(request, response);
-```
+Required roles: `api_service_admin`, `adaptive_auth_policy_admin`.
 
 #### Step 4.3: Implement Rate Limiting
 
-Add rate limiting to protect the API:
-
-**Create Rate Limiter Script Include:**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_script_include
-  data:
-    name: APIRateLimiter
-    script: |
-      var APIRateLimiter = Class.create();
-      APIRateLimiter.prototype = {
-        initialize: function(clientId, rateLimit) {
-          this.clientId = clientId;
-          this.rateLimit = rateLimit || 100;  // requests per minute
-          this.CACHE_PREFIX = 'api_rate_';
-        },
-
-        isAllowed: function() {
-          var cacheKey = this.CACHE_PREFIX + this.clientId;
-          var cache = new GlideSysCache('APIRateLimit');
-
-          // Get current count
-          var countStr = cache.get(cacheKey);
-          var count = countStr ? parseInt(countStr) : 0;
-
-          if (count >= this.rateLimit) {
-            return {
-              allowed: false,
-              remaining: 0,
-              reset_in: 60
-            };
-          }
-
-          // Increment count with 60 second TTL
-          cache.put(cacheKey, String(count + 1), 60);
-
-          return {
-            allowed: true,
-            remaining: this.rateLimit - count - 1,
-            limit: this.rateLimit
-          };
-        },
-
-        type: 'APIRateLimiter'
-      };
-    api_name: APIRateLimiter
-    active: true
-```
-
-**Use Rate Limiting in API:**
-```javascript
-// After authentication
-var rateLimiter = new APIRateLimiter(authResult.client_id, authResult.rate_limit);
-var rateResult = rateLimiter.isAllowed();
-
-response.setHeader('X-RateLimit-Limit', rateResult.limit || authResult.rate_limit);
-response.setHeader('X-RateLimit-Remaining', rateResult.remaining);
-
-if (!rateResult.allowed) {
-  response.setStatus(429);
-  response.setHeader('Retry-After', rateResult.reset_in);
-  response.setBody({
-    error: {
-      message: 'Rate limit exceeded',
-      code: 'RATE_LIMITED',
-      retry_after: rateResult.reset_in
-    }
-  });
-  return;
-}
-```
+Use platform rate limit rules instead of counting requests in script:
+**System Web Services > REST > Rate Limit Rules** (`sys_rate_limit_rules`, role
+`rate_limit_admin`). Choose the REST API and resource, the requests allowed per hour, and whether
+the rule applies to all users, a role or one user. The platform rejects requests over the limit.
 
 ### Phase 5: Query Parameters and Path Parameters
 
@@ -1061,19 +916,17 @@ sendError(response, 503, 'Service unavailable', 'SERVICE_UNAVAILABLE');
   try {
     // Wrap entire request processing in try-catch
 
-    // Validate content type for POST/PUT
-    if (['POST', 'PUT', 'PATCH'].indexOf(request.getMethod()) !== -1) {
-      var contentType = request.getHeader('Content-Type');
-      if (!contentType || contentType.indexOf('application/json') === -1) {
-        response.setStatus(415);
-        response.setBody({
-          error: {
-            message: 'Content-Type must be application/json',
-            code: 'UNSUPPORTED_MEDIA_TYPE'
-          }
-        });
-        return;
-      }
+    // Validate content type (in a POST or PUT resource)
+    var contentType = request.getHeader('Content-Type');
+    if (!contentType || contentType.indexOf('application/json') === -1) {
+      response.setStatus(415);
+      response.setBody({
+        error: {
+          message: 'Content-Type must be application/json',
+          code: 'UNSUPPORTED_MEDIA_TYPE'
+        }
+      });
+      return;
     }
 
     // Parse body with error handling
@@ -1099,14 +952,15 @@ sendError(response, 503, 'Service unavailable', 'SERVICE_UNAVAILABLE');
 
   } catch (e) {
     // Log error for debugging
-    gs.error('[CustomerAPI] Unhandled error: ' + e.message + '\nStack: ' + e.stack);
+    var reference = gs.generateGUID();  // For support reference
+    gs.error('[CustomerAPI] Unhandled error ' + reference + ': ' + e.message + '\nStack: ' + e.stack);
 
     response.setStatus(500);
     response.setBody({
       error: {
         message: 'An unexpected error occurred',
         code: 'INTERNAL_ERROR',
-        reference: gs.generateGUID()  // For support reference
+        reference: reference
       }
     });
   }
@@ -1137,21 +991,31 @@ sendError(response, 503, 'Service unavailable', 'SERVICE_UNAVAILABLE');
 
 #### Step 7.1: Version Configuration
 
-**Update API Definition for Versioning:**
+On the API form, click **Enable versioning** (creates version `v1` in `sys_ws_version`); add later
+versions from the form too. Setting `is_versioned` through the Table API creates no version.
+
+```
+Tool: SN-Query-Table
+Parameters:
+  table_name: sys_ws_version
+  query: web_service_definition=[api_definition_sys_id]
+  fields: sys_id,version_id,is_default,deprecated,active
+```
+
+Mark an old version deprecated:
 ```
 Tool: SN-Update-Record
 Parameters:
-  table_name: sys_ws_definition
-  sys_id: [api_definition_sys_id]
+  table_name: sys_ws_version
+  sys_id: [v1_version_sys_id]
   data:
-    is_versioned: true
-    baseline_version: v1
-    deprecated_versions: v1-beta
+    deprecated: true
 ```
 
 #### Step 7.2: Version-Specific Operations
 
-Create version-specific endpoints:
+Link a resource to a version with `web_service_version`. The version is added to the URL, so it
+does not belong in `relative_path`:
 
 ```
 Tool: SN-Create-Record
@@ -1160,15 +1024,20 @@ Parameters:
   data:
     name: List Customers v2
     web_service_definition: [api_definition_sys_id]
+    web_service_version: [v2_version_sys_id]
     http_method: GET
-    relative_path: /v2/customers
+    relative_path: /customers
+    requires_authentication: true
+    requires_acl_authorization: true
+    enforce_acl: [rest_acl_sys_id]
     operation_script: |
       // V2 version with enhanced response format
       (function process(/*RESTAPIRequest*/ request, /*RESTAPIResponse*/ response) {
 
         // V2 includes additional fields and different structure
         var customers = [];
-        var gr = new GlideRecord('customer');
+        var gr = new GlideRecordSecure('customer');
+        gr.setLimit(100);
         gr.query();
 
         while (gr.next()) {
@@ -1230,8 +1099,8 @@ Parameters:
     short_description: |
       Customer management API for external integrations.
 
-      Authentication: Basic Auth or API Key (X-API-Key header)
-      Rate Limit: 100 requests per minute
+      Authentication: Basic Auth or API Key (x-sn-apikey header)
+      Rate Limit: see the rate limit rules for this API
 
       Base URL: https://instance.service-now.com/api/x_company/customer_api/v1
 ```
@@ -1250,7 +1119,7 @@ curl -X GET \
 curl -X GET \
   "https://dev12345.service-now.com/api/x_company/customer_api/v1/customers/abc123def456" \
   -H "Accept: application/json" \
-  -H "X-API-Key: your-api-key-here"
+  -H "x-sn-apikey: your-api-key-here"
 ```
 
 **POST Request:**
@@ -1379,7 +1248,7 @@ Tool: SN-Query-Table
 Parameters:
   table_name: sys_ws_operation
   query: web_service_definition=[api_definition_sys_id]
-  fields: name,http_method,relative_path,requires_authentication
+  fields: name,http_method,relative_path,requires_authentication,requires_acl_authorization,enforce_acl
 ```
 
 **Checklist:**
@@ -1392,7 +1261,7 @@ Parameters:
 - [ ] Test cases passing
 - [ ] Update set captured
 
-#### Step 9.2: Publish API
+#### Step 9.2: Activate API
 
 ```
 Tool: SN-Update-Record
@@ -1400,21 +1269,20 @@ Parameters:
   table_name: sys_ws_definition
   sys_id: [api_definition_sys_id]
   data:
-    published: true
     active: true
 ```
 
-#### Step 9.3: Verify Publication
+#### Step 9.3: Verify Activation
 
 ```
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_ws_definition
   query: sys_id=[api_definition_sys_id]
-  fields: name,active,published,service_address
+  fields: name,active,base_uri
 ```
 
-The API is now accessible at the `service_address` URL.
+The API is now accessible under the `base_uri` path.
 
 ## Tool Usage Summary
 
@@ -1430,10 +1298,10 @@ The API is now accessible at the `service_address` URL.
 ## Best Practices
 
 - **Design First:** Plan API structure before implementation
-- **Version from Start:** Always enable versioning (is_versioned: true)
+- **Version from Start:** Enable versioning before the first consumer
 - **Consistent Responses:** Use standard error/success formats
 - **Validate Everything:** Input validation before processing
-- **Secure by Default:** Enable authentication on all endpoints
+- **Secure by Default:** Require authentication and an ACL on every resource; use `GlideRecordSecure`
 - **Document Thoroughly:** Use short_description and doc_link
 - **Test Extensively:** Use curl/Postman before publication
 - **Monitor Usage:** Log API calls for debugging and metrics
@@ -1446,7 +1314,7 @@ The API is now accessible at the `service_address` URL.
 
 **Symptom:** API endpoint not found
 **Causes:**
-- API not published/active
+- API or resource not active
 - Incorrect URL path
 - Wrong namespace
 **Solution:**
@@ -1455,7 +1323,7 @@ Tool: SN-Query-Table
 Parameters:
   table_name: sys_ws_definition
   query: name=[your_api_name]
-  fields: active,published,service_address,namespace
+  fields: active,base_uri,namespace
 ```
 
 ### 401 Unauthorized
@@ -1463,12 +1331,12 @@ Parameters:
 **Symptom:** Authentication fails
 **Causes:**
 - Invalid credentials
-- User lacks REST API access
-- Missing web_service_admin role
+- API access policy that allows only another authentication type
+- Inactive user or API key
 **Solution:**
-1. Verify credentials with Table API first
-2. Check user has rest_service role
-3. Verify API key if using custom auth
+1. Verify the credentials and that the user is active
+2. Check the REST API access policy for this API
+3. Verify the API key and its user
 
 ### 403 Forbidden
 
@@ -1478,9 +1346,9 @@ Parameters:
 - Missing table permissions
 - Scoped app restrictions
 **Solution:**
-1. Check ACLs on underlying table
-2. Verify user roles match ACL requirements
-3. Check enforce_acl setting on API
+1. Check the resource's `REST_Endpoint` ACLs and the caller's roles
+2. Check ACLs on the underlying tables
+3. External users are refused while `requires_snc_internal_role` is true
 
 ### 500 Internal Server Error
 
@@ -1535,11 +1403,9 @@ Parameters:
   table_name: sys_ws_definition
   data:
     name: Simple Task API
-    namespace: x_company
+    service_id: simple_task_api
     short_description: Simple task management API
     active: true
-    is_versioned: true
-    baseline_version: v1
 
 # 2. Create List Operation
 Tool: SN-Create-Record
@@ -1550,9 +1416,12 @@ Parameters:
     web_service_definition: [api_sys_id]
     http_method: GET
     relative_path: /tasks
+    requires_authentication: true
+    requires_acl_authorization: true
+    enforce_acl: [rest_acl_sys_id]
     operation_script: |
       (function process(request, response) {
-        var gr = new GlideRecord('x_company_task');
+        var gr = new GlideRecordSecure('x_company_task');
         gr.setLimit(100);
         gr.query();
         var tasks = [];
@@ -1575,9 +1444,12 @@ Parameters:
     web_service_definition: [api_sys_id]
     http_method: GET
     relative_path: /tasks/{id}
+    requires_authentication: true
+    requires_acl_authorization: true
+    enforce_acl: [rest_acl_sys_id]
     operation_script: |
       (function process(request, response) {
-        var gr = new GlideRecord('x_company_task');
+        var gr = new GlideRecordSecure('x_company_task');
         if (gr.get(request.pathParams.id)) {
           response.setBody({
             result: {
@@ -1603,8 +1475,8 @@ Parameters:
   var category = request.queryParams.category;
   var includeStats = request.queryParams.stats === 'true';
 
-  // Search incidents
-  var gr = new GlideRecord('incident');
+  // Search incidents the caller may read
+  var gr = new GlideRecordSecure('incident');
 
   if (searchTerm) {
     var qc = gr.addQuery('short_description', 'CONTAINS', searchTerm);
@@ -1638,8 +1510,8 @@ Parameters:
     results: results
   };
 
-  // Add statistics if requested
-  if (includeStats) {
+  // Add statistics if requested. GlideAggregate ignores ACLs, so limit who gets them.
+  if (includeStats && gs.hasRole('itil')) {
     var stats = {};
 
     // Count by priority
@@ -1695,6 +1567,8 @@ Parameters:
   }
 
   var results = [];
+  // Never write client-named fields: allow only these
+  var allowed = ['name', 'email', 'phone', 'active'];
 
   body.operations.forEach(function(op, index) {
     var result = { index: index, operation: op.action };
@@ -1702,23 +1576,22 @@ Parameters:
     try {
       switch (op.action) {
         case 'create':
-          var gr = new GlideRecord('customer');
+          var gr = new GlideRecordSecure('customer');
           gr.initialize();
-          for (var field in op.data) {
-            gr.setValue(field, op.data[field]);
-          }
+          allowed.forEach(function(field) {
+            if (op.data[field] !== undefined) gr.setValue(field, op.data[field]);
+          });
           result.sys_id = gr.insert();
           result.success = !!result.sys_id;
           break;
 
         case 'update':
-          var grUpdate = new GlideRecord('customer');
+          var grUpdate = new GlideRecordSecure('customer');
           if (grUpdate.get(op.sys_id)) {
-            for (var updateField in op.data) {
-              grUpdate.setValue(updateField, op.data[updateField]);
-            }
-            grUpdate.update();
-            result.success = true;
+            allowed.forEach(function(field) {
+              if (op.data[field] !== undefined) grUpdate.setValue(field, op.data[field]);
+            });
+            result.success = !!grUpdate.update();
           } else {
             result.success = false;
             result.error = 'Record not found';
@@ -1726,11 +1599,10 @@ Parameters:
           break;
 
         case 'delete':
-          var grDelete = new GlideRecord('customer');
+          var grDelete = new GlideRecordSecure('customer');
           if (grDelete.get(op.sys_id)) {
             grDelete.setValue('active', false);
-            grDelete.update();
-            result.success = true;
+            result.success = !!grDelete.update();
           } else {
             result.success = false;
             result.error = 'Record not found';
@@ -1766,11 +1638,11 @@ Parameters:
 
 ## Related Skills
 
-- `admin/update-set-management` - Capture API definitions in update sets
-- `admin/application-scope` - Create APIs in scoped applications
-- `security/acl-management` - Configure API security
-- `admin/script-execution` - Test API scripts
-- `catalog/request-fulfillment` - API-driven fulfillment
+- `update-set-management` - Capture API definitions in update sets
+- `application-scope` - Create APIs in scoped applications
+- `acl-management` - Configure API security
+- `script-execution` - Test API scripts
+- `request-fulfillment` - API-driven fulfillment
 
 ## References
 

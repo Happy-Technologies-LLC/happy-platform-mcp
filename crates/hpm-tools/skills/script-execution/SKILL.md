@@ -1,7 +1,7 @@
 ---
 name: script-execution
-version: 1.1.0
-description: Run background scripts through the Scripts - Background processor with parsed output, scope selection, and record rollback, plus the sys_trigger fallback, fix scripts, and logging
+version: 1.1.2
+description: Run background scripts with parsed output, scope selection, and rollback, or generate fix scripts. Use when no record, batch, or bulk tool can do the job.
 author: Happy Technologies LLC
 tags: [admin, scripts, automation, rollback, fix-scripts, debugging, development]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
@@ -12,6 +12,7 @@ tools:
     - SN-Query-Table
     - SN-Get-Record
     - SN-Create-Record
+    - SN-Set-Update-Set
     - SN-Move-Records-To-Update-Set
   rest:
     - /sys.scripts.do
@@ -58,7 +59,7 @@ This skill covers safe and effective execution of background scripts in ServiceN
 | Method | Automation | Rollback | Use Case |
 |--------|------------|----------|----------|
 | `/sys.scripts.do` processor (default) | Full | Yes, when records change | All automated script runs |
-| sys_trigger job (automatic fallback or `wait: false`) | Full | No | Processor unavailable; fire-and-forget |
+| sys_trigger job (opt-in fallback or `wait: false`) | Full | No | Processor unavailable; fire-and-forget |
 | Fix Script | Manual | No | Audit trail, reviewed or repeatable runs |
 | Scripts - Background page | Manual | Yes | One-time interactive testing |
 
@@ -104,6 +105,7 @@ Parameters:
 | `scope` | caller's current scope | `global`, an application scope name (e.g. `x_acme_app`), or a `sys_scope` sys_id; an unknown scope is rejected before anything runs |
 | `record_for_rollback` | `true` | Record the run's record changes in a rollback context |
 | `wait` | `true` | `false` skips the processor and schedules a fire-and-forget sys_trigger job |
+| `allow_trigger_fallback` | `false` | Allow the sys_trigger fallback when the processor provably did not run the script (the server setting `HAPPY_MCP_ALLOW_TRIGGER_FALLBACK=1` changes the default) |
 
 **The result contains:**
 - Success or failure, and which method ran (processor, or the sys_trigger fallback and why)
@@ -178,9 +180,10 @@ confirming it did not run. The instance cancels a processor run still going afte
 
 #### Step 1.5: Understand the sys_trigger Fallback
 
-The tool hands the script to a sys_trigger job only when the processor provably did not run it: HTTP 401/403/404, a
-login page, a "not authorized" refusal for a global run, or a connection refused before sending. `wait: false` uses
-the same path on purpose. That job:
+When the processor provably did not run the script (HTTP 401/403/404, a login page, a "not authorized" refusal, or a
+connection refused before sending), the call reports that the script was **not** run. It hands the script to a
+sys_trigger job instead only when `allow_trigger_fallback: true` is set (or the server sets
+`HAPPY_MCP_ALLOW_TRIGGER_FALLBACK=1`), and the result says so. `wait: false` uses the same path on purpose. That job:
 
 - Runs in the scheduler's session, not the caller's, so tracked configuration writes may land in the **Default**
   update set. Check `sys_update_xml` and move rows with `SN-Move-Records-To-Update-Set`.
@@ -204,7 +207,7 @@ Parameters:
 | 0 | gs.info() | Informational messages |
 | 1 | gs.warn() | Warning messages |
 | 2 | gs.error() | Error messages |
-| 3 | gs.debug() | Debug messages (if enabled) |
+| -1 | gs.debug() | Debug messages (if enabled) |
 
 ### Phase 2: Safe Script Patterns
 
@@ -276,7 +279,7 @@ Parameters:
         gs.info('[DRY RUN] Would update: ' + gr.number);
       } else {
         gr.work_notes = 'Automated: Escalating unassigned P1';
-        gr.assignment_group = 'Critical Incidents Team';
+        gr.assignment_group.setDisplayValue('Critical Incidents Team');
         gr.update();
         gs.info('Updated: ' + gr.number);
         updated++;
@@ -380,7 +383,13 @@ Parameters:
 #### Step 3.1: Generate a Fix Script for Manual Execution
 
 When automated execution is unavailable or a person must review and run the script, `SN-Create-Fix-Script` writes it
-to a new file in the MCP server's `./scripts` directory. Paste it into **Scripts - Background** to run it.
+to a new file in the MCP server's `./scripts` directory. Paste it into **Scripts - Background** to run it. The file
+is on the machine that runs the server, so with a remote server ask its operator for the file or use the script text
+you sent.
+
+A server policy can refuse this tool, `wait: false`, or the sys_trigger fallback, even when the tool is listed. Do not
+work around a refusal. If only the asynchronous run was refused, run the script with `wait: true`; otherwise give the
+user the script text to review and run in **Scripts - Background**.
 
 **Using MCP:**
 ```
@@ -400,7 +409,7 @@ Parameters:
     gs.info('Cutoff date: ' + cutoffDate);
 
     var gr = new GlideRecord('incident');
-    gr.addQuery('state', 'IN', '6,7,8');  // Resolved, Closed, Cancelled
+    gr.addQuery('state', 'IN', '6,7,8');  // Resolved, Closed, Canceled
     gr.addQuery('sys_updated_on', '<', cutoffDate);
     gr.query();
 
@@ -422,7 +431,6 @@ Parameters:
     script: |
       // Script content here
     description: Clean up old resolved incidents
-    active: true
 ```
 
 #### Step 3.2: Query Fix Scripts
@@ -432,8 +440,8 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_script_fix
-  query: active=true
-  fields: name,description,sys_created_on,run_count
+  query: ORDERBYDESCsys_created_on
+  fields: name,description,sys_created_on
   limit: 50
 ```
 
@@ -600,7 +608,7 @@ messages logged by code the script calls, or to search past runs.
 Tool: SN-Query-Table
 Parameters:
   table_name: syslog
-  query: source=Script execution^sys_created_on>javascript:gs.hoursAgo(1)
+  query: sourceLIKEScript^sys_created_on>javascript:gs.hoursAgo(1)
   fields: message,level,sys_created_on
   limit: 100
 ```
@@ -719,7 +727,7 @@ Parameters:
 
 Run the next chunk only after the previous run returned a result. If a run returns an unknown outcome, check Script
 Execution History before continuing (Step 1.4). For unattended recurring or self-continuing work, use a scheduled job
-instead (`development/scheduled-jobs`).
+instead (see the `scheduled-jobs` skill).
 
 ## Script Templates
 
@@ -837,10 +845,10 @@ gs.info((DRY_RUN ? '[DRY RUN] ' : '') + 'Updated ' + updated + ' records');
 
 **Symptom:** The tool reports the script was NOT run
 **Causes:**
-- The processor answered 401/403/404, a login page, or "not authorized"; for a global run the tool falls back to
-  sys_trigger and says so in the result
+- The processor answered 401/403/404, a login page, or "not authorized" (the sys_trigger fallback runs only if
+  allowed, see Step 1.5)
 - A non-global `scope` was refused (store application scopes owned by ServiceNow answer "not authorized"); no
-  fallback is used
+  fallback is ever used
 - `scope` names no `sys_scope` record and was rejected before sending
 - The user lacks the `admin` role
 **Solution:** Use a custom application scope or `global`, confirm the user has `admin`, and read the reason in the
@@ -900,9 +908,9 @@ Parameters:
 
 ## Related Skills
 
-- `admin/batch-operations` - Bulk record operations
-- `admin/update-set-management` - Track script changes
-- `admin/deployment-workflow` - Deploy scripts between instances
+- `batch-operations` - Bulk record operations
+- `update-set-management` - Track script changes
+- `deployment-workflow` - Deploy scripts between instances
 
 ## References
 

@@ -1,17 +1,15 @@
 ---
 name: acl-management
-version: 1.0.2
-description: Complete access control list management - understanding ACL structure, creating/modifying ACLs, troubleshooting permission issues, and debugging techniques
+version: 1.1.1
+description: "Use when reviewing, designing or debugging ServiceNow ACLs: access denied problems, table, row and field security, and role requirements."
 author: Happy Technologies LLC
 tags: [security, acl, access-control, permissions, authorization, rbac]
 platforms: [claude-code, claude-desktop, chatgpt, cursor, any]
 tools:
   mcp:
     - SN-Query-Table
-    - SN-Create-Record
-    - SN-Update-Record
+    - SN-Aggregate
     - SN-Execute-Background-Script
-    - SN-Discover-Table-Schema
     - SN-Get-Table-Schema
   rest:
     - /api/now/table/sys_security_acl
@@ -31,7 +29,7 @@ estimated_time: 30-60 minutes
 Access Control Lists (ACLs) are the foundation of ServiceNow security. This skill covers:
 
 - Understanding ACL structure and inheritance hierarchy
-- Creating new ACLs for tables, fields, and records
+- Designing new ACLs for tables, fields, and records
 - Modifying existing ACL rules safely
 - Troubleshooting permission issues
 - ACL debugging techniques and tools
@@ -46,31 +44,24 @@ Access Control Lists (ACLs) are the foundation of ServiceNow security. This skil
 
 ## Prerequisites
 
-- **Roles:** `security_admin` or `admin`
+- **Roles:** `admin` to read ACLs; `security_admin`, elevated in the UI, to create or change them
 - **Access:** sys_security_acl, sys_security_acl_role tables
+- **Server:** Happy Platform MCP 7.3.1 or later for `SN-Aggregate` and `SN-Upsert-Records`. If a tool is not listed,
+  say so; do not replace it with a background script without approval.
 - **Knowledge:** Understanding of ServiceNow roles and user groups
 - **Plugins:** Core platform (ACLs are built-in)
 
 ## ACL Fundamentals
 
-### ACL Hierarchy
+### ACL Names
 
-```
-                    ┌─────────────────┐
-                    │  Table ACL (*)  │  ← Broadest
-                    │  incident.*     │
-                    └────────┬────────┘
-                             │
-                    ┌────────▼────────┐
-                    │  Table.Field    │  ← Field-specific
-                    │  incident.state │
-                    └────────┬────────┘
-                             │
-                    ┌────────▼────────┐
-                    │ Table.None      │  ← Row-level
-                    │ (with script)   │
-                    └─────────────────┘  ← Most specific
-```
+| Name | Protects |
+|------|----------|
+| `incident` (field "None") | The record: whether the table and its rows are accessible |
+| `incident.*` | Every field that has no more specific rule; it does not protect rows |
+| `incident.state` | One field |
+
+Access to a field needs both a table ACL and a field ACL to pass.
 
 ### ACL Operations
 
@@ -84,10 +75,24 @@ Access Control Lists (ACLs) are the foundation of ServiceNow security. This skil
 
 ### ACL Evaluation Order
 
-1. **Most specific wins:** Field ACL > Table ACL
-2. **First match:** Evaluation stops at first matching ACL
-3. **Deny by default:** No matching ACL = access denied
-4. **Admin bypass:** Admin role bypasses most ACLs
+For `incident.state`, rules are matched from most to least specific:
+
+```
+Table ACLs:  incident -> task (parent) -> *
+Field ACLs:  incident.state -> task.state -> *.state -> incident.* -> task.* -> *.*
+```
+
+1. **Deny-Unless first:** a `decision_type` `deny` ACL denies everyone who does not meet it, and grants nothing by itself.
+   All matching Deny-Unless ACLs must pass.
+2. **Inside one ACL:** security attribute, role (any one of the listed roles), condition, and script must all pass.
+3. **Same name, several Allow-If ACLs:** passing any one is enough. Adding another Allow-If ACL therefore widens
+   access; use a Deny-Unless ACL to restrict access that an existing rule grants.
+4. **More specific wins:** a user who passes a specific rule is not checked against broader ones, so a new rule can
+   widen access as well as narrow it. Test with an impersonated user.
+5. **Default:** with the property `glide.sm.default_mode` set to `deny`, objects that match only the `*` table ACLs
+   are available to admins only.
+6. **Admin:** users with `admin` pass any ACL that has `admin_overrides` set. With it cleared they still pass role
+   checks, so only a condition or script can keep them out.
 
 ## Procedure
 
@@ -101,7 +106,7 @@ Tool: SN-Query-Table
 Parameters:
   table_name: sys_security_acl
   query: nameLIKEincident
-  fields: name,operation,type,condition,script,active
+  fields: name,operation,type,decision_type,condition,script,active
   limit: 50
 ```
 
@@ -111,7 +116,7 @@ Tool: SN-Query-Table
 Parameters:
   table_name: sys_security_acl
   query: name=incident^operation=write
-  fields: name,operation,admin_overrides,condition,script,active
+  fields: name,operation,decision_type,admin_overrides,condition,script,active
   limit: 20
 ```
 
@@ -128,9 +133,10 @@ Parameters:
 
 | Field | Type | Purpose |
 |-------|------|---------|
-| `name` | String | Table.field or Table.* |
-| `operation` | Choice | read, write, create, delete, execute |
-| `type` | Choice | record, client_callable_script_include |
+| `name` | String | Table, Table.field or Table.* |
+| `operation` | Reference | read, write, create, delete, execute |
+| `type` | Reference | record, client_callable_script_include, REST_Endpoint, ... |
+| `decision_type` | Choice | `allow` (Allow-If) or `deny` (Deny-Unless) |
 | `condition` | Condition | Filter conditions for row-level security |
 | `script` | Script | Advanced condition logic |
 | `admin_overrides` | Boolean | Allow admin bypass |
@@ -144,196 +150,111 @@ Parameters:
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_security_acl_role
-  query: acl.name=incident.*^acl.operation=write
-  fields: acl.name,acl.operation,role.name
+  query: sys_security_acl.name=incident.*^sys_security_acl.operation=write
+  fields: sys_security_acl.name,sys_security_acl.operation,sys_user_role.name
   limit: 20
 ```
 
 ### Phase 2: Creating New ACLs
 
-#### 2.1 Create Table-Level ACL
+**The MCP record tools cannot write ACLs.** Creating or changing `sys_security_acl` or `sys_security_acl_role` needs
+the elevated `security_admin` role, and API sessions are not elevated: `SN-Create-Record`, `SN-Update-Record`, and
+`SN-Upsert-Records` are refused with `403 ... ACL Exception`. Do not work around this with a background script; the
+elevation step is the control. Give the user the values below to enter:
 
-**Create read ACL for custom table:**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl
-  data:
-    name: "u_custom_table.*"
-    operation: read
-    type: record
-    admin_overrides: true
-    active: true
-    description: "Read access to custom table"
-```
+1. Select the right application scope and update set.
+2. In the user menu, choose **Elevate role** and select `security_admin`.
+3. Open **System Security > Access Control (ACL)**, select **New**, and add roles in the **Requires role** list.
 
-**Add role requirement:**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl_role
-  data:
-    acl: [acl_sys_id]
-    role: [role_sys_id]
-```
+Then read the result back with `SN-Query-Table`. An ACL with no role, condition, script, or security attribute denies
+access.
 
-#### 2.2 Create Field-Level ACL
+#### 2.1 Table-Level ACL
 
-**Protect a sensitive field:**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl
-  data:
-    name: "u_custom_table.ssn_number"
-    operation: read
-    type: record
-    admin_overrides: true
-    active: true
-    description: "Restrict SSN field to authorized users only"
+```yaml
+name: u_custom_table          # table name alone protects the records
+operation: read
+type: record
+decision_type: allow
+admin_overrides: true
+active: true
+description: "Read access to custom table"
+requires_role: [u_custom_table_user]
 ```
 
-**Add multiple role requirements:**
-```
-Tool: SN-Query-Table
-Parameters:
-  table_name: sys_user_role
-  query: nameINhr_admin,security_admin
-  fields: sys_id,name
-  limit: 10
+#### 2.2 Field-Level ACL
+
+```yaml
+name: u_custom_table.ssn_number
+operation: read
+type: record
+admin_overrides: false
+active: true
+description: "Restrict SSN field to members of one group"
+requires_role: [hr_admin, security_admin]   # any one of these roles passes
+script: |
+  // Administrators pass role checks, so require the group membership too
+  answer = gs.getUser().isMemberOf('<authorized_group_name>');
 ```
 
-Then for each role:
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl_role
-  data:
-    acl: [field_acl_sys_id]
-    role: [hr_admin_role_sys_id]
-```
+#### 2.3 Row-Level ACL (Condition-Based)
 
-#### 2.3 Create Row-Level ACL (Condition-Based)
-
-**Users can only see their own records:**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl
-  data:
-    name: "u_custom_table"
-    operation: read
-    type: record
-    condition: "opened_by=javascript:gs.getUserID()"
-    admin_overrides: true
-    active: true
-    description: "Users can only read their own records"
+```yaml
+name: u_custom_table
+operation: read
+type: record
+condition: "opened_by=javascript:gs.getUserID()"
+admin_overrides: true
+active: true
+description: "Users can only read their own records"
 ```
 
-#### 2.4 Create Script-Based ACL
+#### 2.4 Script-Based ACL
 
-**Complex logic requiring script:**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl
-  data:
-    name: "u_custom_table"
-    operation: write
-    type: record
-    advanced: true
-    script: |
-      // Allow write if user is the owner OR is in the assigned group
-      var userId = gs.getUserID();
-      var userGroups = gs.getUser().getMyGroups();
+Select **Advanced** to edit the script:
 
-      if (current.owner == userId) {
-        answer = true;
-      } else if (userGroups.indexOf(current.assignment_group.toString()) >= 0) {
-        answer = true;
-      } else {
-        answer = false;
-      }
-    admin_overrides: true
-    active: true
-    description: "Allow write for owner or group members"
+```javascript
+// Allow write if user is the owner OR is in the assigned group
+var userId = gs.getUserID();
+var userGroups = gs.getUser().getMyGroups();
+
+if (current.owner == userId) {
+  answer = true;
+} else if (userGroups.indexOf(current.assignment_group.toString()) >= 0) {
+  answer = true;
+} else {
+  answer = false;
+}
 ```
 
 ### Phase 3: Modifying ACLs Safely
 
-#### 3.1 Deactivate Before Major Changes
+#### 3.1 Change Without Opening a Gap
 
-**Deactivate ACL temporarily:**
-```
-Tool: SN-Update-Record
-Parameters:
-  table_name: sys_security_acl
-  sys_id: [acl_sys_id]
-  data:
-    active: false
-```
-
-**Make changes:**
-```
-Tool: SN-Update-Record
-Parameters:
-  table_name: sys_security_acl
-  sys_id: [acl_sys_id]
-  data:
-    condition: "state!=6^ORassigned_to=javascript:gs.getUserID()"
-    description: "Updated condition - users can access non-closed or own records"
-```
-
-**Reactivate after testing:**
-```
-Tool: SN-Update-Record
-Parameters:
-  table_name: sys_security_acl
-  sys_id: [acl_sys_id]
-  data:
-    active: true
-```
+- Make and test the change on a non-production instance, then move it with its update set.
+- Do not deactivate a rule to edit it: while it is inactive, broader rules (or no rule) apply, which can expose data.
+- Note the current values first so that the change can be reverted.
 
 #### 3.2 Add/Remove Role Requirements
 
-**Add a new role requirement:**
-```
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl_role
-  data:
-    acl: [acl_sys_id]
-    role: [new_role_sys_id]
-```
+Edit the **Requires role** list on the ACL form (elevated). Each extra role on the same ACL widens access, because any
+one of the roles is enough. Review the current list with:
 
-**Remove a role requirement:**
 ```
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_security_acl_role
-  query: acl=[acl_sys_id]^role=[role_sys_id]
-  fields: sys_id
-
-# Then delete the record using SN-Update-Record or background script
+  query: sys_security_acl=[acl_sys_id]
+  fields: sys_user_role.name
 ```
 
 ### Phase 4: Troubleshooting Permission Issues
 
 #### 4.1 Identify the Blocking ACL
 
-**Enable ACL Debugging (Session-Based):**
-```
-Tool: SN-Execute-Background-Script
-Parameters:
-  script: |
-    // This enables debug output for the session
-    // Run manually: Navigate to User menu > Impersonate > Check security
-    gs.info('To debug ACLs:');
-    gs.info('1. Navigate to System Security > Debugging');
-    gs.info('2. Or add ?sysparm_security_debug=true to URL');
-    gs.info('3. Or impersonate user and check security diagnostics');
-  description: "ACL debugging instructions"
-```
+**Enable ACL debugging (in the UI):** open **System Security > Debugging > Debug Security Rules**, then impersonate
+the affected user and reload the list or form. Each rule that was evaluated is listed with its result. Access Analyzer,
+where installed, shows the same without impersonation.
 
 **Check user's roles:**
 ```
@@ -357,35 +278,24 @@ Parameters:
 
 #### 4.2 Trace ACL Evaluation
 
-**Find which ACL applies:**
+**Find which ACLs match.** List the table, its parents, and `*`, each with the field and `.*` variants:
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Query-Table
 Parameters:
-  script: |
-    var table = 'incident';
-    var operation = 'write';
-    var fieldName = 'state'; // or '*' for table-level
+  table_name: sys_security_acl
+  query: nameINincident,incident.state,incident.*,task,task.state,task.*,*,*.state,*.*^operation=write^active=true
+  fields: sys_id,name,type,decision_type,admin_overrides,condition,script,applies_to
+  limit: 100
+```
 
-    var acl = new GlideRecord('sys_security_acl');
-    acl.addQuery('name', 'CONTAINS', table);
-    acl.addQuery('operation', operation);
-    acl.addQuery('active', true);
-    acl.orderBy('name');
-    acl.query();
-
-    gs.info('ACLs for ' + table + '.' + fieldName + ' (' + operation + '):');
-    while (acl.next()) {
-      var roles = [];
-      var roleGr = new GlideRecord('sys_security_acl_role');
-      roleGr.addQuery('acl', acl.sys_id);
-      roleGr.query();
-      while (roleGr.next()) {
-        roles.push(roleGr.role.name.toString());
-      }
-
-      gs.info(acl.name + ' - Roles: [' + roles.join(', ') + '] - Condition: ' + acl.condition);
-    }
-  description: "Trace ACL evaluation for table/operation"
+**Then read their roles:**
+```
+Tool: SN-Query-Table
+Parameters:
+  table_name: sys_security_acl_role
+  query: sys_security_aclIN[acl_sys_id_1],[acl_sys_id_2]
+  fields: sys_security_acl.name,sys_user_role.name
+  limit: 200
 ```
 
 #### 4.3 Test User Access
@@ -455,7 +365,8 @@ Parameters:
 
 #### 5.1 Security Diagnostic Tool
 
-**Run security diagnostic for a record:**
+**Run security diagnostic for a record as a specific user.** The script impersonates the user, so it needs the global
+scope; keep the `finally` block so that the session is restored. It only reads.
 ```
 Tool: SN-Execute-Background-Script
 Parameters:
@@ -464,25 +375,29 @@ Parameters:
     var sysId = '[record_sys_id]';
     var userId = '[user_sys_id]';
 
-    // Impersonate and check access
-    var gr = new GlideRecord(table);
-    gr.get(sysId);
+    var user = new GlideRecord('sys_user');
+    user.get(userId);
 
-    var canRead = gr.canRead();
-    var canWrite = gr.canWrite();
-    var canDelete = gr.canDelete();
+    var session = gs.getSession();
+    var originalUser = session.impersonate(user.getValue('user_name')); // do not name it "previous"
+    try {
+      var gr = new GlideRecord(table);
+      gr.get(sysId);
 
-    gs.info('Security Diagnostic for ' + table + '/' + sysId);
-    gs.info('  Can Read: ' + canRead);
-    gs.info('  Can Write: ' + canWrite);
-    gs.info('  Can Delete: ' + canDelete);
+      gs.info('Security Diagnostic for ' + table + '/' + sysId + ' as ' + gs.getUserName());
+      gs.info('  Can Read: ' + gr.canRead());
+      gs.info('  Can Write: ' + gr.canWrite());
+      gs.info('  Can Delete: ' + gr.canDelete());
 
-    // Check field-level access
-    var elements = ['state', 'priority', 'assigned_to'];
-    for (var i = 0; i < elements.length; i++) {
-      var field = elements[i];
-      gs.info('  Field ' + field + ' - canRead: ' + gr[field].canRead() +
-              ', canWrite: ' + gr[field].canWrite());
+      // Check field-level access
+      var elements = ['state', 'priority', 'assigned_to'];
+      for (var i = 0; i < elements.length; i++) {
+        var field = elements[i];
+        gs.info('  Field ' + field + ' - canRead: ' + gr[field].canRead() +
+                ', canWrite: ' + gr[field].canWrite());
+      }
+    } finally {
+      session.impersonate(originalUser);
     }
   description: "Run security diagnostic on record"
 ```
@@ -502,7 +417,7 @@ Parameters:
     };
 
     var acl = new GlideRecord('sys_security_acl');
-    acl.addQuery('name', 'STARTSWITH', table);
+    acl.addQuery('name', table).addOrCondition('name', 'STARTSWITH', table + '.');
     acl.addQuery('active', true);
     acl.orderBy('name');
     acl.query();
@@ -515,8 +430,7 @@ Parameters:
         has_script: acl.advanced.toString() === 'true'
       };
 
-      if (acl.name.toString().indexOf('.') === -1 ||
-          acl.name.toString().endsWith('.*')) {
+      if (acl.name.toString().indexOf('.') === -1) {
         analysis.table_acls.push(aclInfo);
       } else {
         analysis.field_acls.push(aclInfo);
@@ -525,7 +439,7 @@ Parameters:
 
     // Check for potential issues
     if (analysis.table_acls.length === 0) {
-      analysis.potential_conflicts.push('No table-level ACLs - may be too open or rely on inheritance');
+      analysis.potential_conflicts.push('No table-level ACL - access comes from a parent table ACL or the * ACLs');
     }
 
     gs.info('ACL Analysis for ' + table + ':\n' + JSON.stringify(analysis, null, 2));
@@ -534,55 +448,15 @@ Parameters:
 
 #### 5.3 Role Elevation Check
 
-**Find users with potentially dangerous role combinations:**
+**Find users with potentially dangerous role combinations** (for example `admin` + `soap`, or `security_admin` +
+`personalize_dictionary`). One grouped count returns each user's matching roles; report the users that have both roles
+of a pair:
 ```
-Tool: SN-Execute-Background-Script
+Tool: SN-Aggregate
 Parameters:
-  script: |
-    var dangerousCombos = [
-      ['admin', 'maint'],
-      ['security_admin', 'personalize_dictionary'],
-      ['admin', 'soap']
-    ];
-
-    var findings = [];
-
-    for (var i = 0; i < dangerousCombos.length; i++) {
-      var combo = dangerousCombos[i];
-
-      var users = new GlideRecord('sys_user');
-      users.addQuery('active', true);
-      users.query();
-
-      while (users.next()) {
-        var hasAll = true;
-        for (var j = 0; j < combo.length; j++) {
-          var roleCheck = new GlideRecord('sys_user_has_role');
-          roleCheck.addQuery('user', users.sys_id);
-          roleCheck.addQuery('role.name', combo[j]);
-          roleCheck.query();
-          if (!roleCheck.hasNext()) {
-            hasAll = false;
-            break;
-          }
-        }
-
-        if (hasAll) {
-          findings.push({
-            user: users.user_name.toString(),
-            roles: combo
-          });
-        }
-      }
-    }
-
-    if (findings.length > 0) {
-      gs.warn('Users with dangerous role combinations:');
-      gs.info(JSON.stringify(findings, null, 2));
-    } else {
-      gs.info('No dangerous role combinations found');
-    }
-  description: "Find users with dangerous role combinations"
+  table_name: sys_user_has_role
+  query: user.active=true^role.nameINadmin,soap,security_admin,personalize_dictionary
+  group_by: user.user_name,role.name
 ```
 
 ## Best Practices
@@ -598,39 +472,38 @@ Parameters:
 ### Common Patterns
 
 **Pattern 1: Owner + Group Access**
-```javascript
-// Condition for owner or group member access
-opened_by=javascript:gs.getUserID()^ORassignment_group.memberSOME=javascript:gs.getUserID()
+```
+# Encoded condition; DYNAMIC with this sys_id is the "One of My Groups" filter
+opened_by=javascript:gs.getUserID()^ORassignment_groupDYNAMICd6435e965f510100a9ad2572f2b47744
 ```
 
 **Pattern 2: Hierarchical Access**
 ```javascript
 // Managers can see their team's records
-var mgr = new GlideRecord('sys_user');
-mgr.addQuery('manager', gs.getUserID());
-mgr.query();
-var users = [gs.getUserID()];
-while (mgr.next()) users.push(mgr.sys_id.toString());
-answer = gs.getUser().getID() in users.join(',').split(',');
+var report = new GlideRecord('sys_user');
+report.addQuery('manager', gs.getUserID());
+report.query();
+var team = [gs.getUserID()];
+while (report.next()) team.push(report.getUniqueValue());
+answer = team.indexOf(current.getValue('opened_by')) >= 0;
 ```
 
 **Pattern 3: Time-Based Access**
 ```javascript
 // Only allow access during business hours
 var now = new GlideDateTime();
-var hour = now.getLocalTime().getHourOfDay();
+var hour = parseInt(now.getLocalTime().getByFormat('HH'), 10); // user's time zone
 answer = (hour >= 8 && hour < 18);
 ```
 
 ## Tool Usage Summary
 
-| Operation | MCP Tool | REST Endpoint |
-|-----------|----------|---------------|
+| Operation | How | Endpoint |
+|-----------|-----|----------|
 | Query ACLs | SN-Query-Table | GET /sys_security_acl |
-| Create ACL | SN-Create-Record | POST /sys_security_acl |
-| Update ACL | SN-Update-Record | PATCH /sys_security_acl |
-| Add Role | SN-Create-Record | POST /sys_security_acl_role |
-| Debug ACL | SN-Execute-Background-Script | POST /sys.scripts.do |
+| Create or change ACLs and roles | UI with elevated `security_admin` | - |
+| Audit role combinations | SN-Aggregate | GET /api/now/stats/sys_user_has_role |
+| Diagnose access | SN-Execute-Background-Script | POST /sys.scripts.do |
 | Check Schema | SN-Get-Table-Schema | GET /sys_dictionary |
 
 ## Troubleshooting
@@ -638,17 +511,9 @@ answer = (hour >= 8 && hour < 18);
 ### ACL Not Being Evaluated
 
 **Symptom:** Changes to ACL have no effect
-**Cause:** ACL cache not cleared or ACL inactive
-**Solution:**
-```
-Tool: SN-Execute-Background-Script
-Parameters:
-  script: |
-    // Clear ACL cache
-    GlideAccessControl.reset();
-    gs.info('ACL cache cleared');
-  description: "Clear ACL cache"
-```
+**Cause:** The ACL is inactive, its name or operation does not match, or another rule grants access first
+**Solution:** List the matching ACLs (step 4.2), then start a new impersonation of the affected user and check with
+**Debug Security Rules**. No manual cache flush is needed.
 
 ### Admin Can't Access Record
 
@@ -675,93 +540,60 @@ Parameters:
 ### Role Not Granting Access
 
 **Symptom:** User has role but still denied
-**Cause:** ACL requires multiple roles (AND) or condition fails
+**Cause:** A condition, script, or security attribute fails, a Deny-Unless ACL fails, or the table ACL is not passed
 **Solution:**
 ```
 Tool: SN-Query-Table
 Parameters:
   table_name: sys_security_acl_role
-  query: acl=[acl_sys_id]
-  fields: role.name
+  query: sys_security_acl=[acl_sys_id]
+  fields: sys_user_role.name
 ```
-All listed roles are required (AND logic by default).
+Any one of the listed roles satisfies the role requirement; the condition and script must also pass.
 
 ## Examples
 
+Enter these in the ACL form with `security_admin` elevated (see Phase 2).
+
 ### Example 1: Secure a Custom Table
 
+```yaml
+- name: u_employee_data
+  operation: read
+  type: record
+  admin_overrides: true
+  description: "Base read access to employee data"
+  requires_role: [hr_user]
+- name: u_employee_data
+  operation: write
+  type: record
+  admin_overrides: true
+  description: "Write access to employee data - HR admins only"
+  requires_role: [hr_admin]
 ```
-# Step 1: Create table-level read ACL
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl
-  data:
-    name: "u_employee_data.*"
-    operation: read
-    type: record
-    admin_overrides: true
-    active: true
-    description: "Base read access to employee data"
 
-# Step 2: Add role requirement
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl_role
-  data:
-    acl: [step1_sys_id]
-    role: [hr_user_role_sys_id]
-
-# Step 3: Create write ACL (more restrictive)
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl
-  data:
-    name: "u_employee_data.*"
-    operation: write
-    type: record
-    admin_overrides: true
-    active: true
-    description: "Write access to employee data - HR admins only"
-
-# Step 4: Add admin role requirement
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl_role
-  data:
-    acl: [step3_sys_id]
-    role: [hr_admin_role_sys_id]
-```
+Add `create` and `delete` ACLs the same way, then check for other ACLs on the table that would also grant access.
 
 ### Example 2: Field-Level SSN Protection
 
-```
-# Protect SSN field - only security cleared users
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl
-  data:
-    name: "u_employee_data.ssn"
-    operation: read
-    type: record
-    admin_overrides: false
-    active: true
-    description: "SSN access restricted - security clearance required"
-
-# Add special role
-Tool: SN-Create-Record
-Parameters:
-  table_name: sys_security_acl_role
-  data:
-    acl: [ssn_acl_sys_id]
-    role: [security_cleared_role_sys_id]
+```yaml
+name: u_employee_data.ssn
+operation: read
+type: record
+admin_overrides: false
+description: "SSN access restricted - security clearance required"
+requires_role: [u_security_cleared]
+script: |
+  // Administrators pass role checks, so require the group membership too
+  answer = gs.getUser().isMemberOf('<cleared_group_name>');
 ```
 
 ## Related Skills
 
-- `security/audit-compliance` - Auditing ACL changes
-- `security/incident-response` - Responding to access violations
-- `security/data-classification` - Identifying what needs protection
-- `admin/user-provisioning` - Managing user roles
+- `audit-compliance` - Auditing ACL changes
+- `incident-response` - Responding to access violations
+- `data-classification` - Identifying what needs protection
+- `user-provisioning` - Managing user roles
 
 ## References
 

@@ -2,8 +2,8 @@
   "schema": 1,
   "source": {
     "repository": "https://github.com/Happy-Technologies-LLC/happy-platform-skills",
-    "version": "2.5.0",
-    "commit": "f5e57ac7bd874d123a63b7b366355496ecd09f3d"
+    "version": "2.6.1",
+    "commit": "16bc913536fb9939838a2c84e230bf0f5f057850"
   },
   "skills": [
     {
@@ -11,8 +11,8 @@
       "path": "skills/security/acl-management",
       "frontmatter": {
         "name": "acl-management",
-        "version": "1.0.2",
-        "description": "Complete access control list management - understanding ACL structure, creating/modifying ACLs, troubleshooting permission issues, and debugging techniques",
+        "version": "1.1.1",
+        "description": "Use when reviewing, designing or debugging ServiceNow ACLs: access denied problems, table, row and field security, and role requirements.",
         "author": "Happy Technologies LLC",
         "tags": [
           "security",
@@ -32,10 +32,8 @@
         "tools": {
           "mcp": [
             "SN-Query-Table",
-            "SN-Create-Record",
-            "SN-Update-Record",
+            "SN-Aggregate",
             "SN-Execute-Background-Script",
-            "SN-Discover-Table-Schema",
             "SN-Get-Table-Schema"
           ],
           "rest": [
@@ -54,8 +52,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 20209,
-          "digest": "sha256:0e374d4ad35fdba11a86302e08ac4225a24ad0e56cf4cc2a841307e2ea8b82d6"
+          "size": 19037,
+          "digest": "sha256:e43866be2cb7d4031a08e2f90393b9fb76f0e48a1d20317b3d6c2c0adf737c7c"
         }
       ]
     },
@@ -64,8 +62,8 @@
       "path": "skills/admin/application-scope",
       "frontmatter": {
         "name": "application-scope",
-        "version": "1.0.1",
-        "description": "Manage scoped application development including setting application context and update set alignment",
+        "version": "1.0.3",
+        "description": "Manage application scope and matching update sets. Use before creating or changing records in a scoped application, or when changes land in the wrong scope or update set.",
         "author": "Happy Technologies LLC",
         "tags": [
           "admin",
@@ -86,7 +84,8 @@
             "SN-Set-Update-Set",
             "SN-Get-Current-Update-Set",
             "SN-Query-Table",
-            "SN-Create-Record"
+            "SN-Create-Record",
+            "SN-Update-Record"
           ],
           "rest": [
             "/api/now/table/sys_app",
@@ -103,8 +102,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 16309,
-          "digest": "sha256:c6be75364fa180bb244a7431fcfc913ea51a83275476e2fee8b5f2cc5c07d919"
+          "size": 17101,
+          "digest": "sha256:f6825cd60fb7dc681cc982f0163e05f9eb71f55bafcf5d4a18c0564b2ba34b7e"
         }
       ]
     },
@@ -113,8 +112,8 @@
       "path": "skills/knowledge/article-generation",
       "frontmatter": {
         "name": "article-generation",
-        "version": "1.0.2",
-        "description": "Generate knowledge articles from resolved incidents, problem records, and change implementations with proper KB structure including symptoms, cause, resolution, and related articles",
+        "version": "1.0.3",
+        "description": "Write knowledge articles from incidents, problems, and changes: symptoms, cause, resolution, related articles. Use when turning a resolved record into a draft article.",
         "author": "Happy Technologies LLC",
         "tags": [
           "knowledge",
@@ -160,8 +159,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 17461,
-          "digest": "sha256:9903b6051dbcd98e7c9c2d438e02dfb799dcac9a19aeb642d4561f570571c079"
+          "size": 17582,
+          "digest": "sha256:a4856ccb0d525023ac8e6577cc3860cb0aef6a63aa590f69d5811435fe3eac47"
         }
       ]
     },
@@ -170,8 +169,8 @@
       "path": "skills/development/automated-testing",
       "frontmatter": {
         "name": "automated-testing",
-        "version": "1.1.0",
-        "description": "Comprehensive Automated Test Framework (ATF) guide for creating, managing, and executing automated tests in ServiceNow",
+        "version": "1.2.1",
+        "description": "Use when creating, changing, running or debugging ServiceNow Automated Test Framework (ATF) tests, suites and steps, or reading their results and logs.",
         "author": "Happy Technologies LLC",
         "tags": [
           "development",
@@ -195,12 +194,13 @@
             "SN-Query-Table",
             "SN-Update-Record",
             "SN-Execute-Background-Script",
-            "SN-Get-Table-Schema",
+            "SN-Aggregate",
             "SN-Run-ATF-Test",
             "SN-Run-ATF-Suite",
             "SN-Get-CICD-Progress",
             "SN-Get-ATF-Results",
-            "SN-Get-ATF-Test-Logs"
+            "SN-Get-ATF-Test-Logs",
+            "SN-Bulk-Delete"
           ],
           "rest": [
             "/api/now/table/sys_atf_test",
@@ -226,8 +226,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 48427,
-          "digest": "sha256:69e8015344d91275a16dbb362789a4b62c5a1055a56936c56fc3be827081f68d"
+          "size": 35953,
+          "digest": "sha256:88989b0974c68db8edfd52489ef07bf7871eaefd2ef741acaadb525dfcaa13fc"
         }
       ]
     },
@@ -236,8 +236,8 @@
       "path": "skills/admin/batch-operations",
       "frontmatter": {
         "name": "batch-operations",
-        "version": "1.0.0",
-        "description": "Efficient bulk operations for mass record creation, updates with relationships, performance optimization, and error handling in batch processing",
+        "version": "1.1.1",
+        "description": "Bulk create, update, upsert, and delete with relationships, dry runs, and error handling. Use when creating, changing, deleting, or importing many records at once.",
         "author": "Happy Technologies LLC",
         "tags": [
           "admin",
@@ -259,6 +259,10 @@
           "mcp": [
             "SN-Batch-Create",
             "SN-Batch-Update",
+            "SN-Bulk-Update",
+            "SN-Bulk-Delete",
+            "SN-Upsert-Records",
+            "SN-Aggregate",
             "SN-Query-Table",
             "SN-Create-Record",
             "SN-Update-Record",
@@ -279,8 +283,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 26225,
-          "digest": "sha256:46dc1420aee9aa6b7b105cfac04715431a084279f1a7b7e1bf5834341abc0590"
+          "size": 23679,
+          "digest": "sha256:ecc2599eb736d76c799fd519e2a1bf2cd68f524464581e9dcc1c1d5114776c6e"
         }
       ]
     },
@@ -289,8 +293,8 @@
       "path": "skills/development/business-rules",
       "frontmatter": {
         "name": "business-rules",
-        "version": "1.0.2",
-        "description": "Develop secure, efficient business rules with correct timing, conditions, Glide API patterns, error handling, and tests.",
+        "version": "1.0.3",
+        "description": "Use when writing, changing or debugging ServiceNow business rules: timing, conditions, Glide APIs, recursion, error handling and testing.",
         "author": "Happy Technologies LLC",
         "tags": [
           "development",
@@ -333,8 +337,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 30643,
-          "digest": "sha256:b1c9b571c8eb1f16beee28c91635291c274f3596f3af6916286d5d7d0f138cde"
+          "size": 31008,
+          "digest": "sha256:c77ddd539d392273e9d4c6ee513704dc1c083648f82c42a9059b48323b5c0f0f"
         }
       ]
     },
@@ -343,8 +347,8 @@
       "path": "skills/itsm/change-management",
       "frontmatter": {
         "name": "change-management",
-        "version": "1.0.1",
-        "description": "Complete change lifecycle management including RFC creation, CAB preparation, approval workflows, implementation coordination, and post-implementation review",
+        "version": "1.0.3",
+        "description": "Use when raising, scheduling, approving, implementing or reviewing a change request: RFC creation, CAB preparation, approvals, implementation and PIR.",
         "author": "Happy Technologies LLC",
         "tags": [
           "itsm",
@@ -371,14 +375,13 @@
             "SN-Approve-Change",
             "SN-Query-Table",
             "SN-Create-Record",
-            "SN-Update-Record",
-            "SN-Add-Work-Notes"
+            "SN-Update-Record"
           ],
           "rest": [
             "/api/now/table/change_request",
             "/api/now/table/change_task",
             "/api/now/table/sysapproval_approver",
-            "/api/now/table/std_change_catalog",
+            "/api/now/table/std_change_record_producer",
             "/api/now/table/sys_journal_field"
           ],
           "native": [
@@ -391,8 +394,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 24684,
-          "digest": "sha256:b0eb1194f1b9183518a8ea7286ef8ebaeb3e5c33053715ae530f54160c092b8a"
+          "size": 26561,
+          "digest": "sha256:1444180ac00a09644dc988aac481334e550c44a3dc2713e1f2c7f54a36bba2b8"
         }
       ]
     },
@@ -401,8 +404,8 @@
       "path": "skills/development/client-scripts",
       "frontmatter": {
         "name": "client-scripts",
-        "version": "1.0.2",
-        "description": "Complete guide to ServiceNow client script development including onLoad, onChange, onSubmit, onCellEdit types, g_form API, GlideAjax server calls, and performance optimization",
+        "version": "1.0.4",
+        "description": "Use when writing or debugging ServiceNow client scripts: onLoad, onChange, onSubmit and onCellEdit, the g_form API, GlideAjax server calls, and form performance.",
         "author": "Happy Technologies LLC",
         "tags": [
           "development",
@@ -445,8 +448,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 36296,
-          "digest": "sha256:fa45527691dcc6d1a7ca92c5197208ad3ac6a4a6534bf99023f49cfd7fc4e1ae"
+          "size": 36573,
+          "digest": "sha256:71c4fcbe79dbf7f8cd447f477a61f94d2ed2cd75f33812914acd213735816988"
         }
       ]
     },
@@ -455,8 +458,8 @@
       "path": "skills/cmdb/data-quality",
       "frontmatter": {
         "name": "data-quality",
-        "version": "1.0.2",
-        "description": "CMDB data quality management including KPIs, duplicate detection, stale records, and reconciliation",
+        "version": "1.1.1",
+        "description": "CMDB data quality management including KPIs, duplicate detection, stale records, and reconciliation. Use when assessing CMDB health or cleaning up incomplete, duplicate, stale, or orphaned CIs.",
         "author": "Happy Technologies LLC",
         "tags": [
           "cmdb",
@@ -477,9 +480,8 @@
           "mcp": [
             "SN-Query-Table",
             "SN-Update-Record",
-            "SN-Create-Record",
+            "SN-Aggregate",
             "SN-List-CmdbCis",
-            "SN-Discover-Table-Schema",
             "SN-Execute-Background-Script",
             "SN-Get-Table-Schema"
           ],
@@ -499,8 +501,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 25391,
-          "digest": "sha256:b6b56cad4e8d3a9257b125abdfcdadd0cc9e895d12649670b7682e090cb32542"
+          "size": 16080,
+          "digest": "sha256:ea5146e436e615473ec6e0cb94370bd2fecad5122a583a5ca49bdcdad9c0f2d4"
         }
       ]
     },
@@ -509,8 +511,8 @@
       "path": "skills/development/debugging-techniques",
       "frontmatter": {
         "name": "debugging-techniques",
-        "version": "1.0.1",
-        "description": "Comprehensive guide to debugging ServiceNow server-side and client-side code",
+        "version": "1.1.1",
+        "description": "Use when a ServiceNow script, business rule, client script, workflow or flow misbehaves: logs, Script Debugger, session debug, transaction and slow query analysis.",
         "author": "Happy Technologies LLC",
         "tags": [
           "development",
@@ -529,6 +531,7 @@
         "tools": {
           "mcp": [
             "SN-Query-Table",
+            "SN-Aggregate",
             "SN-Execute-Background-Script",
             "SN-Get-Record"
           ],
@@ -547,8 +550,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 17337,
-          "digest": "sha256:6d1f0c8f514cf6746dedc5c63c88f48f0b57defde4c4c226f8c2ed2f5da78f0f"
+          "size": 17055,
+          "digest": "sha256:09aad72bca5d90b741935f6f35744d2721fe83df7b8b1677f7c520048c0d1754"
         }
       ]
     },
@@ -557,8 +560,8 @@
       "path": "skills/admin/deployment-workflow",
       "frontmatter": {
         "name": "deployment-workflow",
-        "version": "1.0.0",
-        "description": "Complete instance-to-instance deployment workflow including update set export, import, preview, conflict resolution, validation, and rollback procedures",
+        "version": "1.1.1",
+        "description": "Promote changes between instances: update set export, import, preview, conflicts, validation, and back-out. Use when moving configuration or data records to another instance.",
         "author": "Happy Technologies LLC",
         "tags": [
           "admin",
@@ -581,12 +584,11 @@
             "SN-Clone-Update-Set",
             "SN-Move-Records-To-Update-Set",
             "SN-Inspect-Update-Set",
+            "SN-Upsert-Records",
             "SN-Query-Table",
             "SN-Create-Record",
             "SN-Update-Record",
-            "SN-Execute-Background-Script",
-            "SN-Get-Current-Update-Set",
-            "SN-List-Update-Sets"
+            "SN-Execute-Background-Script"
           ],
           "rest": [
             "/api/now/table/sys_update_set",
@@ -606,8 +608,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 17642,
-          "digest": "sha256:4cbe08932c0a8eb8b7dca2a6456d71185942099ba14db272ca4f8a650adb7ab1"
+          "size": 17497,
+          "digest": "sha256:7caa246bb8b9fbf2b13cd683cfbeeddc719d6e2e373e5300df8ddb66415ecc07"
         }
       ]
     },
@@ -616,8 +618,8 @@
       "path": "skills/admin/generic-crud-operations",
       "frontmatter": {
         "name": "generic-crud-operations",
-        "version": "1.0.0",
-        "description": "Master generic table operations for querying, creating, updating, and reading records in any ServiceNow table",
+        "version": "1.1.1",
+        "description": "Query, count, create, read, update, and delete records in any ServiceNow table. Use when a task reads or writes table records and no more specific skill applies.",
         "author": "Happy Technologies LLC",
         "tags": [
           "admin",
@@ -636,10 +638,15 @@
         "tools": {
           "mcp": [
             "SN-Query-Table",
+            "SN-Aggregate",
             "SN-Create-Record",
             "SN-Get-Record",
             "SN-Update-Record",
-            "SN-Get-Table-Schema"
+            "SN-Get-Table-Schema",
+            "SN-Discover-Table-Schema",
+            "SN-Batch-Create",
+            "SN-Batch-Update",
+            "SN-Bulk-Delete"
           ],
           "rest": [
             "/api/now/table/{table}"
@@ -654,8 +661,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 12842,
-          "digest": "sha256:be520548b11f03d99fe2f79cbaaa14b14d6cdb496a69183e23bb3095a60d6262"
+          "size": 14996,
+          "digest": "sha256:3f23642ad944490aae4c742d39ee1724a7bcd6af205f0b64cdf3210fe8a2ee3a"
         }
       ]
     },
@@ -664,8 +671,8 @@
       "path": "skills/cmdb/impact-analysis",
       "frontmatter": {
         "name": "impact-analysis",
-        "version": "1.0.0",
-        "description": "Change impact analysis using CMDB relationships, business service mapping, and risk assessment",
+        "version": "1.0.1",
+        "description": "Change impact analysis using CMDB relationships, business service mapping, and risk assessment. Use before changing a CI or when working out which services an outage affects.",
         "author": "Happy Technologies LLC",
         "tags": [
           "cmdb",
@@ -686,8 +693,6 @@
           "mcp": [
             "SN-Query-Table",
             "SN-List-CmdbCis",
-            "SN-Get-Record",
-            "SN-Discover-Table-Schema",
             "SN-Create-Record",
             "SN-Update-Record",
             "SN-Execute-Background-Script"
@@ -695,9 +700,9 @@
           "rest": [
             "/api/now/table/cmdb_ci",
             "/api/now/table/cmdb_rel_ci",
-            "/api/now/table/service_ci_assoc",
+            "/api/now/table/svc_ci_assoc",
             "/api/now/table/cmdb_ci_service",
-            "/api/sn_chg_rest/change/ci/{ci_id}/affected"
+            "/api/sn_chg_rest/change/{change_sys_id}/ci"
           ],
           "native": [
             "Bash"
@@ -709,8 +714,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 19341,
-          "digest": "sha256:de03685a8c5a0dd3e60b2f1d8cb1b986a7cc607cb4ca1d1336b8a87800c1292d"
+          "size": 17853,
+          "digest": "sha256:ab8d28b12931592ab9f7ba5764d760f74bc395d07eb4c2dc79010f08c85c14b0"
         }
       ]
     },
@@ -719,8 +724,8 @@
       "path": "skills/itsm/incident-lifecycle",
       "frontmatter": {
         "name": "incident-lifecycle",
-        "version": "1.0.2",
-        "description": "Complete incident lifecycle management from creation through resolution and closure",
+        "version": "1.0.3",
+        "description": "Use when creating, updating, assigning, resolving or closing incidents: the complete incident lifecycle from creation through closure.",
         "author": "Happy Technologies LLC",
         "tags": [
           "itsm",
@@ -750,8 +755,7 @@
             "SN-Query-Table"
           ],
           "rest": [
-            "/api/now/table/incident",
-            "/api/now/table/sys_journal_field"
+            "/api/now/table/incident"
           ],
           "native": [
             "Bash"
@@ -763,8 +767,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 8212,
-          "digest": "sha256:7ec960c1bc76e52c3c08a7f6d06a6c964d7c396b19e269c9780e5ef308ddcd7d"
+          "size": 9002,
+          "digest": "sha256:7fe899754b2bc9bbf63f563b96d4f8e6cdab6e341dcaeb308620625143d4086a"
         }
       ]
     },
@@ -773,8 +777,8 @@
       "path": "skills/itsm/incident-triage",
       "frontmatter": {
         "name": "incident-triage",
-        "version": "1.0.3",
-        "description": "Triage, prioritize, and assign incidents by impact, urgency, category, escalation risk, ownership, and SLA exposure.",
+        "version": "1.0.4",
+        "description": "Use when new or unassigned incidents need triage: classify, prioritize and assign them by impact, urgency, category, escalation risk, ownership and SLA exposure.",
         "author": "Happy Technologies LLC",
         "tags": [
           "itsm",
@@ -793,7 +797,6 @@
         ],
         "tools": {
           "mcp": [
-            "SN-Natural-Language-Search",
             "SN-Query-Table",
             "SN-Assign-Incident",
             "SN-Update-Record",
@@ -809,8 +812,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 5308,
-          "digest": "sha256:bab99c831ca8975ab4243bcb9dc9c412d817828b71daee53a5d29009d98428b9"
+          "size": 6089,
+          "digest": "sha256:6c116569a9ca77db01655ba88daa4c132ae13f71a1c3a2ca501e9a623cfac373"
         }
       ]
     },
@@ -819,8 +822,8 @@
       "path": "skills/admin/instance-management",
       "frontmatter": {
         "name": "instance-management",
-        "version": "1.1.2",
-        "description": "Manage and safely route Happy Platform MCP v6.1 operations across ServiceNow instances",
+        "version": "1.1.3",
+        "description": "Route Happy Platform MCP 7.x calls across ServiceNow instances. Use when choosing, checking, or switching the target, or before writing to a shared or production instance.",
         "author": "Happy Technologies LLC",
         "tags": [
           "admin",
@@ -858,8 +861,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 5755,
-          "digest": "sha256:0a075fb1ba6209e5b1773a49aeafef8ceb576c8e457b5d0b674c6c40bfa41b1a"
+          "size": 6366,
+          "digest": "sha256:8e59d8e00417428346cd0dd7befdc6f6595032a8f34875e4b8a3689b69c0aef0"
         }
       ]
     },
@@ -868,8 +871,8 @@
       "path": "skills/catalog/item-creation",
       "frontmatter": {
         "name": "item-creation",
-        "version": "1.0.1",
-        "description": "Complete guide to creating and configuring service catalog items with variables, categories, and fulfillment",
+        "version": "1.1.0",
+        "description": "Complete guide to creating and configuring service catalog items with variables, categories, and fulfillment. Use when building or changing a catalog request form.",
         "author": "Happy Technologies LLC",
         "tags": [
           "catalog",
@@ -891,7 +894,7 @@
             "SN-Query-Table",
             "SN-Create-Record",
             "SN-Update-Record",
-            "SN-Get-Table-Schema"
+            "SN-Catalog-Get-Item"
           ],
           "rest": [
             "/api/now/table/sc_cat_item",
@@ -909,8 +912,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 15730,
-          "digest": "sha256:a357f72d99fd44d8e6b4b5ab7aecac3a5fb81b2816c40cd706497f2588b553e3"
+          "size": 16146,
+          "digest": "sha256:3871531e3ba889d2970ff83b423168d603f916570a1c6d87bda972cacd386f48"
         }
       ]
     },
@@ -919,8 +922,8 @@
       "path": "skills/itsm/major-incident",
       "frontmatter": {
         "name": "major-incident",
-        "version": "1.0.2",
-        "description": "P1/Major incident coordination including bridge calls, stakeholder communication, incident commander responsibilities, and post-incident review",
+        "version": "1.0.3",
+        "description": "Use when a P1 or major incident needs coordination: declaration, bridge calls, stakeholder communication, incident commander duties and post-incident review.",
         "author": "Happy Technologies LLC",
         "tags": [
           "itsm",
@@ -947,7 +950,10 @@
             "SN-Add-Comment",
             "SN-Query-Table",
             "SN-Assign-Incident",
-            "SN-Natural-Language-Search"
+            "SN-Natural-Language-Search",
+            "SN-Create-Record",
+            "SN-Resolve-Incident",
+            "SN-Close-Incident"
           ],
           "rest": [
             "/api/now/table/incident",
@@ -966,8 +972,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 18578,
-          "digest": "sha256:b78bca0be2beab44a70291161a76e3ae26230ca9983308b9de524439ccae05bb"
+          "size": 19512,
+          "digest": "sha256:509ed361575dc3d350044f94a4654ccb82344d6fa798dc27c6dc43aaaea5386d"
         }
       ]
     },
@@ -976,8 +982,8 @@
       "path": "skills/itsm/natural-language-queries",
       "frontmatter": {
         "name": "natural-language-queries",
-        "version": "1.0.3",
-        "description": "Use parser-verified Happy Platform MCP 6.1 natural-language search phrases and fall back to precise encoded table queries",
+        "version": "1.1.0",
+        "description": "Use parser-verified Happy Platform MCP 7.x natural-language search phrases and fall back to precise encoded table queries",
         "author": "Happy Technologies LLC",
         "tags": [
           "itsm",
@@ -1004,8 +1010,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 6597,
-          "digest": "sha256:85f9473a1165ababb17336a5eb28d739bbecd975c18363995d4c834bda8ae9e7"
+          "size": 6615,
+          "digest": "sha256:ee1224e0e282dd318ba0248784f62e69e480669d0ba6f8c0106b8f70894b6714"
         }
       ]
     },
@@ -1014,8 +1020,8 @@
       "path": "skills/itsm/problem-analysis",
       "frontmatter": {
         "name": "problem-analysis",
-        "version": "1.0.1",
-        "description": "Root cause analysis and problem management including known error documentation, workaround management, and permanent fix tracking",
+        "version": "1.1.1",
+        "description": "Use when investigating recurring incidents or working a problem record: root cause analysis, known errors, workarounds, permanent fixes and closure.",
         "author": "Happy Technologies LLC",
         "tags": [
           "itsm",
@@ -1037,17 +1043,16 @@
           "mcp": [
             "SN-List-Problems",
             "SN-Add-Problem-Comment",
-            "SN-Close-Problem",
             "SN-Query-Table",
             "SN-Create-Record",
             "SN-Update-Record",
-            "SN-Add-Work-Notes"
+            "SN-Bulk-Update",
+            "SN-Execute-Background-Script"
           ],
           "rest": [
             "/api/now/table/problem",
             "/api/now/table/problem_task",
             "/api/now/table/incident",
-            "/api/now/table/known_error",
             "/api/now/table/sys_journal_field"
           ],
           "native": [
@@ -1060,8 +1065,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 20210,
-          "digest": "sha256:8d74c8ec0ecec5cd3f02235a6e75ca480c453cf9111c85fc6f6f8e631ff92c0e"
+          "size": 20609,
+          "digest": "sha256:75aca14d51cb7c44240de1f614e5aca7ff6f8fc962a1e3aa679a931a0ae06f51"
         }
       ]
     },
@@ -1070,12 +1075,13 @@
       "path": "skills/reporting/query-generation",
       "frontmatter": {
         "name": "query-generation",
-        "version": "1.0.1",
-        "description": "Generate ServiceNow queries, GlideAggregate scripts, and reporting filters from natural language descriptions",
+        "version": "1.1.1",
+        "description": "Generate ServiceNow encoded queries, aggregates, and report filters from natural language descriptions. Use when a data question has to become a query, a count or other total, or a report.",
         "author": "Happy Technologies LLC",
         "tags": [
           "reporting",
           "queries",
+          "aggregate",
           "glide-aggregate",
           "filters",
           "encoded-query",
@@ -1093,9 +1099,11 @@
         "tools": {
           "mcp": [
             "SN-Query-Table",
-            "SN-Get-Record",
+            "SN-Aggregate",
             "SN-Get-Table-Schema",
-            "SN-Create-Record"
+            "SN-Discover-Table-Schema",
+            "SN-Create-Record",
+            "SN-Execute-Background-Script"
           ],
           "rest": [
             "/api/now/table/sys_report",
@@ -1112,8 +1120,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 17173,
-          "digest": "sha256:d78249bf357befca096e13e077798f4d775b114109d9ff083e282e7d477045bc"
+          "size": 18102,
+          "digest": "sha256:2b2666ab13105efc3c1ab1d0eff8cecf7b79590a28614c3700d0ee3398563540"
         }
       ]
     },
@@ -1122,8 +1130,8 @@
       "path": "skills/catalog/request-fulfillment",
       "frontmatter": {
         "name": "request-fulfillment",
-        "version": "1.0.1",
-        "description": "Service catalog request processing, fulfillment workflows, and task management",
+        "version": "1.1.0",
+        "description": "Service catalog ordering, request processing, fulfillment workflows, and task management. Use when ordering a catalog item or working REQ, RITM, or catalog task records.",
         "author": "Happy Technologies LLC",
         "tags": [
           "catalog",
@@ -1141,10 +1149,12 @@
         ],
         "tools": {
           "mcp": [
+            "SN-Catalog-Get-Categories",
+            "SN-Catalog-Search-Items",
+            "SN-Catalog-Get-Item",
+            "SN-Catalog-Submit",
             "SN-Query-Table",
-            "SN-Create-Record",
-            "SN-Update-Record",
-            "SN-Add-Work-Notes"
+            "SN-Update-Record"
           ],
           "rest": [
             "/api/now/table/sc_request",
@@ -1162,8 +1172,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 7747,
-          "digest": "sha256:fe815aa3c656c33f020343dcfc85b8e6bf63c7ee2c2a3a6bd178b01119eb177d"
+          "size": 9941,
+          "digest": "sha256:9b5ef33ec7e7faabac42c48616792bec851618a9aa2287b106efb288590ab825"
         }
       ]
     },
@@ -1172,8 +1182,8 @@
       "path": "skills/admin/schema-discovery",
       "frontmatter": {
         "name": "schema-discovery",
-        "version": "1.0.1",
-        "description": "Explore and understand ServiceNow table schemas, field definitions, and relationships",
+        "version": "1.0.2",
+        "description": "Explore table schemas, fields, and relationships. Use when you need field names, types, choice values, or references before querying or scripting an unfamiliar table.",
         "author": "Happy Technologies LLC",
         "tags": [
           "admin",
@@ -1195,7 +1205,8 @@
             "SN-Get-Table-Schema",
             "SN-List-Available-Tables",
             "SN-Discover-Table-Schema",
-            "SN-Explain-Field"
+            "SN-Explain-Field",
+            "SN-Query-Table"
           ],
           "rest": [
             "/api/now/table/sys_dictionary",
@@ -1213,8 +1224,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 15297,
-          "digest": "sha256:6263faaf77272a0bea958592b7e2e596e8046c47e657f3a028c55136e8bf0a74"
+          "size": 16434,
+          "digest": "sha256:b35b03f02648133869dfce70234631fb274067dcfea913cbb93c710ccc303d12"
         }
       ]
     },
@@ -1223,8 +1234,8 @@
       "path": "skills/admin/script-execution",
       "frontmatter": {
         "name": "script-execution",
-        "version": "1.1.0",
-        "description": "Run background scripts through the Scripts - Background processor with parsed output, scope selection, and record rollback, plus the sys_trigger fallback, fix scripts, and logging",
+        "version": "1.1.2",
+        "description": "Run background scripts with parsed output, scope selection, and rollback, or generate fix scripts. Use when no record, batch, or bulk tool can do the job.",
         "author": "Happy Technologies LLC",
         "tags": [
           "admin",
@@ -1249,6 +1260,7 @@
             "SN-Query-Table",
             "SN-Get-Record",
             "SN-Create-Record",
+            "SN-Set-Update-Set",
             "SN-Move-Records-To-Update-Set"
           ],
           "rest": [
@@ -1270,8 +1282,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 29045,
-          "digest": "sha256:8f7b1b9276f61609f5f83ed0b7cbc835dc3f06d3a809ed2b1c57dc06abca5923"
+          "size": 29821,
+          "digest": "sha256:44e3a8b47d01b717a5c6397e658c8715bf377ba99cca5f6c7718e5b9ecfb59ef"
         }
       ]
     },
@@ -1280,8 +1292,8 @@
       "path": "skills/development/script-includes",
       "frontmatter": {
         "name": "script-includes",
-        "version": "1.0.2",
-        "description": "Comprehensive guide to developing Script Includes - class-based, client-callable (GlideAjax), inheritance patterns, and best practices",
+        "version": "1.0.4",
+        "description": "Use when writing or reviewing ServiceNow Script Includes: classes, client-callable GlideAjax, inheritance, scoping, security and testing.",
         "author": "Happy Technologies LLC",
         "tags": [
           "development",
@@ -1323,8 +1335,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 49378,
-          "digest": "sha256:5ffa1ce8a791e399b032d80dce15f489389ffd8ea11cdbeebbf66f41e41a73b8"
+          "size": 50081,
+          "digest": "sha256:1a133d07f7c3ca88c06f9563c1399bffa49de7d968273d13b3f08c845adaf721"
         }
       ]
     },
@@ -1333,8 +1345,8 @@
       "path": "skills/development/scripted-rest-apis",
       "frontmatter": {
         "name": "scripted-rest-apis",
-        "version": "1.0.0",
-        "description": "Comprehensive guide to creating, securing, and testing Scripted REST APIs in ServiceNow for custom integrations and external system connectivity",
+        "version": "1.0.1",
+        "description": "Use when building, securing, versioning or testing ServiceNow Scripted REST APIs for custom integrations.",
         "author": "Happy Technologies LLC",
         "tags": [
           "development",
@@ -1366,7 +1378,7 @@
             "/api/now/table/sys_ws_definition",
             "/api/now/table/sys_ws_operation",
             "/api/now/table/sys_script_include",
-            "/api/now/table/sys_properties"
+            "/api/now/table/sys_ws_version"
           ],
           "native": [
             "Bash",
@@ -1380,8 +1392,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 50121,
-          "digest": "sha256:d5c2035c02b8abaf1d8f0a1dffed25f6d64f2e6aa7db378cd85bb2bafea2ca0c"
+          "size": 48733,
+          "digest": "sha256:626fba1e0bced53c80597ccd16ae85aa8a342fdebcf113cfd5ebd34a3f305a5b"
         }
       ]
     },
@@ -1390,8 +1402,8 @@
       "path": "skills/development/servicenow-docs-mcp",
       "frontmatter": {
         "name": "servicenow-docs-mcp",
-        "version": "1.0.2",
-        "description": "Add or maintain ServiceNowDocs search capabilities in Happy Platform MCP, including live GitHub lookup, optional local SQLite FTS indexing, and optional vector search",
+        "version": "2.0.1",
+        "description": "Find, read and search official ServiceNow product documentation with the documentation tools of Happy Platform MCP 7.x, including the optional local full-text index",
         "author": "Happy Technologies LLC",
         "tags": [
           "development",
@@ -1414,32 +1426,24 @@
         ],
         "tools": {
           "mcp": [
-            "SN-Register-Instance",
             "SN-Docs-Families",
             "SN-Docs-Get",
             "SN-Docs-Search",
             "SN-Docs-Sync",
             "SN-Docs-Status"
           ],
-          "cli": [
-            "npm test",
-            "npm audit",
-            "docker build"
-          ],
           "native": [
-            "Bash",
-            "Read",
-            "Write"
+            "Read"
           ]
         },
-        "complexity": "advanced",
-        "estimated_time": "30-90 minutes"
+        "complexity": "beginner",
+        "estimated_time": "5-30 minutes"
       },
       "files": [
         {
           "path": "SKILL.md",
-          "size": 9477,
-          "digest": "sha256:5460bb783b9afbe7726ccb21634e9e64b05a590bc0d623bcb4871b5b285bfb03"
+          "size": 6255,
+          "digest": "sha256:fffe4fa58eabc2e54c92479eaf623202d52d1808dd4acb0542f03aba7454ba76"
         }
       ]
     },
@@ -1448,8 +1452,8 @@
       "path": "skills/admin/update-set-management",
       "frontmatter": {
         "name": "update-set-management",
-        "version": "1.0.1",
-        "description": "Complete update set lifecycle management - creation, tracking, validation, and deployment",
+        "version": "1.0.3",
+        "description": "Create, track, move, and validate update sets. Use before making configuration changes, or when changes landed in the wrong update set or must go to another instance.",
         "author": "Happy Technologies LLC",
         "tags": [
           "admin",
@@ -1475,7 +1479,8 @@
             "SN-Inspect-Update-Set",
             "SN-Move-Records-To-Update-Set",
             "SN-Clone-Update-Set",
-            "SN-Execute-Background-Script"
+            "SN-Update-Record",
+            "SN-Upsert-Records"
           ],
           "rest": [
             "/api/now/table/sys_update_set",
@@ -1492,8 +1497,8 @@
       "files": [
         {
           "path": "SKILL.md",
-          "size": 8596,
-          "digest": "sha256:b306503bf09c51fb6a171f260064d7f539d064d2244299af92b52ff71e229875"
+          "size": 8963,
+          "digest": "sha256:898e0676f5a6f9909e2cf92c1e3ab37bd066b7548db1e4492f5a5a9829d3dd27"
         }
       ]
     }
