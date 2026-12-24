@@ -238,7 +238,7 @@ async fn approve<S: Sn>(
         .map(|c| format!("Comments: {}", tpl(Some(c))))
         .unwrap_or_default();
     Ok(format!(
-        "✅ Your approval of {number} was recorded\n\nChange Request: {number}\nsys_id: {sys_id}\nChange Approval: {}\nState: {}\n{comments}\nUpdated: {}\n\nOnly your own requested approval (or one delegated to you) was approved; other approvers' records were not changed.{pending}",
+        "✅ Your approval of {number} was recorded\n\nChange Request: {number}\nsys_id: {sys_id}\nChange Approval: {}\nState: {}\n{comments}\nUpdated: {}\n\nThis call approved only your own requested approval (or one delegated to you). ServiceNow's approval rules may update other approvers' records, for example to Not Required.{pending}",
         labelled(change, "approval"),
         labelled(change, "state"),
         iso_now()

@@ -286,8 +286,9 @@ fn approves_own_record(mut out: Vec<Value>) -> Vec<Value> {
 const APPROVED_TEXT: &str = "\u{2705} Your approval of CHG0030001 was recorded\n\n\
      Change Request: CHG0030001\nsys_id: e0624e2745e0f5aaaa1fa36d29956fc2\n\
      Change Approval: approved\nState: Scheduled (-2)\nComments: golden approval\n\
-     Updated: {{ISO_TIMESTAMP}}\n\nOnly your own requested approval (or one delegated \
-     to you) was approved; other approvers' records were not changed.";
+     Updated: {{ISO_TIMESTAMP}}\n\nThis call approved only your own requested approval \
+     (or one delegated to you). ServiceNow's approval rules may update other approvers' \
+     records, for example to Not Required.";
 
 fn notes_unreadable_sets(text: &str) -> String {
     const NOTED: &str = "{\n      \"note\": \"type not readable; may be a multi-row set\"\n    }";
