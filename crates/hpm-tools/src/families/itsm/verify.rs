@@ -42,15 +42,108 @@ fn squash(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
-/// `s` without its tags; a `<` that opens no tag (`a < b`) stays.
+/// Element names that count as markup. Anything else in angle brackets
+/// (`<hostname>`) is part of the text.
+const HTML_ELEMENTS: &[&str] = &[
+    "a",
+    "abbr",
+    "address",
+    "article",
+    "aside",
+    "b",
+    "blockquote",
+    "body",
+    "br",
+    "caption",
+    "center",
+    "cite",
+    "code",
+    "col",
+    "colgroup",
+    "dd",
+    "del",
+    "details",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "figcaption",
+    "figure",
+    "font",
+    "footer",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hr",
+    "html",
+    "i",
+    "img",
+    "ins",
+    "kbd",
+    "li",
+    "link",
+    "main",
+    "mark",
+    "meta",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "q",
+    "s",
+    "samp",
+    "script",
+    "section",
+    "small",
+    "span",
+    "strike",
+    "strong",
+    "style",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "u",
+    "ul",
+    "var",
+    "wbr",
+];
+
+/// Whether `tag`, the text after a `<`, opens or closes a known element or a
+/// comment.
+fn is_markup(tag: &str) -> bool {
+    if tag.starts_with('!') {
+        return true;
+    }
+    let tag = tag.strip_prefix('/').unwrap_or(tag);
+    let end = tag
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(tag.len());
+    let (name, rest) = tag.split_at(end);
+    rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+        && HTML_ELEMENTS.iter().any(|e| e.eq_ignore_ascii_case(name))
+}
+
+/// `s` without its HTML tags.
 fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(open) = rest.find('<') {
         out.push_str(&rest[..open]);
         rest = &rest[open..];
-        let tag = rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
-        match rest.find('>').filter(|_| tag) {
+        match rest.find('>').filter(|_| is_markup(&rest[1..])) {
             Some(close) => rest = &rest[close + 1..],
             None => {
                 out.push('<');
@@ -103,18 +196,30 @@ fn decode_entities(s: &str) -> String {
     out
 }
 
-/// Whether an HTML field holds `requested`: as sent, or once tags, character
-/// references and white space are set aside (ServiceNow may store `@` as
-/// `&#64;`).
-fn html_holds(stored: &str, requested: &str) -> bool {
-    if text(stored).contains(&text(requested)) {
+/// Whether a note field holds `requested`. Text around it counts only when this
+/// write `changed` the field; an unchanged value must equal it, or it may be old
+/// text that merely contains the request. An `html` field is also compared with
+/// tags, character references and white space set aside (ServiceNow may store
+/// `@` as `&#64;`).
+fn note_holds(stored: &str, requested: &str, html: bool, changed: bool) -> bool {
+    let holds = |stored: &str, want: &str| {
+        if changed {
+            stored.contains(want)
+        } else {
+            stored == want
+        }
+    };
+    if holds(&text(stored), &text(requested)) {
         return true;
+    }
+    if !html {
+        return false;
     }
     let plain = |s: &str| squash(&decode_entities(&strip_tags(s)));
     let stored = plain(stored);
     [plain(requested), squash(requested)]
         .iter()
-        .any(|want| !want.is_empty() && stored.contains(want.as_str()))
+        .any(|want| !want.is_empty() && holds(&stored, want))
 }
 
 /// A requested field the returned record does not show as requested.
@@ -162,8 +267,10 @@ fn why_not(field: &str, requested: &str, before: &Value, after: &Value) -> Optio
                 return Some(ABSENT.to_owned());
             };
             let applied = match field {
-                "close_notes" => text(&stored).contains(&text(requested)),
-                "fix_notes" | "cause_notes" => html_holds(&stored, requested),
+                "close_notes" | "fix_notes" | "cause_notes" => {
+                    let changed = value(before, field).is_none_or(|b| text(&b) != text(&stored));
+                    note_holds(&stored, requested, field != "close_notes", changed)
+                }
                 // A sys_id in either letter case.
                 "assigned_to" | "assignment_group" => stored.eq_ignore_ascii_case(requested),
                 _ => stored == requested,
@@ -242,6 +349,37 @@ mod tests {
         assert!(fields(data.clone(), json!({}), after).is_empty());
         let other = json!({"fix_notes": "<p>R&amp;D</p>", "cause_notes": ""});
         assert_eq!(fields(data, json!({}), other), ["fix_notes", "cause_notes"]);
+    }
+
+    #[test]
+    fn a_placeholder_the_sanitizer_dropped_is_a_miss() {
+        let data = json!({"fix_notes": "restart <hostname> now"});
+        let lost = json!({"fix_notes": "<p>restart  now</p>"});
+        assert_eq!(fields(data.clone(), json!({}), lost), ["fix_notes"]);
+        for kept in [
+            "<p>restart &lt;hostname&gt; now</p>",
+            "<div class=\"x\">restart <hostname><br/>now</div>",
+        ] {
+            let after = json!({ "fix_notes": kept });
+            assert!(fields(data.clone(), json!({}), after).is_empty(), "{kept}");
+        }
+    }
+
+    #[test]
+    fn old_notes_that_contain_the_request_are_not_a_write() {
+        let data = json!({"close_notes": "Fixed", "fix_notes": "Fixed"});
+        let old = json!({"close_notes": "Not Fixed", "fix_notes": "<p>Not Fixed</p>"});
+        assert_eq!(
+            fields(data.clone(), old.clone(), old),
+            ["close_notes", "fix_notes"]
+        );
+        // Run again with the same notes: unchanged, and equal.
+        let same = json!({"close_notes": "Fixed", "fix_notes": "<p>Fixed</p>"});
+        assert!(fields(data.clone(), same.clone(), same).is_empty());
+        // A change may add text around the request.
+        let before = json!({"close_notes": "", "fix_notes": ""});
+        let added = json!({"close_notes": "Fixed (auto)", "fix_notes": "<p>Fixed (auto)</p>"});
+        assert!(fields(data, before, added).is_empty());
     }
 
     #[test]

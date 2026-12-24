@@ -478,6 +478,8 @@ Close a problem: write state `107` (Closed), `resolution_notes` as both `fix_not
 
 **On a default instance this tool cannot close a problem.** `problem.state` and `problem.resolution_code` are read-only for the Table API, so ServiceNow saves the notes, drops the state and code, and answers `200`. The tool returns an error that lists what was and was not saved, the current state, and the fields still empty. Move the problem through its states with the form actions on the instance (Assess, Confirm, Fix, Resolve, Complete). The tool reports success only where the instance does apply the state (for example through a dictionary override or field access control that allows it).
 
+A problem whose state number is below 100 (the older problem states) is not written at all: the tool returns "Nothing was written" with the state, and the problem is closed on the instance.
+
 **Parameters:**
 ```javascript
 {
@@ -1504,7 +1506,7 @@ Retrieves full form context for a single catalog item or record producer. This i
 
 A code with no name in this table is returned as `unknown_<code>`; `type_code` is always the stored code. Variables from the item's variable sets are listed with the item's own, in form order, with the set in `variable_set`.
 
-A variable of a multi-row set (`variable_sets[].type` is `one_to_many`) also carries `multi_row_set`, the set's internal name. Do not send these variables on their own: send one `variables` entry under that name, holding a JSON array with one `{variable name: value}` object per row, as `variable_sets[].submit_as` says.
+A variable of a multi-row set (`variable_sets[].type` is `one_to_many`) also carries `multi_row_set`, the set's internal name. Do not send these variables on their own: send one `variables` entry under that name, holding a JSON array with one `{variable name: value}` object per row, as `variable_sets[].submit_as` says. A set whose type you cannot read has a `note` saying it may be a multi-row set.
 
 ---
 

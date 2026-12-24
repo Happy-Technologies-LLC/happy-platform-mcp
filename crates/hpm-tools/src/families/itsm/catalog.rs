@@ -425,6 +425,11 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
                 ("internal_name", internal_name.cloned()),
                 ("type", prop(Some(l), "variable_set.type").cloned()),
                 ("submit_as", submit_as),
+                (
+                    "note",
+                    (!truthy(prop(Some(l), "variable_set.type")))
+                        .then(|| json!("type not readable; may be a multi-row set")),
+                ),
             ])
         })
         .collect();
@@ -642,9 +647,10 @@ async fn route<S: Sn>(call: &Call<'_, S>, item_path: &str, sys_id: &str) -> Resu
     // A custom class may extend the record producer. An empty
     // `sc_cat_item_producer` list can also mean no read access, so the class is
     // tested on `sc_cat_item`, and an item not readable there is not submitted.
+    // The second query proves the user can run that test.
     for (query, route) in [
-        (producer_query(sys_id), Route::Producer),
-        (format!("sys_id={sys_id}"), Route::Order),
+        (class_query(sys_id, "sc_cat_item_producer"), Route::Producer),
+        (class_query(sys_id, "sc_cat_item"), Route::Order),
     ] {
         let rows = call
             .records("sc_cat_item", rq(query, "sys_id", "1"))
@@ -658,8 +664,9 @@ async fn route<S: Sn>(call: &Call<'_, S>, item_path: &str, sys_id: &str) -> Resu
     )))
 }
 
-fn producer_query(sys_id: &str) -> String {
-    format!("sys_id={sys_id}^sys_class_nameINSTANCEOFsc_cat_item_producer")
+/// `sys_id`, if its class is `class` or extends it.
+fn class_query(sys_id: &str, class: &str) -> String {
+    format!("sys_id={sys_id}^sys_class_nameINSTANCEOF{class}")
 }
 
 pub(super) async fn submit<S: Sn>(call: &mut Call<'_, S>, args: &Value) -> Result<String, Fail> {
@@ -1102,7 +1109,10 @@ pub(super) fn normalize(kind: Kind, args: &Value, input: &NormalizeInput<'_>) ->
                 read(
                     kind,
                     "sc_cat_item",
-                    &[&producer_query(&id), &format!("sys_id={id}")],
+                    &[
+                        &class_query(&id, "sc_cat_item_producer"),
+                        &class_query(&id, "sc_cat_item"),
+                    ],
                     all(),
                     input,
                 ),
@@ -1413,7 +1423,8 @@ mod tests {
                 {"variable_set": {"value": "s2"}, "order": "300",
                  "variable_set.type": "one_to_many", "variable_set.internal_name": "devices"},
                 {"variable_set": {"value": "s1"}, "order": "100",
-                 "variable_set.type": "one_to_one", "variable_set.internal_name": "common"}
+                 "variable_set.type": "one_to_one", "variable_set.internal_name": "common"},
+                {"variable_set": {"value": "s3"}, "order": "400"}
             ]))
             .ok(json!([
                 var("x", "1", "s2"),
@@ -1424,7 +1435,7 @@ mod tests {
             .ok(json!([]));
         let done = run_tool(Kind::CatalogGetItem, &sn, &json!({"sys_id": "i1"})).await;
         assert!(sn.calls()[3].starts_with(
-            "GET item_option_new query=variable_setINs2,s1^active=true^ORDERBYorder limit=500"
+            "GET item_option_new query=variable_setINs2,s1,s3^active=true^ORDERBYorder limit=500"
         ));
         let t = text(&done);
         let body: Value = serde_json::from_str(
@@ -1464,6 +1475,9 @@ mod tests {
                 .is_some_and(|s| s.starts_with("variables[\"devices\"] = a JSON array"))
         );
         assert!(sets[1].get("submit_as").is_none());
+        // A type that cannot be read is said so, not taken as single-row.
+        assert!(sets[0].get("note").is_none() && sets[1].get("note").is_none());
+        assert_eq!(sets[2]["note"], "type not readable; may be a multi-row set");
     }
 
     #[tokio::test]
@@ -1485,6 +1499,11 @@ mod tests {
         assert!(sn.calls()[1].starts_with(
             "GET sc_cat_item query=sys_id=abc^sys_class_nameINSTANCEOFsc_cat_item_producer "
         ));
+        assert!(
+            sn.calls()[2].starts_with(
+                "GET sc_cat_item query=sys_id=abc^sys_class_nameINSTANCEOFsc_cat_item "
+            )
+        );
 
         // Not readable: neither endpoint is tried.
         let sn = Fake::new()
@@ -1548,7 +1567,8 @@ mod tests {
         assert_eq!(body["variables"][1]["order"], 0);
         assert_eq!(
             body["variable_sets"],
-            json!([{"sys_id": "vs1", "display_value": "Set"}])
+            json!([{"sys_id": "vs1", "display_value": "Set",
+                    "note": "type not readable; may be a multi-row set"}])
         );
         assert_eq!(
             body["ui_policies"][0]["actions"],

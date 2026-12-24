@@ -344,14 +344,14 @@ pub(super) async fn run<S: Sn>(
         .await?;
     let record = first(&list, || format!("{} {number} not found", t.missing))?;
     let sys_id = tpl(prop(Some(&record), "sys_id"));
-    // Problem states 101-107 replaced 1-4; an instance on the old ones would
-    // store 107 as a state it does not have.
+    // Problem states 101-107 replaced 1-4; a record below them would take 107
+    // as a state its instance may not have.
     if kind == Kind::CloseProblem
         && let Some(state) = value(&record, "state")
         && state.parse::<u32>().is_ok_and(|n| n < 100)
     {
         return Err(Fail::Js(format!(
-            "Nothing was written: this instance does not use problem state 107 ({number} is in state {state})."
+            "Nothing was written: {number} is in state {state}, which is not one of the problem states 101-107. Close it on the instance."
         )));
     }
 
@@ -728,7 +728,9 @@ mod tests {
         .await;
         assert_eq!(done.outcome, MutationOutcome::Failed);
         assert!(
-            error(&done).contains("this instance does not use problem state 107"),
+            error(&done).contains(
+                "Nothing was written: PRB1 is in state 1, which is not one of the problem states 101-107."
+            ),
             "{}",
             error(&done)
         );

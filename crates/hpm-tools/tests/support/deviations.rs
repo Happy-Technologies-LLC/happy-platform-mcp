@@ -209,11 +209,12 @@ pub const DEVIATIONS: &[Deviation] = &[
         step: 0,
         expected: Expected::Rewritten {
             outbound: reads_variable_sets,
-            text: str::to_owned,
+            text: notes_unreadable_sets,
         },
         reason: "7.4 lists variable-set variables in form order with their set's \
-                 type, and filters UI policy actions with `ui_policyIN` (`ui_policy=IN` \
-                 is an equality test)",
+                 type (or a note that it cannot be read, as for the stub's rows), and \
+                 filters UI policy actions with `ui_policyIN` (`ui_policy=IN` is an \
+                 equality test)",
     },
     Deviation {
         golden: "SN-Catalog-Submit/basic",
@@ -287,6 +288,15 @@ const APPROVED_TEXT: &str = "\u{2705} Your approval of CHG0030001 was recorded\n
      Change Approval: approved\nState: Scheduled (-2)\nComments: golden approval\n\
      Updated: {{ISO_TIMESTAMP}}\n\nOnly your own requested approval (or one delegated \
      to you) was approved; other approvers' records were not changed.";
+
+fn notes_unreadable_sets(text: &str) -> String {
+    const NOTED: &str = "{\n      \"note\": \"type not readable; may be a multi-row set\"\n    }";
+    text.replacen(
+        "\"variable_sets\": [\n    {},\n    {},\n    {}\n  ]",
+        &format!("\"variable_sets\": [\n    {NOTED},\n    {NOTED},\n    {NOTED}\n  ]"),
+        1,
+    )
+}
 
 fn reads_variable_sets(mut out: Vec<Value>) -> Vec<Value> {
     const ADDED: [&str; 3] = ["order", "variable_set.type", "variable_set.internal_name"];
