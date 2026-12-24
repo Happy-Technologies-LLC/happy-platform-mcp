@@ -78,6 +78,7 @@ If you find this project useful, consider supporting its development. Contributi
 - **Background Script Execution** — Automated server-side script execution via `sys_trigger`
 - **Service Catalog AI-Submission** — Browse, inspect, and submit Service Catalog forms programmatically
 - **ServiceNow Docs Search** — Optional GitHub-backed docs retrieval and local SQLite FTS search over official ServiceNowDocs markdown
+- **Skills over MCP** — The 7.x server (7.4.0 and newer) serves a set of [ServiceNow skills](#skills) to clients that support the MCP Skills extension
 
 ## Quick Start
 
@@ -302,6 +303,22 @@ curl -H "Authorization: Bearer $HAPPY_MCP_API_TOKEN" http://localhost:3000/insta
 curl -i http://localhost:3000/health
 ```
 
+## Skills
+
+From 7.4.0 the server offers skills from [happy-platform-skills](https://github.com/Happy-Technologies-LLC/happy-platform-skills) through the MCP [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (`io.modelcontextprotocol/skills`): step-by-step instructions for ITSM, CMDB, catalog, development, administration, knowledge, reporting and security work with this server's tools. They are built into the server, so there is nothing to install, and reading one needs no ServiceNow instance or credential.
+
+Supported clients:
+
+- Claude Code 2.1.331 or later, in interactive sessions (not `claude -p`).
+- VS Code.
+
+With other clients, install the [`happy-platform-skills`](https://www.npmjs.com/package/happy-platform-skills) npm package instead.
+
+- The extension is offered to clients that use MCP protocol `2026-07-28`; earlier protocol versions see the same server as before.
+- Clients find skills with `skills/list` and `skills/get` and read their files with `resources/read` on `skill://<name>/SKILL.md`. `resources/list` does not list them.
+- A skill is offered only when the server registers every tool it names, so `--docs-only` mode offers only the documentation skill.
+- Set `HAPPY_MCP_SKILLS=false` (or `0`, `off`, `no`) to turn the extension off. The variable is read from the process environment, not from `.env`.
+
 ## Multi-Instance Routing
 
 Every live ServiceNow operation accepts an optional `instance` parameter, except `SN-Set-Instance`, `SN-Get-Current-Instance`, and `SN-Docs-*`. Omitting it uses the current session client's implicit target. Explicit routing is required when overlapping work may target different instances or race with `SN-Set-Instance`; concurrent calls against one stable implicit target do not require it. Explicit calls are cached by instance name, so calls to the same named instance share that client.
@@ -458,6 +475,8 @@ docs-only server must be restarted before live ServiceNow tools are enabled.
 SQLite local indexing is optional and disabled by default. Vector search is also optional; enable local indexing, set `HAPPY_DOCS_ENABLE_VECTOR=true`, and use `HAPPY_DOCS_EMBEDDING_PROVIDER=local` to build a sqlite-vec index with deterministic local embeddings. See [ServiceNow Docs Search](docs/SERVICENOW_DOCS_SEARCH.md).
 
 For docs-only deployments without ServiceNow credentials, set `HAPPY_MCP_DOCS_ONLY=true` or run `happy-platform-mcp --docs-only` (the flag keeps instance tools off even when credentials are in the environment; the server lists six tools: `SN-Register-Instance` and the five `SN-Docs-*` tools). If no config file or ServiceNow environment credentials are present, the stdio server falls back to docs-only mode automatically.
+
+`HAPPY_MCP_SKILLS=false` turns off the [skills](#skills) the server serves.
 
 ### Runtime instance selection
 

@@ -35,6 +35,7 @@ use hpm_types::tool::{
 };
 
 use crate::registration::ToolRegistry;
+use crate::skills::{self, BundledSkill, SkillFile};
 
 const WITHHELD_COMMITTED: &str = "The operation completed on ServiceNow, but its result was withheld by data protection policy. Do not retry.";
 const PARTIAL_TEXT: &str = "Some changes were committed on ServiceNow and others were not. Do not re-run the whole call; check the affected records first.";
@@ -62,6 +63,8 @@ pub struct Services {
 pub struct Dispatcher {
     tools: Vec<ToolDescriptor>,
     resources: Vec<ResourceDescriptor>,
+    /// The bundled skills whose tools are all registered.
+    skills: Vec<&'static BundledSkill>,
     services: Services,
     key: AdmissionKey,
     /// `None`: unlimited (7.1.0 behaviour).
@@ -145,9 +148,14 @@ impl Dispatcher {
     /// dispatcher's only authority to attach admission products.
     pub fn new(registry: ToolRegistry, services: Services, key: AdmissionKey) -> Self {
         let (tools, resources) = registry.into_parts();
+        let skills = skills::bundled()
+            .iter()
+            .filter(|s| s.tools.iter().all(|n| tools.iter().any(|t| t.name == n)))
+            .collect();
         Self {
             tools,
             resources,
+            skills,
             services,
             key,
             limiter: None,
@@ -167,6 +175,40 @@ impl Dispatcher {
 
     pub fn resources(&self) -> &[ResourceDescriptor] {
         &self.resources
+    }
+
+    /// Serves no skills: the protocol adapter then declares no skills extension.
+    pub fn without_skills(mut self) -> Self {
+        self.skills = Vec::new();
+        self
+    }
+
+    /// The bundled skills this server can serve, sorted by name: those whose
+    /// `tools.mcp` names are all registered.
+    pub fn skills(&self) -> &[&'static BundledSkill] {
+        &self.skills
+    }
+
+    /// The file of a served skill whose URI is exactly `uri`.
+    pub fn skill_file(&self, uri: &str) -> Option<&'static SkillFile> {
+        self.skills
+            .iter()
+            .flat_map(|s| &s.files)
+            .find(|f| f.uri == uri)
+    }
+
+    /// Whether the caller may see every file of `skill`. Same contract as
+    /// [`Self::visible_tools`].
+    pub async fn skill_visible(&self, ctx: &RequestContext, skill: &BundledSkill) -> bool {
+        if !self.services.policy.enforces() {
+            return true;
+        }
+        for f in &skill.files {
+            if !self.services.policy.visible(ctx, &f.subject).await {
+                return false;
+            }
+        }
+        true
     }
 
     /// rmcp 3.10.0 `ServerHandler::get_tool` defaults to `None`, which bypasses
@@ -243,7 +285,8 @@ impl Dispatcher {
 
     /// Steps after normalization, shared by tools and resources: script guard,
     /// authorize, admission limit, pin protection, guard input, prepare credential,
-    /// bind context.
+    /// bind context. `output` is `None` for bundled public text, which the
+    /// protector never sees: rewriting it would break its published digest.
     #[allow(clippy::too_many_arguments)]
     async fn admit(
         &self,
@@ -252,7 +295,7 @@ impl Dispatcher {
         ctx: &RequestContext,
         subject: &Subject,
         ops: Arc<OperationSet>,
-        output: OutputClass,
+        output: Option<OutputClass>,
         args: &serde_json::Value,
         need: CredentialNeed,
     ) -> Result<Admitted, Result<DispatchOutcome, ToolError>> {
@@ -330,9 +373,7 @@ impl Dispatcher {
             },
         };
 
-        let pinned = if s.protector.is_passthrough() {
-            None
-        } else {
+        let pinned = if let Some(output) = output.filter(|_| !s.protector.is_passthrough()) {
             let pinned = match s
                 .protector
                 .pin(ctx, subject.clone(), ops.clone(), output)
@@ -393,6 +434,8 @@ impl Dispatcher {
                 }
             }
             Some(pinned)
+        } else {
+            None
         };
 
         // Prepare the bound credential. ConnectRequired ⇒ nothing admitted.
@@ -537,7 +580,7 @@ impl Dispatcher {
                 ctx,
                 &subject,
                 ops.clone(),
-                tool.output,
+                Some(tool.output),
                 &args,
                 tool.credentials,
             )
@@ -654,29 +697,23 @@ impl Dispatcher {
         rendered
     }
 
-    /// `resources/read` through the same admission path (edit 9). The caller
-    /// resolves the URI against [`Self::resources`] first, and answers an
-    /// unknown one itself (SEP-2164 `-32602`).
-    pub async fn read_resource(
+    /// Admission and liveness for one read, of a resource or of a skill file.
+    async fn admit_read(
         &self,
+        site: &Site<'_>,
         ctx: &RequestContext,
-        res: &ResourceDescriptor,
-    ) -> Result<serde_json::Value, ToolError> {
-        let s = &self.services;
-        let subject = Subject::Resource(res.uri.to_owned());
-        let ops = Arc::new(OperationSet(vec![
-            Operation::new(subject.clone(), Action::Read)
-                .instance_id(ctx.instance().map(|i| i.instance_id.clone())),
-        ]));
-        let site = Site::new("").with_ops(&ops);
+        subject: &Subject,
+        ops: Arc<OperationSet>,
+        output: Option<OutputClass>,
+    ) -> Result<Admitted, ToolError> {
         let admitted = match self
             .admit(
-                &site,
+                site,
                 AdmissionKind::ResourceRead,
                 ctx,
-                &subject,
-                ops.clone(),
-                res.output,
+                subject,
+                ops,
+                output,
                 &serde_json::Value::Null,
                 // CO-5: never a credential binding, so the handler cannot reach
                 // ServiceNow (see `ResourceDescriptor`).
@@ -693,18 +730,86 @@ impl Dispatcher {
             Err(Ok(_)) => return Err(ToolError::Internal("unexpected admission outcome".into())),
             Err(Err(e)) => return Err(e),
         };
-        let actx = &admitted.ctx;
-        if !actx.is_live() {
+        if !admitted.ctx.is_live() {
             self.exceptional(
-                &site,
-                actx,
-                &subject,
+                site,
+                &admitted.ctx,
+                subject,
                 "cancelled_before_send",
                 dp_of(admitted.pinned.as_ref()),
             )
             .await;
             return Err(ToolError::Cancelled);
         }
+        Ok(admitted)
+    }
+
+    async fn audit_read(
+        &self,
+        site: &Site<'_>,
+        admitted: &Admitted,
+        ops: &OperationSet,
+        withheld: u32,
+    ) {
+        let s = &self.services;
+        if s.audit.audits_reads() {
+            let actx = &admitted.ctx;
+            let _ = s
+                .audit
+                .record_with(
+                    AuditEvent::Read {
+                        call_id: actx.call_id().clone(),
+                        principal: actx.principal().clone(),
+                        ops: summaries(ops),
+                        withheld,
+                    },
+                    site.aux(actx, dp_of(admitted.pinned.as_ref())),
+                )
+                .await;
+        }
+    }
+
+    fn read_ops(ctx: &RequestContext, subject: Subject) -> Arc<OperationSet> {
+        Arc::new(OperationSet(vec![
+            Operation::new(subject, Action::Read)
+                .instance_id(ctx.instance().map(|i| i.instance_id.clone())),
+        ]))
+    }
+
+    /// `resources/read` of a skill file: policy, admission limit and audit as for
+    /// any resource. The bytes are bundled public text, so the protector never
+    /// sees them and no instance is involved; the caller serves `file` itself and
+    /// holds the permit until it has.
+    pub async fn read_skill_file(
+        &self,
+        ctx: &RequestContext,
+        file: &SkillFile,
+    ) -> Result<AdmissionPermit, ToolError> {
+        let ops = Self::read_ops(ctx, file.subject.clone());
+        let site = Site::new("").with_ops(&ops);
+        let admitted = self
+            .admit_read(&site, ctx, &file.subject, ops.clone(), None)
+            .await?;
+        self.audit_read(&site, &admitted, &ops, 0).await;
+        Ok(admitted._permit)
+    }
+
+    /// `resources/read` through the same admission path (edit 9). The caller
+    /// resolves the URI against [`Self::resources`] first, and answers an
+    /// unknown one itself (SEP-2164 `-32602`).
+    pub async fn read_resource(
+        &self,
+        ctx: &RequestContext,
+        res: &ResourceDescriptor,
+    ) -> Result<serde_json::Value, ToolError> {
+        let s = &self.services;
+        let subject = Subject::Resource(res.uri.to_owned());
+        let ops = Self::read_ops(ctx, subject.clone());
+        let site = Site::new("").with_ops(&ops);
+        let admitted = self
+            .admit_read(&site, ctx, &subject, ops.clone(), Some(res.output))
+            .await?;
+        let actx = &admitted.ctx;
         let (body, withheld) = match (res.handler.read(actx).await, &admitted.pinned) {
             (Ok(b), None) => (b, 0),
             (Ok(b), Some(p)) => match s.protector.protect_resource(p, b).await {
@@ -736,20 +841,7 @@ impl Dispatcher {
                 });
             }
         };
-        if s.audit.audits_reads() {
-            let _ = s
-                .audit
-                .record_with(
-                    AuditEvent::Read {
-                        call_id: actx.call_id().clone(),
-                        principal: actx.principal().clone(),
-                        ops: summaries(&ops),
-                        withheld,
-                    },
-                    site.aux(actx, dp_of(admitted.pinned.as_ref())),
-                )
-                .await;
-        }
+        self.audit_read(&site, &admitted, &ops, withheld).await;
         Ok(body)
     }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (7.4.0)
+
+### Added
+
+- Skills over MCP (the `io.modelcontextprotocol/skills` extension, SEP-2640) for protocol `2026-07-28`: `skills/list`, `skills/get` and `resources/read` of `skill://<name>/...` serve skills from `happy-platform-skills`, built into the binaries. A skill is offered only when every tool it names is registered. Claude Code 2.1.331 or later loads them in interactive sessions (not `claude -p`), as does VS Code; other clients use the `happy-platform-skills` npm package. `HAPPY_MCP_SKILLS=false` turns them off. Earlier protocol versions and `resources/list` are unchanged.
+- For embedders: each skill file is the policy subject `skill://<name>/<file>` with the `Read` action. `skills/list` shows a skill only when the caller may see all its files, a skill the caller may not see answers `skills/get` like an unknown one, and `resources/read` goes through admission, limits and audit. Skill content is static and is not passed to the `DataProtector`. New API: `hpm_tools::skills`, and `Dispatcher::{skills, skill_file, skill_visible, read_skill_file, without_skills}`.
+
 ## 7.3.1 - 2026-12-23 (npm `next` first; `latest` moves when promoted)
 
 7.3.0 was tagged but never published to npm, so this is the first published release with the 7.3.0 changes below. It is also the first release on npm, Docker and Homebrew whose macOS and Windows binaries are code-signed.

@@ -2,3 +2,5 @@
 *.rs text eol=lf
 # Fixtures are compared byte for byte and pinned by sha256: never convert line endings.
 fixtures/** -text
+# Embedded skills: their listed digests describe these exact bytes.
+crates/hpm-tools/skills/** -text

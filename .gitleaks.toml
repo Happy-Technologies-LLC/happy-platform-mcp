@@ -37,6 +37,14 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Placeholder API key in a curl example of a vendored skill"
+targetRules = ["curl-auth-header"]
+condition = "AND"
+regexTarget = "match"
+paths = ['''^crates/hpm-tools/skills/''']
+regexes = ['''X-API-Key: your-api-key-here''']
+
+[[allowlists]]
 description = "Regex assertion in the repository-secrets regression test that forbids literal exports"
 targetRules = ["servicenow-env-credential"]
 condition = "AND"

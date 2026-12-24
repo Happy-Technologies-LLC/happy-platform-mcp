@@ -35,6 +35,9 @@ jobs:
       - name: Run tests
         run: npm test
 
+      - name: Check the vendored skills
+        run: node scripts/sync-skills.mjs --check
+
   security-audit:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45

@@ -22,6 +22,7 @@ scripts/*
 !scripts/extract-table-metadata.js
 !scripts/compat/
 !scripts/golden/
+!scripts/sync-skills.mjs
 
 # Logs
 logs/

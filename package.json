@@ -55,7 +55,8 @@
   ],
   "devDependencies": {
     "@types/jest": "^30.0.0",
-    "jest": "^30.4.2"
+    "jest": "^30.4.2",
+    "yaml": "^2.9.1"
   },
   "engines": {
     "node": ">=20"
