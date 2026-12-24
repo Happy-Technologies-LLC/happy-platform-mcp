@@ -98,6 +98,12 @@ impl Sn for Fake {
     async fn update(&self, table: &str, sys_id: &str, data: &Value) -> Result<Value, ClientError> {
         self.answer(format!("PUT {table}/{sys_id} {}", json_stringify(data)))
     }
+    async fn get(&self, path: &str) -> Result<Value, ClientError> {
+        self.answer(format!("GET {path}"))
+    }
+    async fn patch(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
+        self.answer(format!("PATCH {path} {}", json_stringify(body)))
+    }
     async fn post(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
         self.answer(format!("POST {path} {}", json_stringify(body)))
     }

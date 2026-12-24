@@ -5,6 +5,14 @@
 ### Fixed
 
 - `order_by` now sorts. `SN-Query-Table`, `SN-Natural-Language-Search`, the `SN-List-*` tools and `SN-List-Update-Sets` sent it as `sysparm_order_by`, which the Table API does not have, so results came back unsorted; it is now sent as `ORDERBY` / `ORDERBYDESC` conditions at the end of `sysparm_query`. It takes comma-separated field names or dot-walks (lowercase letters, digits, `_`, `.`), each optionally prefixed with `-`; any other value is refused with `-32602` before a request is sent. A sort the query itself holds stays ahead of `order_by` (see [API reference](docs/API_REFERENCE.md#sorting-with-order_by)). The schema example `created_on` is now `sys_created_on`.
+- The incident, change and problem write tools (`SN-Add-Comment`, `SN-Add-Work-Notes`, `SN-Add-Change-Comment`, `SN-Add-Problem-Comment`, `SN-Assign-Incident`, `SN-Assign-Change`, `SN-Resolve-Incident`, `SN-Close-Incident`, `SN-Close-Problem`) report success only when the record returned by the write shows the change. A value ServiceNow drops is now an error that names it, what was saved and the current state.
+- `SN-Close-Problem` no longer reports a problem as closed when it stayed open. It writes state `107` with `fix_notes` and `close_notes` (instead of the nonexistent state `3` and `resolution_notes` field) and accepts `cause_notes`; on a default instance, where the Table API cannot write `problem.state` or `problem.resolution_code`, it says so.
+- `SN-Approve-Change` approves the caller's own requested approval through the Change Management API instead of writing `change_request.approval` while leaving every approval record pending.
+- `SN-Create-Incident` warns about each requested value the created record does not have.
+- `SN-Catalog-Submit` sends record producers to `submit_producer` (`order_now` created their record and then answered `500`) and refuses other item types that cannot be ordered.
+- `SN-Catalog-Submit` sends `requested_for` as `sysparm_requested_for`, so the order is no longer placed for the caller; an unknown user is refused.
+- `SN-Catalog-Get-Item` includes the variables of the item's variable sets.
+- `SN-Catalog-Get-Item` names variable types as the instance's `question.type` choices do (for example `7` is `checkbox`, not `date`; `8` is `reference`, not `date_time`).
 
 ## 7.3.1 - 2026-12-23 (npm `next` first; `latest` moves when promoted)
 

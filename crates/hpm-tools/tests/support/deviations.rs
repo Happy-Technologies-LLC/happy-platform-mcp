@@ -6,7 +6,9 @@
 //! response and outbound requests. Every other step of the golden, and every
 //! other golden, is compared exactly.
 
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use super::stub_sn::sys_id;
 
 /// What 7.0 must do instead of the recorded 6.2.0 behavior.
 #[derive(Debug, Clone, Copy)]
@@ -38,6 +40,14 @@ pub enum Expected {
         requests: usize,
         then: &'static [&'static str],
         contains: &'static str,
+    },
+    /// The recorded step with two documented edits: `outbound` turns the
+    /// recorded requests into the ones 7.4 sends, and `text` turns the recorded
+    /// result text into the one it answers. Everything else (`isError`, files,
+    /// notifications) is compared as recorded.
+    Rewritten {
+        outbound: fn(Vec<Value>) -> Vec<Value>,
+        text: fn(&str) -> String,
     },
 }
 
@@ -124,7 +134,236 @@ pub const DEVIATIONS: &[Deviation] = &[
         reason: "the Table API has no sysparm_order_by, so 6.2.0's `order_by` did not sort; \
                  7.4 sends it as ORDERBY in sysparm_query",
     },
+    Deviation {
+        golden: "SN-Add-Change-Comment/basic",
+        step: 0,
+        expected: DISPLAY_VALUE_WRITE,
+        reason: DISPLAY_VALUE_REASON,
+    },
+    Deviation {
+        golden: "SN-Add-Comment/basic",
+        step: 0,
+        expected: DISPLAY_VALUE_WRITE,
+        reason: DISPLAY_VALUE_REASON,
+    },
+    Deviation {
+        golden: "SN-Add-Problem-Comment/basic",
+        step: 0,
+        expected: DISPLAY_VALUE_WRITE,
+        reason: DISPLAY_VALUE_REASON,
+    },
+    Deviation {
+        golden: "SN-Add-Work-Notes/basic",
+        step: 0,
+        expected: DISPLAY_VALUE_WRITE,
+        reason: DISPLAY_VALUE_REASON,
+    },
+    Deviation {
+        golden: "SN-Assign-Change/basic",
+        step: 0,
+        expected: DISPLAY_VALUE_WRITE,
+        reason: DISPLAY_VALUE_REASON,
+    },
+    Deviation {
+        golden: "SN-Assign-Incident/user-and-group",
+        step: 0,
+        expected: DISPLAY_VALUE_WRITE,
+        reason: DISPLAY_VALUE_REASON,
+    },
+    Deviation {
+        golden: "SN-Close-Incident/basic",
+        step: 0,
+        expected: DISPLAY_VALUE_WRITE,
+        reason: DISPLAY_VALUE_REASON,
+    },
+    Deviation {
+        golden: "SN-Resolve-Incident/basic",
+        step: 0,
+        expected: DISPLAY_VALUE_WRITE,
+        reason: DISPLAY_VALUE_REASON,
+    },
+    Deviation {
+        golden: "SN-Close-Problem/basic",
+        step: 0,
+        expected: Expected::Rewritten {
+            outbound: closes_the_problem,
+            text: |t| t.replace("State: Resolved/Closed (3)", "State: Closed (107)"),
+        },
+        reason: "6.2.0 sent state 3 and resolution_notes, which `problem` does not have: \
+                 the problem stayed open while the text said closed; 7.4 sends 107 \
+                 (Closed) with fix_notes and close_notes and reads the result",
+    },
+    Deviation {
+        golden: "SN-Approve-Change/basic",
+        step: 0,
+        expected: Expected::Rewritten {
+            outbound: approves_own_record,
+            text: |_| APPROVED_TEXT.to_owned(),
+        },
+        reason: "6.2.0 wrote change_request.approval and no approval record; 7.4 \
+                 approves the caller's own requested approval through the Change \
+                 Management API",
+    },
+    Deviation {
+        golden: "SN-Catalog-Get-Item/basic",
+        step: 0,
+        expected: Expected::Rewritten {
+            outbound: reads_variable_set_order,
+            text: str::to_owned,
+        },
+        reason: "7.4 lists variable-set variables in form order, which needs \
+                 io_set_item.order",
+    },
+    Deviation {
+        golden: "SN-Catalog-Submit/basic",
+        step: 0,
+        expected: Expected::Rewritten {
+            outbound: orders_for_the_requester,
+            text: |t| {
+                let lines = format!(
+                    "REQ0010001\nRequested For: Golden User ({})\n",
+                    sys_id("arg", 31)
+                );
+                t.replacen("REQ0010001\n", &lines, 1)
+            },
+        },
+        reason: "6.2.0 sent requested_for, which order_now ignores (the order was the \
+                 caller's); 7.4 reads the item type, sends sysparm_requested_for and \
+                 reads the request back",
+    },
+    Deviation {
+        golden: "SN-Catalog-Submit/http-400",
+        step: 0,
+        expected: Expected::Rewritten {
+            outbound: reads_the_item_first,
+            text: str::to_owned,
+        },
+        reason: "7.4 reads the item type first: a record producer must not be sent to \
+                 order_now",
+    },
 ];
+
+const DISPLAY_VALUE_WRITE: Expected = Expected::Rewritten {
+    outbound: asks_for_display_values,
+    text: str::to_owned,
+};
+const DISPLAY_VALUE_REASON: &str = "7.4: a write is judged by the record ServiceNow returns for it, so it asks \
+     for display values (`sysparm_display_value=all`); 200 alone never means applied";
+
+/// The last recorded request (the write) with `sysparm_display_value=all`.
+fn asks_for_display_values(mut out: Vec<Value>) -> Vec<Value> {
+    if let Some(write) = out.last_mut() {
+        write["query"] = json!([["sysparm_display_value", "all"]]);
+        write["rawQuery"] = json!("sysparm_display_value=all");
+    }
+    out
+}
+
+fn closes_the_problem(out: Vec<Value>) -> Vec<Value> {
+    let mut out = asks_for_display_values(out);
+    if let Some(write) = out.last_mut() {
+        write["body"] = json!({"state": 107, "resolution_code": "Fix applied",
+            "fix_notes": "golden problem resolution", "close_notes": "golden problem resolution"});
+    }
+    out
+}
+
+fn approves_own_record(mut out: Vec<Value>) -> Vec<Value> {
+    if let Some(write) = out.last_mut() {
+        let path = write["path"]
+            .as_str()
+            .unwrap_or_default()
+            .replace("/api/now/table/change_request/", "/api/sn_chg_rest/change/");
+        write["method"] = json!("PATCH");
+        write["path"] = json!(format!("{path}/approvals"));
+        write["body"] = json!({"state": "approved", "comments": write["body"]["comments"]});
+    }
+    out
+}
+
+const APPROVED_TEXT: &str = "\u{2705} Your approval of CHG0030001 was recorded\n\n\
+     Change Request: CHG0030001\nsys_id: e0624e2745e0f5aaaa1fa36d29956fc2\n\
+     Change Approval: approved\nState: Scheduled (-2)\nComments: golden approval\n\
+     Updated: {{ISO_TIMESTAMP}}\n\nOnly your own requested approval (or one delegated \
+     to you) was approved; other approvers' records were not changed.";
+
+fn reads_variable_set_order(mut out: Vec<Value>) -> Vec<Value> {
+    for request in &mut out {
+        if request["path"] != "/api/now/table/io_set_item" {
+            continue;
+        }
+        let raw = request["rawQuery"].as_str().unwrap_or_default();
+        request["rawQuery"] = json!(format!("{raw}%2Corder"));
+        for pair in request["query"].as_array_mut().into_iter().flatten() {
+            if pair[0] == "sysparm_fields" {
+                pair[1] = json!(format!("{},order", pair[1].as_str().unwrap_or_default()));
+            }
+        }
+    }
+    out
+}
+
+/// A `GET` with the credentials of `like`; `query` values hold only `=`, `^`
+/// and `,` among the characters that are percent-encoded.
+fn get(like: &Value, path: &str, query: &[(&str, String)]) -> Value {
+    let encode = |v: &str| {
+        v.replace('=', "%3D")
+            .replace('^', "%5E")
+            .replace(',', "%2C")
+    };
+    let raw: Vec<String> = query
+        .iter()
+        .map(|(k, v)| format!("{k}={}", encode(v)))
+        .collect();
+    let pairs: Vec<Value> = query.iter().map(|(k, v)| json!([k, v])).collect();
+    json!({"target": like["target"], "method": "GET", "path": path, "body": null,
+        "rawQuery": raw.join("&"), "query": pairs, "credentials": like["credentials"]})
+}
+
+/// `GET` of the catalog item whose `order_now` is `order`.
+fn item_read(order: &Value) -> Value {
+    let path = order["path"].as_str().unwrap_or_default();
+    get(order, path.trim_end_matches("/order_now"), &[])
+}
+
+fn reads_the_item_first(mut out: Vec<Value>) -> Vec<Value> {
+    if let Some(order) = out.first() {
+        out.insert(0, item_read(order));
+    }
+    out
+}
+
+fn orders_for_the_requester(out: Vec<Value>) -> Vec<Value> {
+    let Some(mut order) = out.into_iter().next() else {
+        return Vec::new();
+    };
+    let user = order["body"]["requested_for"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    if let Some(body) = order["body"].as_object_mut() {
+        body.remove("requested_for");
+        body.insert("sysparm_requested_for".to_owned(), json!(user));
+    }
+    let lookup = get(
+        &order,
+        "/api/now/table/sys_user",
+        &[
+            ("sysparm_query", format!("user_name={user}^ORsys_id={user}")),
+            ("sysparm_limit", "1".to_owned()),
+            ("sysparm_fields", "sys_id,name,user_name".to_owned()),
+        ],
+    );
+    let read_back = get(
+        &order,
+        &format!("/api/now/table/sc_request/{}", sys_id("request", 1)),
+        &[
+            ("sysparm_fields", "requested_for".to_owned()),
+            ("sysparm_display_value", "all".to_owned()),
+        ],
+    );
+    vec![item_read(&order), lookup, order, read_back]
+}
 
 pub fn lookup(golden: &str, step: usize) -> Option<&'static Deviation> {
     DEVIATIONS
@@ -271,10 +510,7 @@ impl Expected {
                     })
                     .collect();
                 let pref = "/api/now/table/sys_user_preference";
-                let read_back = format!(
-                    "{pref}/{}",
-                    super::stub_sn::sys_id("sys_user_preference", 1)
-                );
+                let read_back = format!("{pref}/{}", sys_id("sys_user_preference", 1));
                 if outbound.get(..sent) != Some(want_outbound)
                     || tail
                         != [
@@ -319,6 +555,30 @@ impl Expected {
                 for field in ["response", "notifications", "files"] {
                     if got[field] != want[field] {
                         problems.push(format!("{field} differs: got {}", got[field]));
+                    }
+                }
+            }
+            Self::Rewritten {
+                outbound: rewrite,
+                text,
+            } => {
+                let expected = rewrite(want_outbound.to_vec());
+                if outbound != expected {
+                    problems.push(format!(
+                        "outbound differs: got {outbound:?}, want {expected:?}"
+                    ));
+                }
+                let mut response = want["response"].clone();
+                if let Some(recorded) = single_text(&want["response"]) {
+                    response["result"]["content"][0]["text"] = json!(text(recorded));
+                }
+                for (field, expected) in [
+                    ("response", &response),
+                    ("files", &want["files"]),
+                    ("notifications", &want["notifications"]),
+                ] {
+                    if &got[field] != expected {
+                        problems.push(format!("{field}: got {}, want {expected}", got[field]));
                     }
                 }
             }

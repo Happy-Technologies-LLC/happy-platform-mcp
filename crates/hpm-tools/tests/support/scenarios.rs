@@ -217,6 +217,16 @@ fn ref_registry(e: &Endpoints) -> Value {
 
 /// Scenario setup for golden id `<tool>/<case>`. Unknown ids get the defaults
 /// (default routes, env credentials).
+/// The catalog API's item read: an orderable `sc_cat_item`.
+fn catalog_item_answer(req: &Described) -> Option<Answer> {
+    (req.method == "GET" && req.path.starts_with("/api/sn_sc/servicecatalog/items/")).then(|| {
+        json_answer(
+            200,
+            json!({"result": {"type": "catalog_item", "sys_class_name": "sc_cat_item"}}),
+        )
+    })
+}
+
 pub fn scenario(id: &str) -> Scenario {
     let mut s = Scenario::default();
     match id {
@@ -353,6 +363,22 @@ pub fn scenario(id: &str) -> Scenario {
         }
         "SN-Catalog-Submit/basic" => {
             s.stub = Some(routes(|req, _| {
+                // 7.4 reads the item type, the requester and the request.
+                if let Some(answer) = catalog_item_answer(req) {
+                    return Some(answer);
+                }
+                if req.method == "GET" && req.path == "/api/now/table/sys_user" {
+                    return Some(json_answer(
+                        200,
+                        json!({"result": [{"sys_id": u(31), "name": "Golden User"}]}),
+                    ));
+                }
+                if req.method == "GET" && req.path.starts_with("/api/now/table/sc_request/") {
+                    return Some(json_answer(
+                        200,
+                        json!({"result": {"requested_for": {"value": u(31), "display_value": "Golden User"}}}),
+                    ));
+                }
                 (req.method == "POST" && req.path.ends_with("/order_now")).then(|| {
                     json_answer(
                         200,
@@ -361,8 +387,23 @@ pub fn scenario(id: &str) -> Scenario {
                 })
             }));
         }
+        "SN-Approve-Change/basic" => {
+            s.stub = Some(routes(|req, _| {
+                (req.method == "PATCH" && req.path.ends_with("/approvals")).then(|| {
+                    json_answer(
+                        200,
+                        json!({"result": {
+                            "approval": {"value": "approved", "display_value": "Approved"},
+                            "state": {"value": "-2", "display_value": "Scheduled"}}}),
+                    )
+                })
+            }));
+        }
         "SN-Catalog-Submit/http-400" => {
             s.stub = Some(routes(|req, _| {
+                if let Some(answer) = catalog_item_answer(req) {
+                    return Some(answer);
+                }
                 (req.method == "POST" && req.path.ends_with("/order_now"))
                     .then(|| json_answer(400, error_body("Mandatory variables missing", "golden")))
             }));

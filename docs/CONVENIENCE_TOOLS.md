@@ -212,7 +212,7 @@ SN-Assign-Change({
 ---
 
 ### SN-Approve-Change
-Approve a change request.
+Approve your own pending approval of a change request, through the Change Management API. It does not write `change_request.approval` or touch another approver's record; with no pending approval of yours the call fails and nothing changes.
 
 **Parameters:**
 - `change_number` (required): Change request number (e.g., "CHG0012345")
@@ -229,7 +229,7 @@ SN-Approve-Change({
 
 **Returns:**
 - Change request number and sys_id
-- Approval status (approved)
+- The change's current approval and state (not necessarily approved: other approvals may be pending)
 - Approval comments (if provided)
 - Timestamp of update
 - Confirmation message
@@ -268,7 +268,8 @@ Close a problem with resolution information.
 **Parameters:**
 - `problem_number` (required): Problem number (e.g., "PRB0012345")
 - `resolution_notes` (required): Resolution notes
-- `resolution_code` (optional): Resolution code
+- `resolution_code` (optional): `fix_applied`, `risk_accepted`, `duplicate` or `canceled`
+- `cause_notes` (optional): Cause notes
 - `instance` (optional): Instance name
 
 **Example:**
@@ -276,15 +277,15 @@ Close a problem with resolution information.
 SN-Close-Problem({
   problem_number: "PRB0012345",
   resolution_notes: "Memory leak fixed in application version 2.1",
-  resolution_code: "Permanent Fix"
+  resolution_code: "fix_applied"
 })
 ```
 
-**State Change:** Sets state to 3 (Resolved/Closed)
+**State Change:** Writes state 107 (Closed). On a default instance the Table API cannot write `problem.state`, so the tool returns an error saying what was saved; see [API Reference](API_REFERENCE.md#sn-close-problem).
 
 **Returns:**
 - Problem number and sys_id
-- State value (3)
+- State, as read back from the record
 - Resolution notes
 - Resolution code (if provided)
 - Timestamp of update
@@ -520,7 +521,7 @@ SN-Add-Problem-Comment({
 SN-Close-Problem({
   problem_number: "PRB0012345",
   resolution_notes: "Upgraded to v2.0 with memory leak fix",
-  resolution_code: "Permanent Fix"
+  resolution_code: "fix_applied"
 })
 ```
 

@@ -84,7 +84,7 @@ pub(super) const TOOLS: &[(&str, &str, &str)] = &[
     ),
     (
         "SN-Approve-Change",
-        "Approve a change request.",
+        "Approve your own pending approval of a change request: the sysapproval_approver record in state requested for the authenticated user (or delegated to that user), through the Change Management API. It never changes another user's approval and does not write change_request.approval, so the change stays unapproved until the platform has every required approval. Fails when you have no pending approval.",
         r#"{"properties":{"approval_comments":{"description":"Comments for the approval (optional)","type":"string"},"change_number":{"description":"Change request number (e.g., \"CHG0012345\") (required)","type":"string"},"instance":{"description":"Configured ServiceNow instance name. Optional; uses the current instance when omitted.","type":"string"}},"required":["change_number"],"type":"object"}"#,
     ),
     (
@@ -94,8 +94,8 @@ pub(super) const TOOLS: &[(&str, &str, &str)] = &[
     ),
     (
         "SN-Close-Problem",
-        "Close a problem with resolution information.",
-        r#"{"properties":{"instance":{"description":"Configured ServiceNow instance name. Optional; uses the current instance when omitted.","type":"string"},"problem_number":{"description":"Problem number (e.g., \"PRB0012345\") (required)","type":"string"},"resolution_code":{"description":"Resolution code (optional)","type":"string"},"resolution_notes":{"description":"Resolution notes (required)","type":"string"}},"required":["problem_number","resolution_notes"],"type":"object"}"#,
+        "Close a problem (state 107) with resolution notes (saved as fix_notes and close_notes). Reports what ServiceNow did not apply: on a default instance the Table API cannot write problem.state or problem.resolution_code, so the problem stays open and the result is an error that lists what was and was not saved.",
+        r#"{"properties":{"cause_notes":{"description":"Cause notes (optional)","type":"string"},"instance":{"description":"Configured ServiceNow instance name. Optional; uses the current instance when omitted.","type":"string"},"problem_number":{"description":"Problem number (e.g., \"PRB0012345\") (required)","type":"string"},"resolution_code":{"description":"Resolution code value: fix_applied, risk_accepted, duplicate or canceled (optional)","type":"string"},"resolution_notes":{"description":"Resolution notes (required)","type":"string"}},"required":["problem_number","resolution_notes"],"type":"object"}"#,
     ),
     (
         "SN-Catalog-Get-Item",
@@ -110,7 +110,7 @@ pub(super) const TOOLS: &[(&str, &str, &str)] = &[
     (
         "SN-Catalog-Submit",
         "Submit a Service Catalog form (catalog item or record producer). Provide the catalog item sys_id and a map of variable names to values. Use SN-Catalog-Get-Item first to discover required variables, their types, and valid choices. Returns the resulting request/task numbers.",
-        r#"{"properties":{"instance":{"description":"Configured ServiceNow instance name. Optional; uses the current instance when omitted.","type":"string"},"quantity":{"default":1,"description":"Quantity to order (default: 1)","type":"integer"},"requested_for":{"description":"User sys_id or username to request on behalf of (optional, defaults to authenticated user)","type":"string"},"sys_id":{"description":"Catalog item or record producer sys_id (required)","type":"string"},"variables":{"additionalProperties":true,"description":"Map of variable name to value, e.g. { \"requested_for\": \"jsmith\", \"justification\": \"Need access for project X\" } (required)","type":"object"}},"required":["sys_id","variables"],"type":"object"}"#,
+        r#"{"properties":{"instance":{"description":"Configured ServiceNow instance name. Optional; uses the current instance when omitted.","type":"string"},"quantity":{"default":1,"description":"Quantity to order (default: 1)","type":"integer"},"requested_for":{"description":"User sys_id or username to order on behalf of (optional, defaults to authenticated user). Orderable catalog items only; record producers reject it.","type":"string"},"sys_id":{"description":"Catalog item or record producer sys_id (required)","type":"string"},"variables":{"additionalProperties":true,"description":"Map of variable name to value, e.g. { \"requested_for\": \"jsmith\", \"justification\": \"Need access for project X\" } (required)","type":"object"}},"required":["sys_id","variables"],"type":"object"}"#,
     ),
     (
         "SN-Catalog-Get-Categories",
