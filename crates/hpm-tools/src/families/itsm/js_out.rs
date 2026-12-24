@@ -126,12 +126,12 @@ pub(super) fn length(v: &Value) -> String {
     }
 }
 
-/// `sysparm_order_by` / comma-separated field list.
+/// A comma-separated field list.
 pub(super) fn field_list(v: Option<&Value>) -> Vec<String> {
     param(v)
         .map(|s| {
             s.split(',')
-                .map(|f| f.trim().trim_start_matches('-').to_owned())
+                .map(|f| f.trim().to_owned())
                 .filter(|f| !f.is_empty())
                 .collect()
         })

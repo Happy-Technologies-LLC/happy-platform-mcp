@@ -26,6 +26,10 @@ pub enum Expected {
     /// value, and a `GET` of the created row by its sys_id as the read-back; and a successful result that says the scope was saved as that
     /// preference.
     RecordedThenPreferenceWrite,
+    /// The recorded response and requests, except that the recorded
+    /// `sysparm_order_by` (which the Table API ignores) is sent as the `order`
+    /// condition at the end of `sysparm_query`.
+    RecordedWithOrderInQuery { order: &'static str },
     /// Exactly the first `requests` recorded outbound requests (the golden must
     /// record more than `requests`), then only cookie-session `GET` requests to
     /// the `then` paths (in order), no written files, then an `isError: true`
@@ -102,12 +106,55 @@ pub const DEVIATIONS: &[Deviation] = &[
                  ends the cookie session it opened, and names the opt-in instead of \
                  inserting a sys_trigger",
     },
+    Deviation {
+        golden: "SN-Query-Table/basic",
+        step: 0,
+        expected: Expected::RecordedWithOrderInQuery {
+            order: "ORDERBYDESCsys_created_on",
+        },
+        reason: "the Table API has no sysparm_order_by, so 6.2.0's `order_by` did not sort; \
+                 7.4 sends it as ORDERBY in sysparm_query",
+    },
+    Deviation {
+        golden: "SN-List-Incidents/filters",
+        step: 0,
+        expected: Expected::RecordedWithOrderInQuery {
+            order: "ORDERBYDESCsys_updated_on",
+        },
+        reason: "the Table API has no sysparm_order_by, so 6.2.0's `order_by` did not sort; \
+                 7.4 sends it as ORDERBY in sysparm_query",
+    },
 ];
 
 pub fn lookup(golden: &str, step: usize) -> Option<&'static Deviation> {
     DEVIATIONS
         .iter()
         .find(|d| d.golden == golden && d.step == step)
+}
+
+/// A recorded Table API request as 7.4 sends it: no `sysparm_order_by`, and
+/// `order` as the last condition of `sysparm_query`.
+fn order_in_query(mut request: Value, order: &str) -> Value {
+    if let Some(pairs) = request["query"].as_array_mut() {
+        pairs.retain(|p| p[0] != "sysparm_order_by");
+        for p in pairs.iter_mut().filter(|p| p[0] == "sysparm_query") {
+            p[1] = format!("{}^{order}", p[1].as_str().unwrap_or_default()).into();
+        }
+    }
+    let raw = request["rawQuery"].as_str().unwrap_or_default();
+    let raw: Vec<String> = raw
+        .split('&')
+        .filter(|p| !p.starts_with("sysparm_order_by="))
+        .map(|p| {
+            if p.starts_with("sysparm_query=") {
+                format!("{p}%5E{order}")
+            } else {
+                p.to_owned()
+            }
+        })
+        .collect();
+    request["rawQuery"] = raw.join("&").into();
+    request
 }
 
 /// What `batch_create` writes between the recorded sentence and its JSON report.
@@ -257,6 +304,22 @@ impl Expected {
                         "expected a success text naming the saved apps.current_app preference, got {}",
                         got["response"]
                     ));
+                }
+            }
+            Self::RecordedWithOrderInQuery { order } => {
+                let expected: Vec<Value> = want_outbound
+                    .iter()
+                    .map(|r| order_in_query(r.clone(), order))
+                    .collect();
+                if outbound != expected {
+                    problems.push(format!(
+                        "outbound differs: got {outbound:?}, want {expected:?}"
+                    ));
+                }
+                for field in ["response", "notifications", "files"] {
+                    if got[field] != want[field] {
+                        problems.push(format!("{field} differs: got {}", got[field]));
+                    }
                 }
             }
             Self::OutboundPrefixThenErrorText {

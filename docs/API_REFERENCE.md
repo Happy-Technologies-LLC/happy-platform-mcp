@@ -93,7 +93,7 @@ Query records from any table with advanced filtering.
   "fields": "number,short_description", // Optional: Comma-separated fields
   "limit": 25,                     // Optional: Max records (default: 25)
   "offset": 0,                     // Optional: Skip records for pagination
-  "order_by": "sys_created_on",    // Optional: Sort field (prefix with - for desc)
+  "order_by": "sys_created_on",    // Optional: Sort fields (see "Sorting with order_by")
   "instance": "prod"               // Optional: Target instance (uses the session's implicit target if omitted)
 }
 ```
@@ -110,6 +110,17 @@ await client.callTool({
   }
 });
 ```
+
+#### Sorting with `order_by`
+
+Applies to `SN-Query-Table`, `SN-Natural-Language-Search`, the `SN-List-*` tools and `SN-List-Update-Sets`.
+
+- One or more field names or dot-walks, comma-separated, each optionally prefixed with `-` for descending: `"-priority,number"`, `"assigned_to.name"`. A field name is lowercase letters, digits and `_`. Any other value is refused before a request is sent.
+- The Table API has no sort parameter, so the server appends `^ORDERBY<field>` or `^ORDERBYDESC<field>` to the encoded query, after its conditions (including `^NQ` parts). ServiceNow sorts the whole result.
+- If `query` already has an `ORDERBY`, that stays the first sort key and `order_by` only breaks ties. If both name the same field, the direction from `order_by` applies.
+- ServiceNow ignores a sort on a field the table does not have, without an error.
+
+`SN-Aggregate` has its own `order_by` for groups (`COUNT^DESC`), sent to the Aggregate API.
 
 ---
 

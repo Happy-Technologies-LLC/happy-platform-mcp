@@ -14,7 +14,7 @@ use crate::logic::bulk_limits::{
     MAX_TABLE_NAME_LENGTH, assert_sys_id, assert_table_name, resolve_batch_placeholders,
     validate_batch_create_operations, validate_batch_updates,
 };
-use crate::logic::encoded_query::analyze_query;
+use crate::logic::encoded_query::{add_order_by_fields, analyze_query};
 use crate::logic::nl::parse_natural_language_value;
 
 fn csv(value: Option<&Value>) -> Vec<String> {
@@ -27,15 +27,6 @@ fn csv(value: Option<&Value>) -> Vec<String> {
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
-}
-
-fn order_field(value: Option<&Value>) -> Vec<String> {
-    value
-        .and_then(Value::as_str)
-        .map(|s| s.trim_start_matches('-').trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| vec![s.to_owned()])
         .unwrap_or_default()
 }
 
@@ -123,20 +114,16 @@ fn read_query(
     fields: Option<&Value>,
     order_by: Option<&Value>,
     input: &NormalizeInput<'_>,
-) -> Operation {
+) -> Result<Operation, ToolError> {
     let info = query.map(analyze_query).unwrap_or_default();
     let mut ordering = info.ordering_fields;
-    for f in order_field(order_by) {
-        if !ordering.contains(&f) {
-            ordering.push(f);
-        }
-    }
-    base(tool, Action::Read, input)
+    add_order_by_fields(&mut ordering, order_by)?;
+    Ok(base(tool, Action::Read, input)
         .on_table(table, input.classification)
         .returned_fields(csv(fields))
         .predicate_fields(info.predicate_fields)
         .ordering_fields(ordering)
-        .query_script_operands(info.script_operands)
+        .query_script_operands(info.script_operands))
 }
 
 pub fn query_table(args: &Value, input: &NormalizeInput<'_>) -> Result<OperationSet, ToolError> {
@@ -148,7 +135,7 @@ pub fn query_table(args: &Value, input: &NormalizeInput<'_>) -> Result<Operation
         args.get("fields"),
         args.get("order_by"),
         input,
-    ))
+    )?)
 }
 
 pub fn natural_language_search(
@@ -171,7 +158,7 @@ pub fn natural_language_search(
         args.get("fields"),
         args.get("order_by"),
         input,
-    ))
+    )?)
 }
 
 pub fn get_record(args: &Value, input: &NormalizeInput<'_>) -> Result<OperationSet, ToolError> {
@@ -572,6 +559,35 @@ mod tests {
         assert_eq!(op.query_script_operands, ["gs.setProperty('a','b')"]);
         assert_eq!(op.ordering_fields, ["priority"]);
         assert_eq!(op.returned_fields, ["number", "state"]);
+    }
+
+    #[test]
+    fn order_by_reports_every_sort_key_and_refuses_injected_conditions() {
+        let set = run(
+            query_table,
+            json!({"table_name": "incident", "query": "ORDERBYpriority", "order_by": "-caller_id.name, priority,number"}),
+        );
+        assert_eq!(
+            set.0[0].ordering_fields,
+            ["priority", "caller_id.name", "number"]
+        );
+        let snap = snapshot();
+        let input = NormalizeInput::new(None, &snap);
+        for (tool, args) in [
+            (
+                query_table as fn(&Value, &NormalizeInput<'_>) -> _,
+                json!({"table_name": "incident", "order_by": "number^active=true"}),
+            ),
+            (
+                natural_language_search,
+                json!({"query": "P1 incidents", "order_by": "DESCnumber"}),
+            ),
+        ] {
+            assert!(
+                matches!(tool(&args, &input), Err(ToolError::InvalidParams(m)) if m.starts_with("order_by")),
+                "{args}"
+            );
+        }
     }
 
     #[test]

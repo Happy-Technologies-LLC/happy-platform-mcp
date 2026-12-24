@@ -32,7 +32,7 @@ mod ops;
 mod schemas;
 
 use crate::families::common::failed_outcome;
-use crate::logic::encoded_query::{QueryInfo, analyze_query, query_value};
+use crate::logic::encoded_query::{QueryInfo, add_order_by_fields, analyze_query, query_value};
 use js_out::{field_list, param, pretty, prop, tpl, truthy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -656,11 +656,7 @@ fn normalize(
             let l = listing(kind);
             let q = list_query(&l, args).unwrap_or_default();
             let mut o = read(kind, l.table, &[&q], field_list(args.get("fields")), input);
-            for f in field_list(args.get("order_by")) {
-                if !o.ordering_fields.contains(&f) {
-                    o.ordering_fields.push(f);
-                }
-            }
+            add_order_by_fields(&mut o.ordering_fields, args.get("order_by"))?;
             vec![o]
         }
         GetIncident => vec![read(kind, "incident", &[], Vec::new(), input)],
