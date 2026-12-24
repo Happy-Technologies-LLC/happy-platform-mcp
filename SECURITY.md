@@ -5,7 +5,7 @@
 | Version | Supported          |
 | ------- | ------------------ |
 | 7.4.x   | Yes                |
-| 7.3.x   | No (upgrade to 7.4) |
+| 7.3.x   | Until 7.4 is npm `latest` |
 | 7.0 to 7.2 | No (preview releases) |
 | 6.x     | No (support has ended) |
 | < 6.0   | No                 |

@@ -1811,7 +1811,7 @@
   "tools70": {
     "fixture": {
       "path": "fixtures/tools-list-7.0.json",
-      "sha256": "59023188b2ada5cf4f5a335e034db230fc75300b99031469939ff891c3816c15",
+      "sha256": "d73f4d3e63030764ed3e94e255da5e1458bcb27396ffed36bd523346787fc238",
       "origin": "generated from the Rust registry: HPM_WRITE_TOOLS_LIST=1 cargo test -p hpm-tools --test tools_list (Q1 re-capture, plan W3 §6 item 1)"
     },
     "relation": "Registration order (tools.items); names, descriptions and inputSchemas equal to tools.fixture except deviations; plus D-05 annotation_hints (crates/hpm-types/data/tool-classification.json) as `annotations`. Enforced by crates/hpm-tools/tests/tools_list.rs.",

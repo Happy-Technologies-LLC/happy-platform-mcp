@@ -84,7 +84,7 @@ pub(super) const TOOLS: &[(&str, &str, &str)] = &[
     ),
     (
         "SN-Approve-Change",
-        "Approve your own pending approval of a change request: the sysapproval_approver record in state requested for the authenticated user (or delegated to that user), through the Change Management API. It never changes another user's approval and does not write change_request.approval, so the change stays unapproved until the platform has every required approval. Fails when you have no pending approval.",
+        "Approve your own pending approval of a change request: the sysapproval_approver record in state requested for the authenticated user (or delegated to that user), through the Change Management API. It approves only your own approval and does not write change_request.approval, so the change stays unapproved until the platform has every required approval. ServiceNow's approval rules may then update other approvers' records, for example to Not Required. Fails when you have no pending approval.",
         r#"{"properties":{"approval_comments":{"description":"Comments for the approval (optional)","type":"string"},"change_number":{"description":"Change request number (e.g., \"CHG0012345\") (required)","type":"string"},"instance":{"description":"Configured ServiceNow instance name. Optional; uses the current instance when omitted.","type":"string"}},"required":["change_number"],"type":"object"}"#,
     ),
     (

@@ -2249,7 +2249,7 @@
     },
     {
       "name": "SN-Approve-Change",
-      "description": "Approve your own pending approval of a change request: the sysapproval_approver record in state requested for the authenticated user (or delegated to that user), through the Change Management API. It never changes another user's approval and does not write change_request.approval, so the change stays unapproved until the platform has every required approval. Fails when you have no pending approval.",
+      "description": "Approve your own pending approval of a change request: the sysapproval_approver record in state requested for the authenticated user (or delegated to that user), through the Change Management API. It approves only your own approval and does not write change_request.approval, so the change stays unapproved until the platform has every required approval. ServiceNow's approval rules may then update other approvers' records, for example to Not Required. Fails when you have no pending approval.",
       "inputSchema": {
         "properties": {
           "approval_comments": {

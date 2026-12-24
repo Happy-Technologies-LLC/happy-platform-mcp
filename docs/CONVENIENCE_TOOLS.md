@@ -212,7 +212,7 @@ SN-Assign-Change({
 ---
 
 ### SN-Approve-Change
-Approve your own pending approval of a change request, through the Change Management API. It does not write `change_request.approval` or touch another approver's record; with no pending approval of yours the call fails and nothing changes.
+Approve your own pending approval of a change request, through the Change Management API. It approves only your own approval and does not write `change_request.approval`; ServiceNow's approval rules may then update other approvers' records, for example to Not Required. With no pending approval of yours the call fails and nothing changes.
 
 **Parameters:**
 - `change_number` (required): Change request number (e.g., "CHG0012345")

@@ -418,7 +418,7 @@ await client.callTool({
 
 Approve your own pending approval of a change request, through the Change Management API (`PATCH /api/sn_chg_rest/change/{sys_id}/approvals`).
 
-It approves only a `sysapproval_approver` record in state `requested` that belongs to the authenticated user (or is delegated to that user). It never changes another user's approval and does not write `change_request.approval`: the change stays unapproved until the platform has every required approval, and the result shows the change's current approval and state. When you have no pending approval, the call fails and nothing is changed.
+It approves only a `sysapproval_approver` record in state `requested` that belongs to the authenticated user (or is delegated to that user). It does not write `change_request.approval`: the change stays unapproved until the platform has every required approval, and the result shows the change's current approval and state. After you approve, ServiceNow's approval rules may update other approvers' records, for example to Not Required. When you have no pending approval, the call fails and nothing is changed.
 
 **Parameters:**
 ```javascript
