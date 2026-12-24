@@ -211,6 +211,8 @@ await client.callTool({
 
 User-friendly tools that accept incident numbers instead of sys_ids.
 
+The incident, change and problem write tools below report success only when the record ServiceNow returns for the write shows the change. ServiceNow answers `200` and silently drops a read-only or protected field; the tool then returns an error that names each value that was not applied, what was saved, and the current state. A comment or work note counts only when the record's journal shows the new entry, so a user who cannot read the journal gets "not confirmed". `SN-Create-Incident` still returns the created record, with a `⚠️` warning block for the requested values the record does not have (for example `priority`, which ServiceNow calculates from impact and urgency, or a `caller_id` that names no record).
+
 ### SN-Add-Comment
 
 Add a comment to an incident using the incident number.
@@ -322,11 +324,7 @@ await client.callTool({
 });
 ```
 
-**Resolution Codes:**
-- "Solved (Permanently)"
-- "Solved (Work Around)"
-- "Not Solved (Not Reproducible)"
-- "Not Solved (Too Costly)"
+**Resolution Codes:** the instance's `incident.close_code` choices. On current releases these include `Solution provided`, `Workaround provided`, `Resolved by caller`, `Resolved by change`, `Resolved by problem`, `Resolved by request`, `No resolution provided`, `Duplicate`, `Known error` and `User error`; older instances use values such as `Solved (Permanently)`. ServiceNow can require a code to resolve or close an incident; without it the tool fails.
 
 ---
 
@@ -418,7 +416,9 @@ await client.callTool({
 
 ### SN-Approve-Change
 
-Approve a change request.
+Approve your own pending approval of a change request, through the Change Management API (`PATCH /api/sn_chg_rest/change/{sys_id}/approvals`).
+
+It approves only a `sysapproval_approver` record in state `requested` that belongs to the authenticated user (or is delegated to that user). It never changes another user's approval and does not write `change_request.approval`: the change stays unapproved until the platform has every required approval, and the result shows the change's current approval and state. When you have no pending approval, the call fails and nothing is changed.
 
 **Parameters:**
 ```javascript
@@ -474,14 +474,19 @@ await client.callTool({
 
 ### SN-Close-Problem
 
-Close a problem with resolution information.
+Close a problem: write state `107` (Closed), `resolution_notes` as both `fix_notes` and `close_notes`, and the optional `resolution_code` and `cause_notes`.
+
+**On a default instance this tool cannot close a problem.** `problem.state` and `problem.resolution_code` are read-only for the Table API, so ServiceNow saves the notes, drops the state and code, and answers `200`. The tool returns an error that lists what was and was not saved, the current state, and the fields still empty. Move the problem through its states with the form actions on the instance (Assess, Confirm, Fix, Resolve, Complete). The tool reports success only where the instance does apply the state (for example through a dictionary override or field access control that allows it).
+
+A problem whose state number is below 100 (the older problem states) is not written at all: the tool returns "Nothing was written" with the state, and the problem is closed on the instance.
 
 **Parameters:**
 ```javascript
 {
   "problem_number": "PRB0012345",  // Required
   "resolution_notes": "Database pool size increased, monitoring confirms fix",
-  "resolution_code": "Fix Applied",  // Optional
+  "resolution_code": "fix_applied",  // Optional: fix_applied, risk_accepted, duplicate or canceled
+  "cause_notes": "Pool exhausted at peak load",  // Optional
   "instance": "prod"  // Optional
 }
 ```
@@ -493,7 +498,7 @@ await client.callTool({
   arguments: {
     problem_number: 'PRB0012345',
     resolution_notes: 'Permanent fix deployed: increased connection pool from 10 to 50 connections. No incidents reported in 2 weeks.',
-    resolution_code: 'Fix Applied'
+    resolution_code: 'fix_applied'
   }
 });
 ```
@@ -1483,16 +1488,25 @@ Retrieves full form context for a single catalog item or record producer. This i
 | `email` | Email address | `"user@example.com"` |
 | `url` | URL | `"https://..."` |
 | `ip_address` | IP address | `"10.0.0.1"` |
-| `integer` / `number_scale` | Numeric | `42` |
-| `boolean` / `checkbox` | Boolean | `"true"` or `"false"` |
+| `numeric_scale` | Numeric scale | a number within the variable's scale |
+| `yes_no` | Yes / No | `"Yes"` or `"No"` |
+| `checkbox` | Boolean | `"true"` or `"false"` |
 | `date` | Date | `"2026-01-15"` |
 | `date_time` | Date + time | `"2026-01-15 09:00:00"` |
 | `duration` | Duration | `"1 00:00:00"` (days HH:MM:SS) |
 | `reference` | Reference to another table | sys_id string or display value |
-| `choice` / `select_box` / `multiple_choice` | Dropdown / radio | one of the `choices[].value` strings |
+| `select_box` / `multiple_choice` | Dropdown / radio | one of the `choices[].value` strings |
 | `lookup_select_box` / `lookup_multiple_choice` | Table-backed choice | sys_id of the referenced record |
-| `multi_select` / `list_collector` | Multi-select | comma-separated values |
+| `list_collector` | Multi-select | comma-separated values |
 | `html` | HTML content | HTML string |
+| `requested_for` | The person the request is for | user sys_id |
+| `attachment` | File attachment | not set through `variables` |
+| `custom` / `custom_with_label` / `ui_page` | Widget or page | depends on the widget |
+| `label` / `rich_text_label` / `break` / `container_start` / `container_split` / `container_end` | Layout only | no value |
+
+A code with no name in this table is returned as `unknown_<code>`; `type_code` is always the stored code. Variables from the item's variable sets are listed with the item's own, in form order, with the set in `variable_set`.
+
+A variable of a multi-row set (`variable_sets[].type` is `one_to_many`) also carries `multi_row_set`, the set's internal name. Do not send these variables on their own: send one `variables` entry under that name, holding a JSON array with one `{variable name: value}` object per row, as `variable_sets[].submit_as` says. A set whose type you cannot read has a `note` saying it may be a multi-row set.
 
 ---
 
@@ -1510,13 +1524,19 @@ Submits a completed Service Catalog form via the ServiceNow Service Catalog REST
     "start_date":     "2026-05-01",
     "duration_months": "3"
   },
-  "requested_for": "<user_sys_id>",          // Optional: order on behalf of another user
+  "requested_for": "<user_sys_id or user_name>",  // Optional: order on behalf of another user (orderable items only)
   "quantity":      1,                        // Optional (default: 1)
   "instance":      "dev"                     // Optional: instance name
 }
 ```
 
-**Returns:** The `result` object from ServiceNow's `/api/sn_sc/servicecatalog/items/{sys_id}/order_now` response, which includes the resulting `sc_request` number and related record sys_ids.
+The tool reads the item's type first and posts exactly once:
+
+- **Orderable catalog item:** `.../items/{sys_id}/order_now`. `requested_for` is checked against `sys_user` and sent as `sysparm_requested_for`; an unknown user is refused before anything is ordered. After ordering, the request is read back: the result names the person it was ordered for, errors if ServiceNow ordered for someone else (the request exists; do not submit again), or says it could not confirm it.
+- **Record producer:** `.../items/{sys_id}/submit_producer`, which creates one record. `requested_for` and a `quantity` other than 1 are refused.
+- **Any other type** (order guide, content item, and so on) is refused before anything is submitted.
+
+**Returns:** the `result` object of the submission: for an order, the `sc_request` number and sys_id; for a record producer, the created record's number, table and sys_id.
 
 ---
 

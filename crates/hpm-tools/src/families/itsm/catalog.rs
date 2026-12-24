@@ -12,7 +12,8 @@ use hpm_types::tool::NormalizeInput;
 use serde_json::{Map, Value, json};
 
 use super::js_out::{or, param, pretty, prop, put, tpl, truthy};
-use super::{Call, Fail, Kind, Sn, js_length, object, order_now_path, read, write};
+use super::verify::{labelled, value};
+use super::{Call, Fail, Kind, Sn, catalog_item_path, js_length, object, read, write};
 
 const ITEM_FIELDS: &str = "sys_id,name,short_description,description,category,sc_catalogs,active,order,price,recurring_price,delivery_time,sys_class_name";
 const VARIABLE_FIELDS: &str = "sys_id,name,question_text,type,mandatory,order,default_value,help_text,reference,reference_qual,cat_item,variable_set";
@@ -20,37 +21,40 @@ const CHOICE_FIELDS: &str = "sys_id,question,text,value,order";
 const SEARCH_FIELDS: &str = "sys_id,name,short_description,category,active,sys_class_name";
 const CATEGORY_FIELDS: &str = "sys_id,title,description,parent,active";
 
+/// `question.type` choices (`sys_choice`, name=question, element=type).
 fn variable_type(code: &str) -> Option<&'static str> {
     Some(match code {
-        "1" => "single_line_text",
+        "1" => "yes_no",
         "2" => "multi_line_text",
         "3" => "multiple_choice",
-        "4" => "checkbox",
+        "4" => "numeric_scale",
         "5" => "select_box",
-        "6" => "reference",
-        "7" => "date",
-        "8" => "date_time",
-        "9" => "label",
-        "10" => "break",
-        "11" => "macro",
-        "12" => "ui_page",
-        "14" => "wide_single_line_text",
-        "15" => "masked",
-        "16" => "container_start",
-        "17" => "container_end",
-        "18" => "list_collector",
-        "19" => "lookup_select_box",
-        "20" => "lookup_multiple_choice",
-        "21" => "html",
-        "22" => "split_attachments",
-        "23" => "macro_with_label",
-        "24" => "email",
-        "25" => "url",
-        "26" => "ip_address",
-        "27" => "duration",
-        "28" => "number_scale",
-        "29" => "template",
-        "30" => "custom_table",
+        "6" => "single_line_text",
+        "7" => "checkbox",
+        "8" => "reference",
+        "9" => "date",
+        "10" => "date_time",
+        "11" => "label",
+        "12" => "break",
+        "14" => "custom",
+        "15" => "ui_page",
+        "16" => "wide_single_line_text",
+        "17" => "custom_with_label",
+        "18" => "lookup_select_box",
+        "19" => "container_start",
+        "20" => "container_end",
+        "21" => "list_collector",
+        "22" => "lookup_multiple_choice",
+        "23" => "html",
+        "24" => "container_split",
+        "25" => "masked",
+        "26" => "email",
+        "27" => "url",
+        "28" => "ip_address",
+        "29" => "duration",
+        "31" => "requested_for",
+        "32" => "rich_text_label",
+        "33" => "attachment",
         _ => return None,
     })
 }
@@ -151,13 +155,69 @@ fn ids(list: &[Value]) -> String {
         .join(",")
 }
 
-const CHOICE_TYPES: [&str; 4] = ["3", "5", "19", "20"];
+const CHOICE_TYPES: [&str; 4] = ["3", "5", "18", "22"];
 
 fn choice_var_ids(vars: &[Value]) -> Vec<Value> {
     vars.iter()
         .filter(|v| CHOICE_TYPES.contains(&tpl(prop(Some(v), "type")).as_str()))
         .cloned()
         .collect()
+}
+
+/// The active variables of the item's variable sets (`io_set_item` rows).
+async fn set_variables<S: Sn>(call: &Call<'_, S>, links: &Value) -> Result<Vec<Value>, Fail> {
+    let ids: Vec<String> = links
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| ref_value(prop(Some(l), "variable_set")))
+        .filter(|v| truthy(Some(v)))
+        .map(|v| tpl(Some(v)))
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = call
+        .records(
+            "item_option_new",
+            rq(
+                format!("variable_setIN{}^active=true^ORDERBYorder", ids.join(",")),
+                VARIABLE_FIELDS,
+                "500",
+            ),
+        )
+        .await?;
+    Ok(array_method(&rows, "setVariables", "filter")?.to_vec())
+}
+
+/// Item and set variables as the form shows them: a set sits at its
+/// `io_set_item.order` among the item's own variables (after an own variable of
+/// the same order), and keeps its variables together in their order.
+fn in_form_order(own: &[Value], set_vars: Vec<Value>, links: Option<&Value>) -> Vec<Value> {
+    let number = |v: Option<&Value>| parse_int(v).as_i64().unwrap_or(0);
+    let positions: HashMap<String, i64> = links
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            (
+                tpl(ref_value(prop(Some(l), "variable_set"))),
+                number(prop(Some(l), "order")),
+            )
+        })
+        .collect();
+    let mut all: Vec<Value> = own.iter().cloned().chain(set_vars).collect();
+    all.sort_by_cached_key(|v| {
+        let order = number(prop(Some(v), "order"));
+        match ref_value(prop(Some(v), "variable_set")).filter(|s| truthy(Some(s))) {
+            Some(set) => {
+                let set = tpl(Some(set));
+                (positions.get(&set).copied().unwrap_or(0), true, set, order)
+            }
+            None => (order, false, String::new(), order),
+        }
+    });
+    all
 }
 
 pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<String, Fail> {
@@ -184,6 +244,27 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
         )
         .await?;
     let vars = array_method(&variables, "variables", "filter")?;
+    let set_links = call
+        .records(
+            "io_set_item",
+            rq(
+                format!("sc_cat_item={sys_id}"),
+                "sys_id,variable_set,order,variable_set.type,variable_set.internal_name",
+                "50",
+            ),
+        )
+        .await;
+    let set_vars = match &set_links {
+        Ok(links) => set_variables(call, links).await?,
+        Err(_) => Vec::new(),
+    };
+    let merged;
+    let vars = if set_vars.is_empty() {
+        vars
+    } else {
+        merged = in_form_order(vars, set_vars, set_links.as_ref().ok());
+        &merged[..]
+    };
     let choice_vars = choice_var_ids(vars);
 
     // TF-5: 6.2.0 starts these four reads together (`Promise.all`). They run
@@ -197,19 +278,13 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
         call.records(
             "question_choice",
             rq(
-                format!("question=IN{}^ORDERBYorder", ids(&choice_vars)),
+                format!("questionIN{}^ORDERBYorder", ids(&choice_vars)),
                 CHOICE_FIELDS,
                 "2000",
             ),
         )
         .await
     };
-    let set_links = call
-        .records(
-            "io_set_item",
-            rq(format!("sc_cat_item={sys_id}"), "sys_id,variable_set", "50"),
-        )
-        .await;
     let policies = call
         .records(
             "catalog_ui_policy",
@@ -249,13 +324,30 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
         call.records(
             "catalog_ui_policy_action",
             rq(
-                format!("ui_policy=IN{}", ids(policies)),
+                format!("ui_policyIN{}", ids(policies)),
                 "sys_id,ui_policy,catalog_variable,mandatory,visible,read_only",
                 "500",
             ),
         )
         .await?
     };
+
+    // Multi-row sets, by sys_id: their variables are submitted as rows under
+    // the set's internal name.
+    let multi_row: HashMap<String, Value> = set_links
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|l| prop(Some(l), "variable_set.type") == Some(&json!("one_to_many")))
+        .map(|l| {
+            (
+                tpl(ref_value(prop(Some(l), "variable_set"))),
+                prop(Some(l), "variable_set.internal_name")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )
+        })
+        .collect();
 
     let enriched: Vec<Value> = vars
         .iter()
@@ -284,6 +376,12 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
             put(&mut m, "default_value", or_null("default_value").as_ref());
             put(&mut m, "help_text", or_null("help_text").as_ref());
             put(&mut m, "reference_table", or_null("reference").as_ref());
+            if truthy(ref_value(f("variable_set"))) {
+                put(&mut m, "variable_set", ref_value(f("variable_set")));
+                if let Some(name) = multi_row.get(&tpl(ref_value(f("variable_set")))) {
+                    m.insert("multi_row_set".into(), name.clone());
+                }
+            }
             if let Some(c) = by_var.get(&tpl(f("sys_id"))) {
                 m.insert("choices".into(), Value::Array(c.clone()));
             }
@@ -311,9 +409,27 @@ pub(super) async fn get_item<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<
                 Some(Value::Object(_)) => (prop(vs, "value"), prop(vs, "display_value")),
                 other => (other, other),
             };
+            let internal_name = prop(Some(l), "variable_set.internal_name");
+            let submit_as = multi_row
+                .get(&tpl(id))
+                .filter(|name| truthy(Some(name)))
+                .map(|name| {
+                    json!(format!(
+                        "variables[\"{}\"] = a JSON array with one {{variable name: value}} object per row",
+                        tpl(Some(name))
+                    ))
+                });
             object(vec![
                 ("sys_id", id.cloned()),
                 ("display_value", display.cloned()),
+                ("internal_name", internal_name.cloned()),
+                ("type", prop(Some(l), "variable_set.type").cloned()),
+                ("submit_as", submit_as),
+                (
+                    "note",
+                    (!truthy(prop(Some(l), "variable_set.type")))
+                        .then(|| json!("type not readable; may be a multi-row set")),
+                ),
             ])
         })
         .collect();
@@ -472,7 +588,7 @@ pub(super) async fn search<S: Sn>(call: &Call<'_, S>, args: &Value) -> Result<St
     ))
 }
 
-fn submit_payload(args: &Value) -> Value {
+fn submit_payload(args: &Value, requested_for: Option<&str>) -> Value {
     let mut m = Map::new();
     m.insert(
         "sysparm_quantity".into(),
@@ -482,28 +598,217 @@ fn submit_payload(args: &Value) -> Value {
         "variables".into(),
         with_default(args, "variables", json!({})),
     );
-    if truthy(args.get("requested_for")) {
-        put(&mut m, "requested_for", args.get("requested_for"));
+    if let Some(user) = requested_for {
+        m.insert("sysparm_requested_for".into(), json!(user));
     }
     Value::Object(m)
 }
 
+/// Record producer classes the catalog API reports as `catalog_item`.
+const PRODUCER_CLASSES: [&str; 2] = [
+    "std_change_record_producer",
+    "sc_cat_item_composite_producer",
+];
+/// Orderable classes known not to extend `sc_cat_item_producer`.
+const ORDER_CLASSES: [&str; 5] = [
+    "sc_cat_item",
+    "sc_cat_item_service",
+    "pc_product_cat_item",
+    "pc_hardware_cat_item",
+    "pc_software_cat_item",
+];
+
+enum Route {
+    Order,
+    Producer,
+}
+
+/// How the item is submitted, from its own type. Never by trying: `order_now`
+/// creates a record producer's record and then answers 500.
+async fn route<S: Sn>(call: &Call<'_, S>, item_path: &str, sys_id: &str) -> Result<Route, Fail> {
+    let response = call.get(item_path).await?;
+    let field = |k: &str| {
+        prop(prop(Some(&response), "result"), k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let (kind, class) = (field("type"), field("sys_class_name"));
+    if kind == "record_producer" || PRODUCER_CLASSES.contains(&class) {
+        return Ok(Route::Producer);
+    }
+    if kind != "catalog_item" {
+        return Err(Fail::Js(format!(
+            "Nothing was submitted: {sys_id} has catalog item type \"{kind}\" (class \"{class}\"). This tool submits only orderable catalog items and record producers; open this one in the Service Catalog."
+        )));
+    }
+    if ORDER_CLASSES.contains(&class) {
+        return Ok(Route::Order);
+    }
+    // A custom class may extend the record producer. An empty
+    // `sc_cat_item_producer` list can also mean no read access, so the class is
+    // tested on `sc_cat_item`, and an item not readable there is not submitted.
+    // The second query proves the user can run that test.
+    for (query, route) in [
+        (class_query(sys_id, "sc_cat_item_producer"), Route::Producer),
+        (class_query(sys_id, "sc_cat_item"), Route::Order),
+    ] {
+        let rows = call
+            .records("sc_cat_item", rq(query, "sys_id", "1"))
+            .await?;
+        if rows.as_array().is_some_and(|a| !a.is_empty()) {
+            return Ok(route);
+        }
+    }
+    Err(Fail::Js(format!(
+        "Nothing was submitted: the item's type could not be confirmed ({sys_id} has class \"{class}\" and cannot be read from sc_cat_item)."
+    )))
+}
+
+/// `sys_id`, if its class is `class` or extends it.
+fn class_query(sys_id: &str, class: &str) -> String {
+    format!("sys_id={sys_id}^sys_class_nameINSTANCEOF{class}")
+}
+
 pub(super) async fn submit<S: Sn>(call: &mut Call<'_, S>, args: &Value) -> Result<String, Fail> {
-    let path = order_now_path(&tpl(args.get("sys_id"))).map_err(|e| call.not_sent(e))?;
-    let payload = submit_payload(args);
-    let data = call.mutate(call.sn.post(&path, &payload)).await?;
+    let sys_id = tpl(args.get("sys_id"));
+    let item_path = catalog_item_path(&sys_id).map_err(|e| call.not_sent(e))?;
+    let requested_for = args
+        .get("requested_for")
+        .filter(|v| truthy(Some(v)))
+        .map(|v| tpl(Some(v)));
+    match route(call, &item_path, &sys_id).await? {
+        Route::Producer => produce(call, &item_path, args, requested_for.as_deref()).await,
+        Route::Order => order(call, &item_path, args, requested_for.as_deref()).await,
+    }
+}
+
+async fn produce<S: Sn>(
+    call: &mut Call<'_, S>,
+    item_path: &str,
+    args: &Value,
+    requested_for: Option<&str>,
+) -> Result<String, Fail> {
+    if requested_for.is_some() {
+        return Err(Fail::Js(
+            "Nothing was submitted: this item is a record producer, and ServiceNow ignores requested_for on a record producer (the record would be created for the authenticated user). Omit requested_for, or pass the person in a producer variable."
+                .to_owned(),
+        ));
+    }
+    if tpl(Some(&with_default(args, "quantity", json!(1)))) != "1" {
+        return Err(Fail::Js(
+            "Nothing was submitted: this item is a record producer, which creates one record per submission; omit quantity."
+                .to_owned(),
+        ));
+    }
+    let payload = json!({"variables": with_default(args, "variables", json!({}))});
+    let data = call
+        .mutate(
+            call.sn
+                .post(&format!("{item_path}/submit_producer"), &payload),
+        )
+        .await?;
+    let result = prop(Some(&data), "result");
+    let field = |k: &str| prop(result, k).and_then(Value::as_str).unwrap_or_default();
+    let (sys_id, number, table) = (field("sys_id"), field("number"), field("table"));
+    if sys_id.is_empty() {
+        return Err(Fail::NotApplied(format!(
+            "❌ ServiceNow accepted the record producer submission but returned no created record. Check the target table before retrying, so the record is not created twice.\n\nFull result:\n{}",
+            pretty(result)
+        )));
+    }
+    let number = if number.is_empty() { sys_id } else { number };
+    Ok(format!(
+        "✅ Catalog form submitted successfully!\n\nRecord: {number} (table {table})\nsys_id: {sys_id}\n\nFull result:\n{}",
+        pretty(result)
+    ))
+}
+
+/// The user `value` names. An unknown `sysparm_requested_for` is silently
+/// replaced by the caller, so the order is refused instead.
+async fn requester<S: Sn>(call: &Call<'_, S>, value: &str) -> Result<(String, String), Fail> {
+    let rows = call
+        .records(
+            "sys_user",
+            rq(requester_query(value), "sys_id,name,user_name", "1"),
+        )
+        .await?;
+    let user = rows.as_array().and_then(|a| a.first());
+    let field = |k: &str| prop(user, k).and_then(Value::as_str).unwrap_or_default();
+    if field("sys_id").is_empty() {
+        return Err(Fail::Js(format!(
+            "Nothing was ordered: no user with user_name or sys_id \"{value}\" was found, and ServiceNow would silently order for the authenticated user instead."
+        )));
+    }
+    Ok((field("sys_id").to_owned(), field("name").to_owned()))
+}
+
+fn requester_query(value: &str) -> String {
+    format!("user_name={value}^ORsys_id={value}")
+}
+
+async fn order<S: Sn>(
+    call: &mut Call<'_, S>,
+    item_path: &str,
+    args: &Value,
+    requested_for: Option<&str>,
+) -> Result<String, Fail> {
+    let user = match requested_for {
+        Some(value) => Some(requester(call, value).await?),
+        None => None,
+    };
+    let payload = submit_payload(args, user.as_ref().map(|(id, _)| id.as_str()));
+    let data = call
+        .mutate(call.sn.post(&format!("{item_path}/order_now"), &payload))
+        .await?;
     let result = prop(Some(&data), "result");
     let number = or(
         or(prop(result, "request_number"), prop(result, "number")),
         prop(result, "sys_id"),
     );
-    let number = if truthy(number) {
-        tpl(number)
-    } else {
-        "unknown".to_owned()
-    };
+    if !truthy(number) {
+        return Err(Fail::NotApplied(format!(
+            "❌ ServiceNow accepted the order but returned no request. Check your requests before retrying, so the item is not ordered twice.\n\nFull result:\n{}",
+            pretty(result)
+        )));
+    }
+    let number = tpl(number);
+    let mut ordered_for = String::new();
+    if let Some((user_id, name)) = user {
+        let request_id = tpl(or(prop(result, "request_id"), prop(result, "sys_id")));
+        let read_back = call
+            .record(
+                "sc_request",
+                &request_id,
+                RecordParams {
+                    fields: Some("requested_for".to_owned()),
+                    display_value: Some("all".to_owned()),
+                    ..RecordParams::default()
+                },
+            )
+            .await;
+        let unconfirmed = |why: &str| {
+            format!(
+                "⚠️ Requested For: not confirmed ({why}). {name} ({user_id}) was sent; check {number} before relying on it.\n"
+            )
+        };
+        ordered_for = match read_back {
+            Ok(request) => match value(&request, "requested_for") {
+                Some(stored) if stored.eq_ignore_ascii_case(&user_id) => {
+                    format!("Requested For: {name} ({user_id})\n")
+                }
+                Some(stored) if !stored.is_empty() => {
+                    return Err(Fail::NotApplied(format!(
+                        "❌ Request {number} was created, but for {}, not for {name} ({user_id}): ServiceNow did not accept requested_for. The order exists; review or cancel it, and do not submit again.",
+                        labelled(&request, "requested_for")
+                    )));
+                }
+                _ => unconfirmed("the request record does not show requested_for"),
+            },
+            Err(e) => unconfirmed(&e.message()),
+        };
+    }
     Ok(format!(
-        "✅ Catalog form submitted successfully!\n\nRequest: {number}\n\nFull result:\n{}",
+        "✅ Catalog form submitted successfully!\n\nRequest: {number}\n{ordered_for}\nFull result:\n{}",
         pretty(result)
     ))
 }
@@ -608,7 +913,7 @@ async fn check<S: Sn>(
                 r.warnings += 1;
             }
             let ty = f("type").and_then(Value::as_str);
-            if truthy(prop(cv, "check_choices")) && matches!(ty, Some("1" | "5")) {
+            if truthy(prop(cv, "check_choices")) && matches!(ty, Some("3" | "5")) {
                 let choices = call
                     .records(
                         "question_choice",
@@ -631,8 +936,8 @@ async fn check<S: Sn>(
                     _ => false,
                 };
                 if no_choices {
-                    let name = if ty == Some("1") {
-                        "Choice"
+                    let name = if ty == Some("3") {
+                        "Multiple Choice"
                     } else {
                         "Select Box"
                     };
@@ -739,6 +1044,13 @@ pub(super) fn normalize(kind: Kind, args: &Value, input: &NormalizeInput<'_>) ->
                     all(),
                     input,
                 ),
+                read(
+                    kind,
+                    "item_option_new",
+                    &["variable_setIN^active=true^ORDERBYorder"],
+                    all(),
+                    input,
+                ),
                 read(kind, "question_choice", &[], all(), input),
                 read(
                     kind,
@@ -747,6 +1059,8 @@ pub(super) fn normalize(kind: Kind, args: &Value, input: &NormalizeInput<'_>) ->
                     all(),
                     input,
                 ),
+                // Dot-walked from `io_set_item`: the set's type and name.
+                read(kind, "item_option_new_set", &[], all(), input),
                 read(
                     kind,
                     "catalog_ui_policy",
@@ -782,9 +1096,33 @@ pub(super) fn normalize(kind: Kind, args: &Value, input: &NormalizeInput<'_>) ->
             )]
         }
         Kind::CatalogSubmit => {
-            // The order runs the item's flows; no single table is written.
-            let vars = with_default(args, "variables", json!({}));
-            vec![write(kind, Action::Create, None, &vars, input)]
+            // The order or producer runs the item's flows and scripts; which
+            // table a producer writes is only known once the item is read.
+            let id = tpl(args.get("sys_id"));
+            let mut vars = with_default(args, "variables", json!({}));
+            let requested_for = args.get("requested_for").filter(|v| truthy(Some(v)));
+            if let (Some(user), Some(m)) = (requested_for, vars.as_object_mut()) {
+                m.insert("requested_for".into(), user.clone());
+            }
+            let mut ops = vec![
+                write(kind, Action::Create, None, &vars, input),
+                read(
+                    kind,
+                    "sc_cat_item",
+                    &[
+                        &class_query(&id, "sc_cat_item_producer"),
+                        &class_query(&id, "sc_cat_item"),
+                    ],
+                    all(),
+                    input,
+                ),
+            ];
+            if let Some(user) = requested_for {
+                let query = requester_query(&tpl(Some(user)));
+                ops.push(read(kind, "sys_user", &[&query], all(), input));
+                ops.push(read(kind, "sc_request", &[], all(), input));
+            }
+            ops
         }
         _ => {
             let id = tpl(args.get("catalog_item"));
@@ -857,36 +1195,70 @@ mod tests {
         );
     }
 
+    fn item(kind: &str, class: &str) -> serde_json::Value {
+        json!({"result": {"type": kind, "sys_class_name": class}})
+    }
+
+    fn posts(sn: &Fake) -> Vec<String> {
+        sn.calls()
+            .into_iter()
+            .filter(|c| c.starts_with("POST "))
+            .collect()
+    }
+
+    fn not_done(done: &hpm_types::tool::HandlerCompletion) -> String {
+        match &done.result {
+            Err(ToolError::Text(t)) => t.clone(),
+            Err(ToolError::Message(t)) => t.clone(),
+            other => panic!("reported as done: {other:?}"),
+        }
+    }
+
+    const USER: &str = "62826bf03710200044e0bfc8bcbe5df1";
+
     #[tokio::test]
     async fn submit_payload_request_number_and_errors() {
-        let sn = Fake::new().ok(json!({"result": {"sys_id": "r1", "number": "REQ1"}}));
+        let sn = Fake::new()
+            .ok(item("catalog_item", "sc_cat_item"))
+            .ok(json!([{"sys_id": USER, "name": "Abel"}]))
+            .ok(json!({"result": {"sys_id": "r1", "number": "REQ1"}}))
+            .ok(json!({"requested_for": {"value": USER, "display_value": "Abel"}}));
         let done = run_tool(
             Kind::CatalogSubmit,
             &sn,
-            &json!({"sys_id": "abc", "variables": {"a": "1"}, "requested_for": "u1", "quantity": 2}),
+            &json!({"sys_id": "abc", "variables": {"a": "1"}, "requested_for": "abel", "quantity": 2}),
         )
         .await;
         assert_eq!(
             sn.calls(),
             [
-                r#"POST /api/sn_sc/servicecatalog/items/abc/order_now {"sysparm_quantity":2,"variables":{"a":"1"},"requested_for":"u1"}"#
+                "GET /api/sn_sc/servicecatalog/items/abc".to_owned(),
+                "GET sys_user query=user_name=abel^ORsys_id=abel limit=1 fields=sys_id,name,user_name".to_owned(),
+                format!(
+                    r#"POST /api/sn_sc/servicecatalog/items/abc/order_now {{"sysparm_quantity":2,"variables":{{"a":"1"}},"sysparm_requested_for":"{USER}"}}"#
+                ),
+                "GET sc_request/r1 fields=requested_for".to_owned(),
             ]
         );
-        assert!(text(&done).starts_with(
-            "✅ Catalog form submitted successfully!\n\nRequest: REQ1\n\nFull result:\n{"
-        ));
+        assert!(text(&done).starts_with(&format!(
+            "✅ Catalog form submitted successfully!\n\nRequest: REQ1\nRequested For: Abel ({USER})\n\nFull result:\n{{"
+        )));
         assert_eq!(done.outcome, MutationOutcome::Committed);
 
-        let sn = Fake::new().ok(json!({"result": {}}));
+        let sn = Fake::new()
+            .ok(item("catalog_item", "sc_cat_item"))
+            .ok(json!({"result": {}}));
         let done = run_tool(
             Kind::CatalogSubmit,
             &sn,
             &json!({"sys_id": "abc", "variables": {}}),
         )
         .await;
-        assert!(text(&done).contains("Request: unknown\n"));
+        assert!(not_done(&done).contains("returned no request"));
 
-        let sn = Fake::new().http(400, "400 Mandatory variables missing");
+        let sn = Fake::new()
+            .ok(item("catalog_item", "sc_cat_item"))
+            .http(400, "400 Mandatory variables missing");
         let done = run_tool(
             Kind::CatalogSubmit,
             &sn,
@@ -896,6 +1268,251 @@ mod tests {
         assert!(
             matches!(&done.result, Err(ToolError::Upstream { message, .. }) if message == "400 Mandatory variables missing")
         );
+        assert_eq!(done.outcome, MutationOutcome::Failed);
+        assert_eq!(posts(&sn).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_order_for_someone_else_is_never_silently_the_callers() {
+        let args = json!({"sys_id": "abc", "variables": {}, "requested_for": "nobody"});
+        let sn = Fake::new()
+            .ok(item("catalog_item", "sc_cat_item"))
+            .ok(json!([]));
+        let done = run_tool(Kind::CatalogSubmit, &sn, &args).await;
+        assert!(not_done(&done).starts_with("Nothing was ordered: no user"));
+        assert!(posts(&sn).is_empty());
+
+        let sn = Fake::new()
+            .ok(item("catalog_item", "sc_cat_item"))
+            .ok(json!([{"sys_id": USER, "name": "Abel"}]))
+            .ok(json!({"result": {"sys_id": "r1", "request_id": "r1", "number": "REQ1"}}))
+            .ok(json!({"requested_for": {"value": "0123", "display_value": "Me"}}));
+        let done = run_tool(Kind::CatalogSubmit, &sn, &args).await;
+        let t = not_done(&done);
+        assert!(
+            t.starts_with("❌ Request REQ1 was created, but for Me (0123), not for Abel"),
+            "{t}"
+        );
+        assert_eq!(done.outcome, MutationOutcome::Committed);
+        assert_eq!(posts(&sn).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn producers_go_to_submit_producer_with_exactly_one_post() {
+        let created = json!({"result": {"sys_id": "i1", "number": "INC1", "table": "incident"}});
+        for (kind, class, custom) in [
+            ("record_producer", "sc_cat_item_producer", false),
+            ("catalog_item", "std_change_record_producer", false),
+            ("catalog_item", "sc_cat_item_composite_producer", false),
+            ("catalog_item", "u_my_producer", true),
+        ] {
+            let mut sn = Fake::new().ok(item(kind, class));
+            if custom {
+                sn = sn.ok(json!([{"sys_id": "abc"}]));
+            }
+            let sn = sn.ok(created.clone());
+            let done = run_tool(
+                Kind::CatalogSubmit,
+                &sn,
+                &json!({"sys_id": "abc", "variables": {"a": "1"}}),
+            )
+            .await;
+            assert_eq!(
+                posts(&sn),
+                [
+                    r#"POST /api/sn_sc/servicecatalog/items/abc/submit_producer {"variables":{"a":"1"}}"#
+                ],
+                "{class}"
+            );
+            assert!(text(&done).contains("Record: INC1 (table incident)\nsys_id: i1\n"));
+        }
+        // A 500 is never followed by the other endpoint.
+        let sn = Fake::new()
+            .ok(item("record_producer", "sc_cat_item_producer"))
+            .http(500, "500");
+        let done = run_tool(
+            Kind::CatalogSubmit,
+            &sn,
+            &json!({"sys_id": "abc", "variables": {}}),
+        )
+        .await;
+        assert_eq!(done.outcome, MutationOutcome::Unknown);
+        assert_eq!(posts(&sn).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unsubmittable_requests_are_refused_before_any_write() {
+        for (kind, class, extra) in [
+            ("order_guide", "sc_cat_item_guide", json!({})),
+            ("content_item", "sc_cat_item_content", json!({})),
+            (
+                "record_producer",
+                "sc_cat_item_producer",
+                json!({"requested_for": USER}),
+            ),
+            (
+                "record_producer",
+                "sc_cat_item_producer",
+                json!({"quantity": 2}),
+            ),
+        ] {
+            let sn = Fake::new().ok(item(kind, class));
+            let mut args = json!({"sys_id": "abc", "variables": {}});
+            args.as_object_mut()
+                .expect("object")
+                .extend(extra.as_object().expect("object").clone());
+            let done = run_tool(Kind::CatalogSubmit, &sn, &args).await;
+            assert!(
+                not_done(&done).starts_with("Nothing was submitted:"),
+                "{kind}"
+            );
+            assert_eq!(sn.calls().len(), 1, "{kind}");
+        }
+    }
+
+    #[test]
+    fn variable_types_match_the_question_type_choices() {
+        // sys_choice name=question, element=type.
+        for (code, label) in [
+            ("1", "yes_no"),
+            ("2", "multi_line_text"),
+            ("3", "multiple_choice"),
+            ("4", "numeric_scale"),
+            ("5", "select_box"),
+            ("6", "single_line_text"),
+            ("7", "checkbox"),
+            ("8", "reference"),
+            ("9", "date"),
+            ("10", "date_time"),
+            ("11", "label"),
+            ("12", "break"),
+            ("14", "custom"),
+            ("15", "ui_page"),
+            ("16", "wide_single_line_text"),
+            ("17", "custom_with_label"),
+            ("18", "lookup_select_box"),
+            ("19", "container_start"),
+            ("20", "container_end"),
+            ("21", "list_collector"),
+            ("22", "lookup_multiple_choice"),
+            ("23", "html"),
+            ("24", "container_split"),
+            ("25", "masked"),
+            ("26", "email"),
+            ("27", "url"),
+            ("28", "ip_address"),
+            ("29", "duration"),
+            ("31", "requested_for"),
+            ("32", "rich_text_label"),
+            ("33", "attachment"),
+        ] {
+            assert_eq!(variable_type(code), Some(label), "{code}");
+        }
+        for unlisted in ["0", "13", "30", "34", "undefined"] {
+            assert_eq!(variable_type(unlisted), None, "{unlisted}");
+        }
+    }
+
+    #[tokio::test]
+    async fn variable_set_variables_are_listed_in_form_order_with_their_set() {
+        let var = |name: &str, order: &str, set: &str| json!({"sys_id": name, "name": name, "type": "6", "order": order, "variable_set": set});
+        let sn = Fake::new()
+            .ok(json!({"sys_id": "i1", "name": "Item"}))
+            .ok(json!([var("a", "100", ""), var("b", "300", "")]))
+            .ok(json!([
+                {"variable_set": {"value": "s2"}, "order": "300",
+                 "variable_set.type": "one_to_many", "variable_set.internal_name": "devices"},
+                {"variable_set": {"value": "s1"}, "order": "100",
+                 "variable_set.type": "one_to_one", "variable_set.internal_name": "common"},
+                {"variable_set": {"value": "s3"}, "order": "400"}
+            ]))
+            .ok(json!([
+                var("x", "1", "s2"),
+                var("y", "2", "s1"),
+                var("z", "3", "s2")
+            ]))
+            .ok(json!([]))
+            .ok(json!([]));
+        let done = run_tool(Kind::CatalogGetItem, &sn, &json!({"sys_id": "i1"})).await;
+        assert!(sn.calls()[3].starts_with(
+            "GET item_option_new query=variable_setINs2,s1,s3^active=true^ORDERBYorder limit=500"
+        ));
+        let t = text(&done);
+        let body: Value = serde_json::from_str(
+            t.strip_prefix("Catalog item details for Item:\n")
+                .expect("prefix"),
+        )
+        .expect("json");
+        let listed: Vec<(&str, &str)> = body["variables"]
+            .as_array()
+            .expect("variables")
+            .iter()
+            .map(|v| {
+                (
+                    v["name"].as_str().unwrap_or_default(),
+                    v["variable_set"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [("a", ""), ("y", "s1"), ("b", ""), ("x", "s2"), ("z", "s2")]
+        );
+        // Only the multi-row set's variables are marked, with how to send them.
+        let marked: Vec<Option<&str>> = body["variables"]
+            .as_array()
+            .expect("variables")
+            .iter()
+            .map(|v| v["multi_row_set"].as_str())
+            .collect();
+        assert_eq!(marked, [None, None, None, Some("devices"), Some("devices")]);
+        let sets = &body["variable_sets"];
+        assert_eq!(sets[0]["internal_name"], "devices");
+        assert_eq!(sets[0]["type"], "one_to_many");
+        assert!(
+            sets[0]["submit_as"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("variables[\"devices\"] = a JSON array"))
+        );
+        assert!(sets[1].get("submit_as").is_none());
+        // A type that cannot be read is said so, not taken as single-row.
+        assert!(sets[0].get("note").is_none() && sets[1].get("note").is_none());
+        assert_eq!(sets[2]["note"], "type not readable; may be a multi-row set");
+    }
+
+    #[tokio::test]
+    async fn a_custom_class_is_submitted_only_once_its_type_is_confirmed() {
+        let args = json!({"sys_id": "abc", "variables": {}});
+        // Readable, and not a producer.
+        let sn = Fake::new()
+            .ok(item("catalog_item", "u_my_item"))
+            .ok(json!([]))
+            .ok(json!([{"sys_id": "abc"}]))
+            .ok(json!({"result": {"sys_id": "r1", "number": "REQ1"}}));
+        run_tool(Kind::CatalogSubmit, &sn, &args).await;
+        assert_eq!(
+            posts(&sn),
+            [
+                r#"POST /api/sn_sc/servicecatalog/items/abc/order_now {"sysparm_quantity":1,"variables":{}}"#
+            ]
+        );
+        assert!(sn.calls()[1].starts_with(
+            "GET sc_cat_item query=sys_id=abc^sys_class_nameINSTANCEOFsc_cat_item_producer "
+        ));
+        assert!(
+            sn.calls()[2].starts_with(
+                "GET sc_cat_item query=sys_id=abc^sys_class_nameINSTANCEOFsc_cat_item "
+            )
+        );
+
+        // Not readable: neither endpoint is tried.
+        let sn = Fake::new()
+            .ok(item("catalog_item", "u_my_item"))
+            .ok(json!([]))
+            .ok(json!([]));
+        let done = run_tool(Kind::CatalogSubmit, &sn, &args).await;
+        assert!(not_done(&done).starts_with("Nothing was submitted: the item's type"));
+        assert!(posts(&sn).is_empty());
         assert_eq!(done.outcome, MutationOutcome::Failed);
     }
 
@@ -920,16 +1537,17 @@ mod tests {
                 {"sys_id": "v1", "name": "size", "question_text": "Size", "type": "5", "mandatory": "true", "order": "100", "default_value": ""},
                 {"sys_id": "v2", "name": "x", "type": "99", "order": "abc"}
             ]))
-            .ok(json!([{"question": {"value": "v1"}, "text": "Small", "value": "s"}]))
             .ok(json!([{"variable_set": {"value": "vs1", "display_value": "Set"}}]))
+            .ok(json!([]))
+            .ok(json!([{"question": {"value": "v1"}, "text": "Small", "value": "s"}]))
             .ok(json!([{"sys_id": "p1", "short_description": "Pol", "conditions": "c"}]))
             .ok(json!([{"script_name": "onLoad", "type": "onLoad"}]))
             .ok(json!([{"ui_policy": "p1", "catalog_variable": {"value": "v1"}, "mandatory": "true"}]));
         let done = run_tool(Kind::CatalogGetItem, &sn, &json!({"sys_id": "i1"})).await;
         let calls = sn.calls();
-        assert_eq!(calls.len(), 7);
-        assert!(calls[2].starts_with("GET question_choice query=question=INv1^ORDERBYorder"));
-        assert!(calls[6].starts_with("GET catalog_ui_policy_action query=ui_policy=INp1"));
+        assert_eq!(calls.len(), 8);
+        assert!(calls[4].starts_with("GET question_choice query=questionINv1^ORDERBYorder"));
+        assert!(calls[7].starts_with("GET catalog_ui_policy_action query=ui_policyINp1"));
         let t = text(&done);
         let body: Value = serde_json::from_str(
             t.strip_prefix("Catalog item details for Laptop:\n")
@@ -949,7 +1567,8 @@ mod tests {
         assert_eq!(body["variables"][1]["order"], 0);
         assert_eq!(
             body["variable_sets"],
-            json!([{"sys_id": "vs1", "display_value": "Set"}])
+            json!([{"sys_id": "vs1", "display_value": "Set",
+                    "note": "type not readable; may be a multi-row set"}])
         );
         assert_eq!(
             body["ui_policies"][0]["actions"],

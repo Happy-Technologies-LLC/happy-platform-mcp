@@ -28,14 +28,14 @@ Successfully implemented 10 convenience tools for common incident, change reques
 |------|---------|-------------|
 | **SN-Add-Change-Comment** | Add comment to change | Accepts change number, auto-lookup |
 | **SN-Assign-Change** | Assign to user/group | User/group name resolution, validation |
-| **SN-Approve-Change** | Approve change request | Sets approval status, optional comments |
+| **SN-Approve-Change** | Approve your own pending change approval | Change Management API, optional comments |
 
 ### Problem Tools (2)
 
 | Tool | Purpose | Key Features |
 |------|---------|-------------|
 | **SN-Add-Problem-Comment** | Add comment to problem | Accepts problem number, auto-lookup |
-| **SN-Close-Problem** | Close problem | Sets state to 3, resolution notes |
+| **SN-Close-Problem** | Close problem | Writes state 107 and notes; reports what was not applied |
 
 ---
 
@@ -293,9 +293,12 @@ if (!/^[0-9a-f]{32}$/i.test(assigned_to)) {
   - 7 = Closed
 
 - **Problem States:**
-  - 1 = New
-  - 2 = Assess
-  - 3 = Resolved/Closed
+  - 101 = New
+  - 102 = Assess
+  - 103 = Root Cause Analysis
+  - 104 = Fix in Progress
+  - 106 = Resolved
+  - 107 = Closed
 
 - **Change Approval:**
   - "approved" = Approved

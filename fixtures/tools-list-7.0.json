@@ -2249,7 +2249,7 @@
     },
     {
       "name": "SN-Approve-Change",
-      "description": "Approve a change request.",
+      "description": "Approve your own pending approval of a change request: the sysapproval_approver record in state requested for the authenticated user (or delegated to that user), through the Change Management API. It never changes another user's approval and does not write change_request.approval, so the change stays unapproved until the platform has every required approval. Fails when you have no pending approval.",
       "inputSchema": {
         "properties": {
           "approval_comments": {
@@ -2310,9 +2310,13 @@
     },
     {
       "name": "SN-Close-Problem",
-      "description": "Close a problem with resolution information.",
+      "description": "Close a problem (state 107) with resolution notes (saved as fix_notes and close_notes). Reports what ServiceNow did not apply: on a default instance the Table API cannot write problem.state or problem.resolution_code, so the problem stays open and the result is an error that lists what was and was not saved.",
       "inputSchema": {
         "properties": {
+          "cause_notes": {
+            "description": "Cause notes (optional)",
+            "type": "string"
+          },
           "instance": {
             "description": "Configured ServiceNow instance name. Optional; uses the current instance when omitted.",
             "type": "string"
@@ -2322,7 +2326,7 @@
             "type": "string"
           },
           "resolution_code": {
-            "description": "Resolution code (optional)",
+            "description": "Resolution code value: fix_applied, risk_accepted, duplicate or canceled (optional)",
             "type": "string"
           },
           "resolution_notes": {
@@ -2426,7 +2430,7 @@
             "type": "integer"
           },
           "requested_for": {
-            "description": "User sys_id or username to request on behalf of (optional, defaults to authenticated user)",
+            "description": "User sys_id or username to order on behalf of (optional, defaults to authenticated user). Orderable catalog items only; record producers reject it.",
             "type": "string"
           },
           "sys_id": {
