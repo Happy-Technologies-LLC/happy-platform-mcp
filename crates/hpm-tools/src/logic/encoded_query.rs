@@ -4,7 +4,9 @@
 //! to the central guard (RFC §3.2). Moved here from lane A's `crud::normalize`
 //! (lane B held a copy) so there is one implementation.
 
+use hpm_core::client::{order_by_keys, trim_unpaired_caret};
 use hpm_types::tool::ToolError;
+use serde_json::Value;
 
 /// Fields, ordering and script operands found in a ServiceNow encoded query.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -54,13 +56,22 @@ pub fn stable_order(query: &str) -> String {
     if by_sys_id {
         return query.to_owned();
     }
-    let carets = query.len() - query.trim_end_matches('^').len();
-    let query = if carets % 2 == 1 {
-        &query[..query.len() - 1]
-    } else {
-        query
-    };
-    format!("{query}^ORDERBYsys_id")
+    format!("{}^ORDERBYsys_id", trim_unpaired_caret(query))
+}
+
+/// Adds the fields a Table API `order_by` argument sorts on to `ordering`: the
+/// same keys `hpm-core` sends, and the same refusal ([`order_by_keys`]).
+pub fn add_order_by_fields(
+    ordering: &mut Vec<String>,
+    order_by: Option<&Value>,
+) -> Result<(), ToolError> {
+    let order_by = order_by.and_then(Value::as_str).unwrap_or_default();
+    for (field, _) in order_by_keys(order_by).map_err(|e| ToolError::InvalidParams(e.message))? {
+        if !ordering.iter().any(|f| f == field) {
+            ordering.push(field.to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// `%XX` decoding (invalid escapes kept verbatim; invalid UTF-8 replaced).

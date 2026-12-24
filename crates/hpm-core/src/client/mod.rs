@@ -7,6 +7,7 @@
 //! fails the call with `INSTANCE_STALE_DURING_REQUEST` instead of mixing two
 //! instances' credentials or responses.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, RwLock};
@@ -609,7 +610,67 @@ pub struct RecordQuery {
     pub limit: Option<String>,
     pub fields: Option<String>,
     pub offset: Option<String>,
+    /// Sort keys (see [`order_by_keys`]). The Table API has no sort parameter,
+    /// so they are sent as `ORDERBY` conditions at the end of `sysparm_query`.
     pub order_by: Option<String>,
+}
+
+/// The sort keys of a Table API `order_by`, as `(field, descending)`:
+/// comma-separated field names or dot-walks, each `-` prefixed for descending.
+/// Anything else is refused, because the keys become encoded-query conditions
+/// (`x^active=true` would rewrite the query). Field names are lowercase letters,
+/// digits and `_`, so none can read as the `DESC` of `ORDERBYDESC`.
+pub fn order_by_keys(order_by: &str) -> Result<Vec<(&str, bool)>, ClientError> {
+    let name_byte = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+    order_by
+        .split(',')
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(|key| {
+            let (field, descending) = match key.strip_prefix('-') {
+                Some(rest) => (rest.trim_start(), true),
+                None => (key, false),
+            };
+            let valid = field
+                .split('.')
+                .all(|name| !name.is_empty() && name.bytes().all(name_byte));
+            if valid {
+                Ok((field, descending))
+            } else {
+                Err(ClientError::plain(
+                    "order_by must be comma-separated field names (lowercase letters, digits, \
+                     '_', and '.' for dot-walking), each optionally prefixed with '-' for \
+                     descending",
+                ))
+            }
+        })
+        .collect()
+}
+
+/// `query` without a trailing unpaired `^`, ready for `^<condition>` to be
+/// appended (`^^` reads as a literal caret).
+#[must_use]
+pub fn trim_unpaired_caret(query: &str) -> &str {
+    let carets = query.len() - query.trim_end_matches('^').len();
+    &query[..query.len() - carets % 2]
+}
+
+/// `sysparm_query` for `query`: the caller's conditions, then one `ORDERBY` per
+/// sort key, so an `ORDERBY` already in the query keeps precedence.
+fn ordered_query(query: &RecordQuery) -> Result<Option<Cow<'_, str>>, ClientError> {
+    let keys = order_by_keys(query.order_by.as_deref().unwrap_or_default())?;
+    if keys.is_empty() {
+        return Ok(query.query.as_deref().map(Cow::Borrowed));
+    }
+    let mut out = trim_unpaired_caret(query.query.as_deref().unwrap_or_default()).to_owned();
+    for (field, descending) in keys {
+        if !out.is_empty() {
+            out.push('^');
+        }
+        out.push_str(if descending { "ORDERBYDESC" } else { "ORDERBY" });
+        out.push_str(field);
+    }
+    Ok(Some(Cow::Owned(out)))
 }
 
 /// One Table API page. ServiceNow applies ACLs after it cuts a page, so `rows`
@@ -657,15 +718,15 @@ fn result_of(data: Value) -> Value {
 
 /// `getRecords` path: Table API query parameters in the 6.x order.
 fn records_path(table: &str, query: &RecordQuery) -> Result<String, ClientError> {
+    let sysparm_query = ordered_query(query)?;
     let mut pairs: Vec<(&str, &str)> = Vec::new();
     for (name, value) in [
-        ("sysparm_query", &query.query),
-        ("sysparm_limit", &query.limit),
-        ("sysparm_fields", &query.fields),
-        ("sysparm_offset", &query.offset),
-        ("sysparm_order_by", &query.order_by),
+        ("sysparm_query", sysparm_query.as_deref()),
+        ("sysparm_limit", query.limit.as_deref()),
+        ("sysparm_fields", query.fields.as_deref()),
+        ("sysparm_offset", query.offset.as_deref()),
     ] {
-        if let Some(v) = non_empty(value.as_ref()) {
+        if let Some(v) = value.filter(|v| !v.is_empty()) {
             pairs.push((name, v));
         }
     }

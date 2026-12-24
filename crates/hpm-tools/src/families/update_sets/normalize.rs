@@ -8,7 +8,7 @@ use hpm_types::tool::{NormalizeInput, ToolError};
 use serde_json::Value;
 
 use super::js_text::truthy_opt;
-use crate::logic::encoded_query::analyze_query;
+use crate::logic::encoded_query::{add_order_by_fields, analyze_query};
 
 fn op(tool: &'static str, action: Action, input: &NormalizeInput<'_>) -> Operation {
     Operation::new(Subject::Tool(tool), action)
@@ -65,15 +65,7 @@ pub(super) fn list_update_sets(
         .map(analyze_query)
         .unwrap_or_default();
     let mut ordering = info.ordering_fields;
-    // `order_by` is a field name, `-` prefixed for descending.
-    if let Some(order) = args
-        .get("order_by")
-        .and_then(Value::as_str)
-        .map(|o| o.trim_start_matches('-'))
-        .filter(|o| !o.is_empty() && !ordering.iter().any(|f| f == o))
-    {
-        ordering.push(order.to_owned());
-    }
+    add_order_by_fields(&mut ordering, args.get("order_by"))?;
     set(vec![
         on("SN-List-Update-Sets", Action::Read, "sys_update_set", i)
             .at("query")

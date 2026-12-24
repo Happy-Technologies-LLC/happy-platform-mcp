@@ -74,8 +74,62 @@ const DEVIATIONS_FROM_6_2_0: &[(&str, &str, Option<&str>, &str)] = &[
         None,
         "owner decision P4-2: per-call consent to the sys_trigger fallback",
     ),
+    (
+        "SN-Query-Table",
+        "/inputSchema/properties/order_by/description",
+        Some(ORDER_BY_DESC_620),
+        ORDER_BY_EXAMPLE_REASON,
+    ),
+    (
+        "SN-List-Incidents",
+        "/inputSchema/properties/order_by/description",
+        Some(ORDER_BY_DESC_620),
+        ORDER_BY_EXAMPLE_REASON,
+    ),
+    (
+        "SN-List-SysUsers",
+        "/inputSchema/properties/order_by/description",
+        Some(ORDER_BY_DESC_620),
+        ORDER_BY_EXAMPLE_REASON,
+    ),
+    (
+        "SN-List-CmdbCis",
+        "/inputSchema/properties/order_by/description",
+        Some(ORDER_BY_DESC_620),
+        ORDER_BY_EXAMPLE_REASON,
+    ),
+    (
+        "SN-List-SysUserGroups",
+        "/inputSchema/properties/order_by/description",
+        Some(ORDER_BY_DESC_620),
+        ORDER_BY_EXAMPLE_REASON,
+    ),
+    (
+        "SN-List-ChangeRequests",
+        "/inputSchema/properties/order_by/description",
+        Some(ORDER_BY_DESC_620),
+        ORDER_BY_EXAMPLE_REASON,
+    ),
+    (
+        "SN-List-Problems",
+        "/inputSchema/properties/order_by/description",
+        Some(ORDER_BY_DESC_620),
+        ORDER_BY_EXAMPLE_REASON,
+    ),
+    (
+        "SN-List-Update-Sets",
+        "/inputSchema/properties/order_by/description",
+        Some(UPDATE_SETS_ORDER_BY_DESC_620),
+        ORDER_BY_EXAMPLE_REASON,
+    ),
 ];
 
+const ORDER_BY_EXAMPLE_REASON: &str =
+    "7.4: the 6.2.0 example `created_on` is not a field; it is `sys_created_on`";
+const ORDER_BY_DESC_620: &str =
+    r#"Field to sort by (e.g., "created_on" or "-priority" for descending) (optional)"#;
+const UPDATE_SETS_ORDER_BY_DESC_620: &str =
+    r#"Field to sort by (e.g., "created_on" or "-sys_created_on" for descending) (optional)"#;
 const BATCH_CREATE_DESC_620: &str = "Create multiple related records in one operation with variable references and transactional support. Reports progress during execution.";
 const SET_CURRENT_APPLICATION_DESC_620: &str = "Set the current application scope using the UI picker and verify the change in the same session. Reports the previous scope; returns an error if the change cannot be verified.";
 const BATCH_UPDATE_DESC_620: &str =

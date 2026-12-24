@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (7.4.0)
+
+### Fixed
+
+- `order_by` now sorts. `SN-Query-Table`, `SN-Natural-Language-Search`, the `SN-List-*` tools and `SN-List-Update-Sets` sent it as `sysparm_order_by`, which the Table API does not have, so results came back unsorted; it is now sent as `ORDERBY` / `ORDERBYDESC` conditions at the end of `sysparm_query`. It takes comma-separated field names or dot-walks (lowercase letters, digits, `_`, `.`), each optionally prefixed with `-`; any other value is refused with `-32602` before a request is sent. A sort the query itself holds stays ahead of `order_by` (see [API reference](docs/API_REFERENCE.md#sorting-with-order_by)). The schema example `created_on` is now `sys_created_on`.
+
 ## 7.3.1 - 2026-12-23 (npm `next` first; `latest` moves when promoted)
 
 7.3.0 was tagged but never published to npm, so this is the first published release with the 7.3.0 changes below. It is also the first release on npm, Docker and Homebrew whose macOS and Windows binaries are code-signed.
