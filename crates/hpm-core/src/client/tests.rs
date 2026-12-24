@@ -251,7 +251,7 @@ fn auth_of(r: &HttpRequest) -> String {
 // ---- pagination -------------------------------------------------------------
 
 #[tokio::test]
-async fn get_records_sends_offset_and_order_in_6x_order() {
+async fn get_records_sends_offset_and_folds_order_into_the_query() {
     let h = harness(
         basic(Some("pw")),
         FakeTransport::new(ok_result(json!([]))),
@@ -272,9 +272,98 @@ async fn get_records_sends_offset_and_order_in_6x_order() {
     assert_eq!(
         h.transport.requests()[0].url,
         format!(
-            "{URL}/api/now/table/incident?sysparm_query=active%3Dtrue&sysparm_limit=10&sysparm_fields=sys_id%2Cnumber&sysparm_offset=20&sysparm_order_by=number"
+            "{URL}/api/now/table/incident?sysparm_query=active%3Dtrue%5EORDERBYnumber&sysparm_limit=10&sysparm_fields=sys_id%2Cnumber&sysparm_offset=20"
         )
     );
+}
+
+#[tokio::test]
+async fn get_records_appends_order_by_after_the_callers_query() {
+    let h = harness(
+        basic(Some("pw")),
+        FakeTransport::new(ok_result(json!([]))),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    let cases = [
+        (None, "number", "ORDERBYnumber"),
+        (None, "-number", "ORDERBYDESCnumber"),
+        (Some("active=true"), "number", "active=true^ORDERBYnumber"),
+        (
+            Some("active=true"),
+            "-number",
+            "active=true^ORDERBYDESCnumber",
+        ),
+        (
+            Some("priority=1^NQpriority=2"),
+            "number",
+            "priority=1^NQpriority=2^ORDERBYnumber",
+        ),
+        (
+            Some("ORDERBYpriority"),
+            "-number",
+            "ORDERBYpriority^ORDERBYDESCnumber",
+        ),
+        // `^^` is a literal caret: only an unpaired trailing one is dropped.
+        (Some("active=true^"), "number", "active=true^ORDERBYnumber"),
+        (Some("name=a^^"), "number", "name=a^^^ORDERBYnumber"),
+        (
+            None,
+            " priority , -caller_id.u_name2,",
+            "ORDERBYpriority^ORDERBYDESCcaller_id.u_name2",
+        ),
+        // No sort key: the query goes out untouched.
+        (Some("active=true^"), " , ", "active=true^"),
+    ];
+    for (query, order_by, want) in cases {
+        let q = RecordQuery {
+            query: query.map(str::to_owned),
+            order_by: Some(order_by.to_owned()),
+            ..RecordQuery::default()
+        };
+        assert!(h.client.get_records("incident", &q).await.is_ok());
+        let sent = h.transport.requests().pop().expect("a request");
+        assert_eq!(
+            sent.url,
+            format!(
+                "{URL}/api/now/table/incident?{}",
+                form_encode(&[("sysparm_query", want)])
+            ),
+            "{query:?} {order_by:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn get_records_refuses_an_order_by_that_is_not_field_names() {
+    let h = harness(
+        basic(Some("pw")),
+        FakeTransport::new(ok_result(json!([]))),
+        FakePoster::new(vec![]),
+        Value::Null,
+    );
+    for order_by in [
+        "number^active=true",
+        "number,x^NQsys_idISNOTEMPTY",
+        "DESCnumber",
+        "--number",
+        "-",
+        "caller_id.",
+        "number desc",
+        "a=b",
+    ] {
+        let q = RecordQuery {
+            order_by: Some(order_by.to_owned()),
+            ..RecordQuery::default()
+        };
+        let err = h
+            .client
+            .get_records("incident", &q)
+            .await
+            .expect_err(order_by);
+        assert!(err.message.starts_with("order_by must be"), "{order_by}");
+    }
+    assert!(h.transport.requests().is_empty());
 }
 
 #[tokio::test]

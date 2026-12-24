@@ -1811,7 +1811,7 @@
   "tools70": {
     "fixture": {
       "path": "fixtures/tools-list-7.0.json",
-      "sha256": "e7b5004712c69d5b7f299e1bbd2d01743dbaf9aefe9e6f395339882a8b7fe605",
+      "sha256": "67fd50dbda7f581160e12a3c401c3c23dc4bcbef242313ad8f2a73d781b9e57a",
       "origin": "generated from the Rust registry: HPM_WRITE_TOOLS_LIST=1 cargo test -p hpm-tools --test tools_list (Q1 re-capture, plan W3 §6 item 1)"
     },
     "relation": "Registration order (tools.items); names, descriptions and inputSchemas equal to tools.fixture except deviations; plus D-05 annotation_hints (crates/hpm-types/data/tool-classification.json) as `annotations`. Enforced by crates/hpm-tools/tests/tools_list.rs.",
@@ -1852,6 +1852,54 @@
         "pointer": "/inputSchema/properties/allow_trigger_fallback",
         "decision": "owner decision P4-2",
         "was": null
+      },
+      {
+        "tool": "SN-Query-Table",
+        "pointer": "/inputSchema/properties/order_by/description",
+        "decision": "7.4 field-name correction",
+        "was": "Field to sort by (e.g., \"created_on\" or \"-priority\" for descending) (optional)"
+      },
+      {
+        "tool": "SN-List-Incidents",
+        "pointer": "/inputSchema/properties/order_by/description",
+        "decision": "7.4 field-name correction",
+        "was": "Field to sort by (e.g., \"created_on\" or \"-priority\" for descending) (optional)"
+      },
+      {
+        "tool": "SN-List-SysUsers",
+        "pointer": "/inputSchema/properties/order_by/description",
+        "decision": "7.4 field-name correction",
+        "was": "Field to sort by (e.g., \"created_on\" or \"-priority\" for descending) (optional)"
+      },
+      {
+        "tool": "SN-List-CmdbCis",
+        "pointer": "/inputSchema/properties/order_by/description",
+        "decision": "7.4 field-name correction",
+        "was": "Field to sort by (e.g., \"created_on\" or \"-priority\" for descending) (optional)"
+      },
+      {
+        "tool": "SN-List-SysUserGroups",
+        "pointer": "/inputSchema/properties/order_by/description",
+        "decision": "7.4 field-name correction",
+        "was": "Field to sort by (e.g., \"created_on\" or \"-priority\" for descending) (optional)"
+      },
+      {
+        "tool": "SN-List-ChangeRequests",
+        "pointer": "/inputSchema/properties/order_by/description",
+        "decision": "7.4 field-name correction",
+        "was": "Field to sort by (e.g., \"created_on\" or \"-priority\" for descending) (optional)"
+      },
+      {
+        "tool": "SN-List-Problems",
+        "pointer": "/inputSchema/properties/order_by/description",
+        "decision": "7.4 field-name correction",
+        "was": "Field to sort by (e.g., \"created_on\" or \"-priority\" for descending) (optional)"
+      },
+      {
+        "tool": "SN-List-Update-Sets",
+        "pointer": "/inputSchema/properties/order_by/description",
+        "decision": "7.4 field-name correction",
+        "was": "Field to sort by (e.g., \"created_on\" or \"-sys_created_on\" for descending) (optional)"
       }
     ]
   }

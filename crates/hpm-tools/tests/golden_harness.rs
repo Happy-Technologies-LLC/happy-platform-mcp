@@ -71,7 +71,16 @@ mod selftest {
                 self.clients.client(ctx).await?
             };
             let table = args["table_name"].as_str().unwrap_or_default();
-            // `const { limit = 25 } = args`, then `getRecords` param order.
+            // `const { limit = 25 } = args`, then `getRecords` param order; the
+            // sort goes into `sysparm_query` (deviation from 6.2.0).
+            let order = param(args.get("order_by")).map(|o| match o.strip_prefix('-') {
+                Some(field) => format!("ORDERBYDESC{field}"),
+                None => format!("ORDERBY{o}"),
+            });
+            let query = match (param(args.get("query")), order) {
+                (Some(q), Some(order)) => Some(format!("{q}^{order}")),
+                (q, order) => q.or(order),
+            };
             let mut limit = args.get("limit").cloned().unwrap_or(json!(25));
             if self.variant == Variant::WrongLimit {
                 limit = json!(limit.as_u64().unwrap_or(0) + 1);
@@ -81,11 +90,10 @@ mod selftest {
             {
                 let mut q = url.query_pairs_mut();
                 for (key, value) in [
-                    ("sysparm_query", param(args.get("query"))),
+                    ("sysparm_query", query),
                     ("sysparm_limit", param(Some(&limit))),
                     ("sysparm_fields", param(args.get("fields"))),
                     ("sysparm_offset", param(args.get("offset"))),
-                    ("sysparm_order_by", param(args.get("order_by"))),
                 ] {
                     if let Some(v) = value {
                         q.append_pair(key, &v);
@@ -313,14 +321,14 @@ mod selftest {
         let world = World::start().await;
         let err = harness::replay_with(
             &world,
-            &golden("crud/SN-Query-Table__basic.json"),
+            &golden("crud/SN-Query-Table__offset-defaults.json"),
             wrong_limit,
         )
         .await
         .expect_err("a wrong sysparm_limit must not replay clean");
         assert!(err.contains("step 0 outbound"), "{err}");
-        assert!(err.contains("sysparm_limit=3"), "{err}");
-        assert!(err.contains("sysparm_limit=2"), "{err}");
+        assert!(err.contains("sysparm_limit=26"), "{err}");
+        assert!(err.contains("sysparm_limit=25"), "{err}");
     }
 
     #[tokio::test]
