@@ -533,7 +533,8 @@ async fn dispatch<S: Sn>(kind: Kind, call: &mut Call<'_, S>, args: &Value) -> Re
 
 /// A warning naming the requested values the created record does not have
 /// (dropped, defaulted or recalculated by the platform); empty when it has them
-/// all.
+/// all. Values are quoted as they are, never escaped: a line break written as
+/// `\n` would join the next word and hide it from an embedder's `DataProtector`.
 fn not_kept(requested: &Value, record: &Value) -> String {
     let mut lines = String::new();
     // Whether any line is a value seen to differ, not just a field not returned.
@@ -554,7 +555,7 @@ fn not_kept(requested: &Value, record: &Value) -> String {
             Some(stored)
                 if stored == want && reference && !is_sys_id(&want) && want != "global" =>
             {
-                format!("{stored:?} is stored as text and names no record")
+                format!("\"{stored}\" is stored as text and names no record")
             }
             Some(stored) if stored == want => continue,
             // A reference given by name comes back as the sys_id it resolved to.
@@ -562,12 +563,12 @@ fn not_kept(requested: &Value, record: &Value) -> String {
                 continue;
             }
             Some(stored) if field == "priority" => {
-                format!("got {stored:?} (calculated from impact and urgency)")
+                format!("got \"{stored}\" (calculated from impact and urgency)")
             }
-            Some(stored) => format!("got {stored:?}"),
+            Some(stored) => format!("got \"{stored}\""),
         };
         differs |= returned;
-        lines.push_str(&format!("- {field}: requested {want:?}, {why}\n"));
+        lines.push_str(&format!("- {field}: requested \"{want}\", {why}\n"));
     }
     if lines.is_empty() {
         lines
@@ -820,6 +821,18 @@ mod tests {
         }
         assert_eq!(warning.lines().count(), 4, "{warning}");
         assert_eq!(not_kept(&json!({"short_description": "s"}), &record), "");
+        // Values keep their line breaks and quotes: escaped, they would hide
+        // from a data protector's word boundaries.
+        let warning = not_kept(
+            &json!({"description": "a\n123-45-6789"}),
+            &json!({"description": "say \"hi\"\n987-65-4321\t555"}),
+        );
+        assert!(
+            warning.contains(
+                "- description: requested \"a\n123-45-6789\", got \"say \"hi\"\n987-65-4321\t555\"\n"
+            ),
+            "{warning}"
+        );
         // Nothing seen to differ: the values are unconfirmed, not dropped.
         let warning = not_kept(&json!({"urgency": "1"}), &record);
         assert!(

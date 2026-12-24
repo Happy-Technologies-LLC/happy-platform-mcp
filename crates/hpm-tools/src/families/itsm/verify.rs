@@ -277,7 +277,7 @@ fn why_not(field: &str, requested: &str, before: &Value, after: &Value) -> Optio
             };
             if !applied {
                 return Some(format!(
-                    "requested {requested:?}, the record has {}",
+                    "requested \"{requested}\", the record has {}",
                     labelled(after, field)
                 ));
             }
