@@ -216,6 +216,26 @@ impl McpHandler {
         instance: Option<&Value>,
         cancel: CancellationToken,
     ) -> Result<hpm_types::context::RequestContext, ErrorData> {
+        self.admit_in(context, self.inner.registry.as_deref(), instance, cancel)
+    }
+
+    /// Step 0 of a skill request. Bundled text belongs to no instance, so none is
+    /// resolved: the caller's default is neither authorized against nor audited.
+    fn admit_bundled(
+        &self,
+        context: &RequestContext<RoleServer>,
+        cancel: CancellationToken,
+    ) -> Result<hpm_types::context::RequestContext, ErrorData> {
+        self.admit_in(context, None, None, cancel)
+    }
+
+    fn admit_in(
+        &self,
+        context: &RequestContext<RoleServer>,
+        registry: Option<&dyn RegistryStore>,
+        instance: Option<&Value>,
+        cancel: CancellationToken,
+    ) -> Result<hpm_types::context::RequestContext, ErrorData> {
         let inner = &self.inner;
         // Modern requests carry version and capabilities per request (`_meta`);
         // legacy ones negotiated them at initialize.
@@ -265,7 +285,7 @@ impl McpHandler {
             (None, TransportKind::Stdio) => Some(Principal::LocalOperator),
             (None, _) => None,
         };
-        if let (Some(registry), Some(principal)) = (&inner.registry, principal) {
+        if let (Some(registry), Some(principal)) = (registry, principal) {
             match registry
                 .snapshot_for(&principal)
                 .resolve_requested(instance)
@@ -623,7 +643,7 @@ impl ServerHandler for McpHandler {
         if !skills_era(&context) {
             return Err(ErrorData::method_not_found::<ListSkillsRequestMethod>());
         }
-        let ctx = self.admit(&context, None, CancellationToken::new())?;
+        let ctx = self.admit_bundled(&context, CancellationToken::new())?;
         let dispatcher = &self.inner.dispatcher;
         let mut skills = Vec::with_capacity(self.inner.skills.len());
         for (skill, entry) in dispatcher.skills().iter().zip(&self.inner.skills) {
@@ -645,7 +665,7 @@ impl ServerHandler for McpHandler {
         if !skills_era(&context) {
             return Err(ErrorData::method_not_found::<GetSkillRequestMethod>());
         }
-        let ctx = self.admit(&context, None, CancellationToken::new())?;
+        let ctx = self.admit_bundled(&context, CancellationToken::new())?;
         let dispatcher = &self.inner.dispatcher;
         let found = dispatcher
             .skills()
@@ -747,19 +767,22 @@ impl ServerHandler for McpHandler {
         // runs the embedder's dispatcher and can last as long as a tool.
         let _charge = self.take_charge(&context);
         let cancel = CancellationToken::new();
-        let ctx = self.admit(&context, None, cancel.clone())?;
-        let Some(res) = self
+        let res = self
             .inner
             .dispatcher
             .resources()
             .iter()
-            .find(|r| r.uri == request.uri)
-        else {
-            if skills_era(&context)
-                && let Some(file) = self.inner.dispatcher.skill_file(&request.uri)
-            {
-                return self.read_skill(file, ctx, &context, &cancel).await;
-            }
+            .find(|r| r.uri == request.uri);
+        if res.is_none()
+            && skills_era(&context)
+            && let Some(file) = self.inner.dispatcher.skill_file(&request.uri)
+        {
+            let ctx = self.admit_bundled(&context, cancel.clone())?;
+            return self.read_skill(file, ctx, &context, &cancel).await;
+        }
+        // Before the unknown-URI answer: a failed admission wins over it.
+        let ctx = self.admit(&context, None, cancel.clone())?;
+        let Some(res) = res else {
             // Owner decision (SEP-2164), every era: unknown URI is -32602 + data.uri.
             return Err(ErrorData::invalid_params(
                 format!("Unknown resource: {}", request.uri),

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, test } from '@jest/globals';
 import { bundle, bundleFromCheckout, main } from '../scripts/sync-skills.mjs';
 
@@ -57,6 +58,8 @@ describe('vendored skills', () => {
     ['a YAML anchor', { 'SKILL.md': skillMd('name: &n demo\ndescription: *n') }, /anchor/],
     ['retypable YAML', { 'SKILL.md': skillMd('name: demo\ndescription: d\nmanual: yes') }, /retype/],
     ['dashes in a value', { 'SKILL.md': skillMd('name: demo\ndescription: "a --- b"') }, /contains "---"/],
+    ['"&" before a word', { 'SKILL.md': skillMd('name: demo\ndescription: "read &write"') }, /space after "&"/],
+    ['"&" in a nested value', { 'SKILL.md': skillMd('name: demo\ndescription: d\ntags: ["a&&b"]') }, /space after "&"/],
     ['tools.mcp that is not a list', { 'SKILL.md': skillMd('name: demo\ndescription: d\ntools:\n  mcp: SN-Query-Table') }, /tools\.mcp/],
     ['an archive', { 'SKILL.md': skillMd(), 'a.zip': 'x' }, /not served/],
     ['a hidden file', { 'SKILL.md': skillMd(), '.env': 'x' }, /do not start with/],
@@ -66,12 +69,19 @@ describe('vendored skills', () => {
     expect(() => build(files)).toThrow(message);
   });
 
+  test('"&" may sit inside a word or before a space', () => {
+    expect(() => build({ 'SKILL.md': skillMd('name: demo\ndescription: "R&D & more"') })).not.toThrow();
+  });
+
   test('a link written as code or with a scheme is not a file reference', () => {
     const body = '`[x](../a.md)`\n\n```md\n[y](../b.md)\n```\n\n[z](https://example.com) [w](#demo)\n';
     expect(() => build({ 'SKILL.md': skillMd(undefined, body) })).not.toThrow();
   });
 
-  test('a checkout is copied only as committed, and --check reports a difference', () => {
+  const SELECTION = '{"schema":1,"skills":[{"name":"demo","path":"skills/admin/demo"}]}';
+
+  /** A committed skills checkout with one `demo` skill, and ways to change it. */
+  const checkout = () => {
     const source = temp();
     const put = (file, text) => {
       fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
@@ -79,12 +89,61 @@ describe('vendored skills', () => {
     };
     const git = (...args) =>
       execFileSync('git', ['-C', source, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { stdio: 'pipe' });
+    const commit = () => {
+      git('add', '-A');
+      git('commit', '--quiet', '-m', 'x');
+    };
     put('package.json', '{"version":"9.9.9"}');
-    put('contracts/mcp-hosted-skills.json', '{"schema":1,"skills":[{"name":"demo","path":"skills/admin/demo"}]}');
+    put('contracts/mcp-hosted-skills.json', SELECTION);
     put('skills/admin/demo/SKILL.md', skillMd());
     git('init', '--quiet');
-    git('add', '-A');
-    git('commit', '--quiet', '-m', 'x');
+    commit();
+    return { source, put, commit };
+  };
+
+  test.each([
+    [
+      'a gitignored file in a skill folder',
+      ({ put, commit }) => {
+        put('.gitignore', '*.log\n');
+        commit();
+        put('skills/admin/demo/debug.log', 'local\n');
+      },
+      /uncommitted changes[\s\S]*debug\.log/,
+    ],
+    [
+      'an uncommitted selection',
+      ({ put }) => put('contracts/mcp-hosted-skills.json', `${SELECTION}\n`),
+      /uncommitted changes[\s\S]*mcp-hosted-skills\.json/,
+    ],
+    [
+      'a committed link to a skill folder outside the checkout',
+      ({ source, commit }) => {
+        const outside = path.join(temp(), 'demo');
+        const folder = path.join(source, 'skills/admin/demo');
+        fs.renameSync(folder, outside);
+        fs.symlinkSync(outside, folder, 'junction');
+        commit();
+      },
+      /skills\/admin\/demo: links are not served/,
+    ],
+  ])('a checkout with %s is refused', (_case, change, message) => {
+    const repo = checkout();
+    change(repo);
+    expect(() => bundleFromCheckout(repo.source)).toThrow(message);
+  });
+
+  test('a script started through a link still runs', () => {
+    const link = path.join(temp(), 'scripts');
+    fs.symlinkSync(fileURLToPath(new URL('../scripts', import.meta.url)), link, 'junction');
+    const output = execFileSync(process.execPath, [path.join(link, 'sync-skills.mjs'), '--check'], { encoding: 'utf8' });
+    expect(output).toMatch(/is up to date/);
+  });
+
+  test('a checkout is copied only as committed, and --check reports a difference', () => {
+    const { source, put } = checkout();
+    // Never copied, so it does not count as a change.
+    put('skills/admin/demo/.DS_Store', 'finder');
 
     const root = temp();
     expect(main(['--from', source], root)).toMatch(/^wrote /);

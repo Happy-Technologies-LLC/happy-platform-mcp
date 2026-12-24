@@ -1,12 +1,12 @@
 //! The MCP Skills extension (SEP-2640) through the real `McpHandler`, over stdio
 //! and Streamable HTTP: the `2026-07-28` surface, what earlier versions keep, and
-//! the authorization seam. No instance is configured anywhere in this binary.
+//! the authorization seam. No test here has a reachable instance.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{BufRead, Write};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -36,17 +36,21 @@ use hpm_types::audit::{
     TerminalOutcome,
 };
 use hpm_types::context::{
-    AdmissionKey, ClientIdentity, DeploymentMode, Principal, RequestContext, TrustedRoot,
-    VerifiedHttpIdentity,
+    AdmissionInput, AdmissionKey, ClientIdentity, DeploymentMode, Principal, ProgressSink,
+    ProtocolVersion, RequestContext, ResolvedInstance, TrustedRoot, VerifiedHttpIdentity,
 };
 use hpm_types::limits::{Admission, AdmissionLimiter, AdmissionPermit, LimitExceeded};
 use hpm_types::operation::{OperationSet, ScriptOperandGuard, Subject};
 use hpm_types::policy::{Decision, PolicyDecision, PolicyEngine, PolicyError};
 use hpm_types::protect::{DataProtector, InputVerdict, ProtectError, Protected, ProtectionContext};
+use hpm_types::registry::{
+    DefaultSource, InstanceEntry, RegistryChange, RegistryError, RegistryStore, RegistryView,
+};
 use hpm_types::tool::{OutputClass, ResultBody, ToolError};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+use tokio_util::sync::CancellationToken;
 use tower::Service;
 
 const MODERN: &str = "2026-07-28";
@@ -227,10 +231,15 @@ impl AuditSink for Spy {
             .flat_map(|ops| ops.0.iter())
             .map(|o| format!("{:?}", o.subject))
             .collect();
+        let instance = aux
+            .ctx
+            .instance()
+            .map(|i| format!(" @{}", i.instance_id))
+            .unwrap_or_default();
         self.0
             .lock()
             .unwrap()
-            .push(format!("{kind} {}", subjects.join(",")));
+            .push(format!("{kind} {}{instance}", subjects.join(",")));
         Box::pin(async { Ok(()) })
     }
     fn failure_policy(&self) -> SinkFailurePolicy {
@@ -238,6 +247,73 @@ impl AuditSink for Spy {
     }
     fn audits_reads(&self) -> bool {
         true
+    }
+}
+
+/// A registry whose selected default is `prod`.
+struct ProdDefault;
+
+impl RegistryStore for ProdDefault {
+    fn snapshot_for(&self, _: &Principal) -> Arc<RegistryView> {
+        Arc::new(RegistryView {
+            registry_version: 1,
+            instances: vec![InstanceEntry {
+                instance_id: "prod-id".into(),
+                name: "prod".into(),
+                canonical_url: "https://prod.invalid".into(),
+                auth: Value::Null,
+                config_version: 1,
+            }],
+            selected_default: Some("prod".into()),
+            default_source: DefaultSource::Registry,
+            env_fallback: false,
+        })
+    }
+    fn apply<'a>(&'a self, _: u64, _: RegistryChange) -> BoxFut<'a, Result<u64, RegistryError>> {
+        panic!("nothing changes the registry")
+    }
+}
+
+/// A caller granted `dev` only: any operation on another instance is denied.
+struct DevOnly;
+
+impl PolicyEngine for DevOnly {
+    fn decide<'a>(
+        &'a self,
+        _: &'a RequestContext,
+        ops: &'a OperationSet,
+    ) -> BoxFut<'a, Result<PolicyDecision, PolicyError>> {
+        let decision = if ops
+            .0
+            .iter()
+            .all(|o| o.instance_id.as_deref().is_none_or(|i| i == "dev-id"))
+        {
+            Decision::Allow
+        } else {
+            Decision::Deny {
+                reason: "OTHER_INSTANCE".into(),
+            }
+        };
+        Box::pin(async move {
+            Ok(PolicyDecision {
+                decision,
+                policy_version: 1,
+            })
+        })
+    }
+    fn visible<'a>(&'a self, _: &'a RequestContext, _: &'a Subject) -> BoxFut<'a, bool> {
+        Box::pin(async { true })
+    }
+    fn enforces(&self) -> bool {
+        true
+    }
+}
+
+struct NoProgress;
+
+impl ProgressSink for NoProgress {
+    fn emit(&self, _: f64, _: Option<f64>, _: Option<String>) -> BoxFut<'_, ()> {
+        Box::pin(async {})
     }
 }
 
@@ -536,6 +612,64 @@ async fn a_refused_admission_limit_refuses_the_read() {
             .is_some_and(|m| m.starts_with("RATE_LIMITED")),
         "{read}"
     );
+}
+
+#[tokio::test]
+async fn a_skill_read_is_neither_authorized_against_nor_audited_as_the_default_instance() {
+    let spy = Arc::new(Spy::default());
+    let mut s = services();
+    s.policy = Arc::new(DevOnly);
+    s.audit = spy.clone();
+    let handler = McpHandler::builder(TrustedRoot::single_user_stdio(), Arc::new(dispatcher(s)))
+        .registry(Arc::new(ProdDefault))
+        .build();
+    let mut client = StdioClient::serve(handler);
+
+    // An ordinary resource is read on the default instance, which is refused.
+    let denied = client
+        .modern("resources/read", json!({"uri": "servicenow://instance"}))
+        .await;
+    assert!(denied.to_string().contains("OTHER_INSTANCE"), "{denied}");
+    let read = client
+        .modern("resources/read", json!({"uri": TRIAGE}))
+        .await;
+    assert!(read["result"]["contents"][0]["text"].is_string(), "{read}");
+    assert_eq!(
+        *spy.0.lock().unwrap(),
+        [
+            "denied Resource(\"servicenow://instance\") @prod-id".to_owned(),
+            format!("read Resource(\"{TRIAGE}\")"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_embedder_context_that_names_an_instance_does_not_bind_a_skill_read_to_it() {
+    let mut s = services();
+    s.policy = Arc::new(DevOnly);
+    let d = dispatcher(s);
+    let ctx = TrustedRoot::single_user_stdio()
+        .admit(
+            AdmissionInput {
+                mcp_request_id: "1".into(),
+                protocol_version: ProtocolVersion::new(MODERN),
+                client_capabilities: Value::Null,
+                client_name: "t".into(),
+                instance: Some(ResolvedInstance {
+                    instance_id: "prod-id".into(),
+                    canonical_url: "https://prod.invalid".into(),
+                    config_version: 1,
+                }),
+                instance_miss: None,
+                cancel: CancellationToken::new(),
+                deadline: Instant::now() + WITHIN,
+                progress: Arc::new(NoProgress),
+            },
+            None,
+        )
+        .expect("admitted");
+    let file = d.skill_file(TRIAGE).expect("bundled");
+    assert!(d.read_skill_file(&ctx, file).await.is_ok());
 }
 
 #[tokio::test]

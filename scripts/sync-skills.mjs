@@ -83,11 +83,15 @@ function frontmatter(skill, text) {
   if (!isDeepStrictEqual(value, JSON.parse(JSON.stringify(value)))) {
     fail(`${skill}/SKILL.md: frontmatter has a value JSON cannot hold`);
   }
-  const refuseDashes = (v) => {
-    if (typeof v === 'string' && v.includes('---')) fail(`${skill}/SKILL.md: frontmatter value contains "---"`);
-    if (v !== null && typeof v === 'object') Object.entries(v).flat().forEach(refuseDashes);
+  // Client rules for text: no `---`, and `&` needs a space after it unless inside a word (`R&D`).
+  const checkText = (v) => {
+    if (typeof v === 'string') {
+      if (v.includes('---')) fail(`${skill}/SKILL.md: frontmatter value contains "---"`);
+      if (/&(?!\s|(?<=[\p{L}\p{N}]&)[\p{L}\p{N}])/u.test(v)) fail(`${skill}/SKILL.md: put a space after "&" in frontmatter`);
+    }
+    if (v !== null && typeof v === 'object') Object.entries(v).flat().forEach(checkText);
   };
-  refuseDashes(value);
+  checkText(value);
   return value;
 }
 
@@ -230,8 +234,18 @@ export function bundleFromCheckout(dir) {
   const contract = json(CONTRACT);
   if (contract.schema !== 1 || !Array.isArray(contract.skills)) fail(`${CONTRACT}: schema 1 with a skills list expected`);
   checkSelection(contract.skills);
-  // The recorded commit must hold exactly what is copied.
-  const dirty = git(dir, 'status', '--porcelain', '--untracked-files=all', '--', 'package.json', ...contract.skills.map((s) => s.path));
+  // The recorded commit must hold exactly what is copied: nothing reached through a link,
+  // and nothing uncommitted, ignored files included.
+  const sources = ['package.json', CONTRACT, ...contract.skills.map((s) => s.path)];
+  const real = fs.realpathSync(dir);
+  for (const source of sources) {
+    if (fs.realpathSync(path.join(real, source)) !== path.join(real, source)) fail(`${source}: links are not served`);
+  }
+  const dirty = git(dir, 'status', '--porcelain', '--untracked-files=all', '--ignored', '--', ...sources)
+    .split('\n')
+    // `readTree` skips these, so they are never copied.
+    .filter((line) => line && !line.endsWith('/.DS_Store'))
+    .join('\n');
   if (dirty) fail(`uncommitted changes in ${dir}:\n${dirty}`);
   const source = { repository: REPOSITORY, version: json('package.json').version, commit: git(dir, 'rev-parse', 'HEAD') };
   const skills = contract.skills.map((s) => ({ name: s.name, path: s.path, files: readTree(path.join(dir, s.path)) }));
@@ -299,7 +313,8 @@ export function main(argv, root = path.resolve(path.dirname(fileURLToPath(import
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// `import.meta.url` is the real path, so a script started through a link must compare as one.
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   try {
     console.log(main(process.argv.slice(2)));
   } catch (error) {

@@ -778,14 +778,18 @@ impl Dispatcher {
 
     /// `resources/read` of a skill file: policy, admission limit and audit as for
     /// any resource. The bytes are bundled public text, so the protector never
-    /// sees them and no instance is involved; the caller serves `file` itself and
-    /// holds the permit until it has.
+    /// sees them and no instance is involved, even when `ctx` names one; the
+    /// caller serves `file` itself and holds the permit until it has.
     pub async fn read_skill_file(
         &self,
         ctx: &RequestContext,
         file: &SkillFile,
     ) -> Result<AdmissionPermit, ToolError> {
-        let ops = Self::read_ops(ctx, file.subject.clone());
+        // Bundled text belongs to no instance: the caller's default must not decide.
+        let ops = Arc::new(OperationSet(vec![Operation::new(
+            file.subject.clone(),
+            Action::Read,
+        )]));
         let site = Site::new("").with_ops(&ops);
         let admitted = self
             .admit_read(&site, ctx, &file.subject, ops.clone(), None)
