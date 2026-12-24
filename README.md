@@ -309,7 +309,7 @@ From 7.4.0 the server offers skills from [happy-platform-skills](https://github.
 
 Supported clients:
 
-- Claude Code 2.1.331 or later, in interactive sessions (not `claude -p`).
+- Claude Code 2.1.331 or later, signed in, in interactive sessions (not `claude -p`). On Team and Enterprise plans, skills from MCP servers are [off until the organization turns them on](https://code.claude.com/docs/en/mcp#mcp-skill-availability). If the skills do not appear after an upgrade, start Claude Code once with `MCP_PROTOCOL_NEGOTIATION=auto`: it can keep using the earlier protocol with a server for 7 days.
 - VS Code.
 
 With other clients, install the [`happy-platform-skills`](https://www.npmjs.com/package/happy-platform-skills) npm package instead.
