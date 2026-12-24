@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (7.4.0)
+## 7.4.0 - 2026-12-24 (npm `next` first; `latest` moves when promoted)
 
 ### Added
 

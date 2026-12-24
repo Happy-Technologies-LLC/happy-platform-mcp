@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "happy-platform-mcp"
-version = "7.3.1"
+version = "7.4.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "hpm-core"
-version = "7.3.1"
+version = "7.4.0"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.22.1",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "hpm-docs"
-version = "7.3.1"
+version = "7.4.0"
 dependencies = [
  "bytes",
  "hpm-tls",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "hpm-protocol"
-version = "7.3.1"
+version = "7.4.0"
 dependencies = [
  "axum",
  "futures-core",
@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "hpm-tls"
-version = "7.3.1"
+version = "7.4.0"
 dependencies = [
  "rcgen",
  "reqwest",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "hpm-tools"
-version = "7.3.1"
+version = "7.4.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -1053,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "hpm-types"
-version = "7.3.1"
+version = "7.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3043,7 +3043,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "7.3.1"
+version = "7.4.0"
 dependencies = [
  "serde_json",
  "sha2 0.11.1",

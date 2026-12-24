@@ -58,7 +58,7 @@ version: '3.8'
 
 services:
   servicenow-mcp-server:
-    image: nczitzer/happy-platform-mcp:7.3.1
+    image: nczitzer/happy-platform-mcp:7.4.0
     container_name: servicenow-mcp-server
     ports:
       - "127.0.0.1:3000:3000"
@@ -446,7 +446,7 @@ spec:
     spec:
       containers:
       - name: servicenow-mcp
-        image: nczitzer/happy-platform-mcp:7.3.1
+        image: nczitzer/happy-platform-mcp:7.4.0
         ports:
         - containerPort: 3000
         env:
