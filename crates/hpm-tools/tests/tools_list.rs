@@ -122,6 +122,40 @@ const DEVIATIONS_FROM_6_2_0: &[(&str, &str, Option<&str>, &str)] = &[
         Some(UPDATE_SETS_ORDER_BY_DESC_620),
         ORDER_BY_EXAMPLE_REASON,
     ),
+    (
+        "SN-Approve-Change",
+        "/description",
+        Some("Approve a change request."),
+        "7.4: 6.2.0 only wrote change_request.approval; the tool approves the caller's \
+         own requested approval and the text says what it does not do",
+    ),
+    (
+        "SN-Close-Problem",
+        "/description",
+        Some("Close a problem with resolution information."),
+        "7.4: the text names the fields written and what a default instance refuses \
+         over the Table API",
+    ),
+    (
+        "SN-Close-Problem",
+        "/inputSchema/properties/resolution_code/description",
+        Some("Resolution code (optional)"),
+        "7.4: the instance's resolution_code choice values",
+    ),
+    (
+        "SN-Close-Problem",
+        "/inputSchema/properties/cause_notes",
+        None,
+        "7.4: optional cause notes, mandatory on the platform for fix_applied",
+    ),
+    (
+        "SN-Catalog-Submit",
+        "/inputSchema/properties/requested_for/description",
+        Some(
+            "User sys_id or username to request on behalf of (optional, defaults to authenticated user)",
+        ),
+        "7.4: record producers reject requested_for",
+    ),
 ];
 
 const ORDER_BY_EXAMPLE_REASON: &str =

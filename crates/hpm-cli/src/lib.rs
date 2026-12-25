@@ -160,6 +160,7 @@ impl SingleUser {
     /// Registers every family and builds the dispatcher with `key` (the process
     /// mints exactly one).
     pub fn dispatcher(self, key: AdmissionKey) -> Result<Arc<Dispatcher>, String> {
+        let skills = skills_enabled(self.config.env().get("HAPPY_MCP_SKILLS").as_deref());
         let credential_store = self.client_deps.credential_store.clone();
         let clients = Arc::new(InstanceClients::from_config(
             self.config.clone(),
@@ -188,8 +189,21 @@ impl SingleUser {
         let credentials = Arc::new(SingleUserCredentialProvider::new(clients));
         let services =
             single_user_services(&registry, credentials, self.usage).map_err(|e| e.to_string())?;
-        Ok(Arc::new(Dispatcher::new(registry, services, key)))
+        let mut dispatcher = Dispatcher::new(registry, services, key);
+        if !skills {
+            dispatcher = dispatcher.without_skills();
+        }
+        Ok(Arc::new(dispatcher))
     }
+}
+
+/// `HAPPY_MCP_SKILLS`: the skills extension is on unless set to `0`, `false`,
+/// `off` or `no` (any case).
+fn skills_enabled(value: Option<&str>) -> bool {
+    !matches!(
+        value.unwrap_or("").trim().to_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
+    )
 }
 
 /// 6.2.0 `booleanEnv` (`src/stdio-server.js:31-33`).

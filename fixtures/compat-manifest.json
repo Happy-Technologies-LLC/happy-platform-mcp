@@ -1811,7 +1811,7 @@
   "tools70": {
     "fixture": {
       "path": "fixtures/tools-list-7.0.json",
-      "sha256": "67fd50dbda7f581160e12a3c401c3c23dc4bcbef242313ad8f2a73d781b9e57a",
+      "sha256": "d73f4d3e63030764ed3e94e255da5e1458bcb27396ffed36bd523346787fc238",
       "origin": "generated from the Rust registry: HPM_WRITE_TOOLS_LIST=1 cargo test -p hpm-tools --test tools_list (Q1 re-capture, plan W3 §6 item 1)"
     },
     "relation": "Registration order (tools.items); names, descriptions and inputSchemas equal to tools.fixture except deviations; plus D-05 annotation_hints (crates/hpm-types/data/tool-classification.json) as `annotations`. Enforced by crates/hpm-tools/tests/tools_list.rs.",
@@ -1900,6 +1900,36 @@
         "pointer": "/inputSchema/properties/order_by/description",
         "decision": "7.4 field-name correction",
         "was": "Field to sort by (e.g., \"created_on\" or \"-sys_created_on\" for descending) (optional)"
+      },
+      {
+        "tool": "SN-Approve-Change",
+        "pointer": "/description",
+        "decision": "7.4 write results match the record",
+        "was": "Approve a change request."
+      },
+      {
+        "tool": "SN-Close-Problem",
+        "pointer": "/description",
+        "decision": "7.4 write results match the record",
+        "was": "Close a problem with resolution information."
+      },
+      {
+        "tool": "SN-Close-Problem",
+        "pointer": "/inputSchema/properties/resolution_code/description",
+        "decision": "7.4 write results match the record",
+        "was": "Resolution code (optional)"
+      },
+      {
+        "tool": "SN-Close-Problem",
+        "pointer": "/inputSchema/properties/cause_notes",
+        "decision": "7.4 write results match the record",
+        "was": null
+      },
+      {
+        "tool": "SN-Catalog-Submit",
+        "pointer": "/inputSchema/properties/requested_for/description",
+        "decision": "7.4 write results match the record",
+        "was": "User sys_id or username to request on behalf of (optional, defaults to authenticated user)"
       }
     ]
   }

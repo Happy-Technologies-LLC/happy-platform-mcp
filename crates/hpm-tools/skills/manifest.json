@@ -1,0 +1,1506 @@
+{
+  "schema": 1,
+  "source": {
+    "repository": "https://github.com/Happy-Technologies-LLC/happy-platform-skills",
+    "version": "2.6.1",
+    "commit": "16bc913536fb9939838a2c84e230bf0f5f057850"
+  },
+  "skills": [
+    {
+      "name": "acl-management",
+      "path": "skills/security/acl-management",
+      "frontmatter": {
+        "name": "acl-management",
+        "version": "1.1.1",
+        "description": "Use when reviewing, designing or debugging ServiceNow ACLs: access denied problems, table, row and field security, and role requirements.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "security",
+          "acl",
+          "access-control",
+          "permissions",
+          "authorization",
+          "rbac"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Query-Table",
+            "SN-Aggregate",
+            "SN-Execute-Background-Script",
+            "SN-Get-Table-Schema"
+          ],
+          "rest": [
+            "/api/now/table/sys_security_acl",
+            "/api/now/table/sys_security_acl_role",
+            "/api/now/table/sys_user_has_role",
+            "/api/now/table/sys_user_grmember"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "30-60 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 19037,
+          "digest": "sha256:e43866be2cb7d4031a08e2f90393b9fb76f0e48a1d20317b3d6c2c0adf737c7c"
+        }
+      ]
+    },
+    {
+      "name": "application-scope",
+      "path": "skills/admin/application-scope",
+      "frontmatter": {
+        "name": "application-scope",
+        "version": "1.0.3",
+        "description": "Manage application scope and matching update sets. Use before creating or changing records in a scoped application, or when changes land in the wrong scope or update set.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "admin",
+          "scope",
+          "application",
+          "development",
+          "scoped-app"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Set-Current-Application",
+            "SN-Set-Update-Set",
+            "SN-Get-Current-Update-Set",
+            "SN-Query-Table",
+            "SN-Create-Record",
+            "SN-Update-Record"
+          ],
+          "rest": [
+            "/api/now/table/sys_app",
+            "/api/now/table/sys_update_set"
+          ],
+          "native": [
+            "Bash",
+            "Read"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "10-15 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 17101,
+          "digest": "sha256:f6825cd60fb7dc681cc982f0163e05f9eb71f55bafcf5d4a18c0564b2ba34b7e"
+        }
+      ]
+    },
+    {
+      "name": "article-generation",
+      "path": "skills/knowledge/article-generation",
+      "frontmatter": {
+        "name": "article-generation",
+        "version": "1.0.3",
+        "description": "Write knowledge articles from incidents, problems, and changes: symptoms, cause, resolution, related articles. Use when turning a resolved record into a draft article.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "knowledge",
+          "article",
+          "generation",
+          "incident",
+          "problem",
+          "change",
+          "authoring",
+          "knowledge-management"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Query-Table",
+            "SN-Natural-Language-Search",
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Add-Work-Notes"
+          ],
+          "rest": [
+            "/api/now/table/kb_knowledge",
+            "/api/now/table/kb_knowledge_base",
+            "/api/now/table/kb_category",
+            "/api/now/table/incident",
+            "/api/now/table/problem",
+            "/api/now/table/change_request",
+            "/api/now/table/m2m_kb_task"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "15-30 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 17582,
+          "digest": "sha256:a4856ccb0d525023ac8e6577cc3860cb0aef6a63aa590f69d5811435fe3eac47"
+        }
+      ]
+    },
+    {
+      "name": "automated-testing",
+      "path": "skills/development/automated-testing",
+      "frontmatter": {
+        "name": "automated-testing",
+        "version": "1.2.1",
+        "description": "Use when creating, changing, running or debugging ServiceNow Automated Test Framework (ATF) tests, suites and steps, or reading their results and logs.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "development",
+          "testing",
+          "atf",
+          "automation",
+          "quality",
+          "tdd",
+          "ci-cd"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Create-Record",
+            "SN-Query-Table",
+            "SN-Update-Record",
+            "SN-Execute-Background-Script",
+            "SN-Aggregate",
+            "SN-Run-ATF-Test",
+            "SN-Run-ATF-Suite",
+            "SN-Get-CICD-Progress",
+            "SN-Get-ATF-Results",
+            "SN-Get-ATF-Test-Logs",
+            "SN-Bulk-Delete"
+          ],
+          "rest": [
+            "/api/now/table/sys_atf_test",
+            "/api/now/table/sys_atf_test_suite",
+            "/api/now/table/sys_atf_step",
+            "/api/now/table/sys_atf_test_result",
+            "/api/now/table/sys_atf_step_config",
+            "/api/sn_cicd/tests/run_test",
+            "/api/sn_cicd/testsuite/run",
+            "/api/sn_cicd/progress/{progress_id}",
+            "/api/sn_cicd/tests/test/results/{result_id}",
+            "/api/sn_cicd/tests/test/results/{result_id}/logs",
+            "/api/sn_cicd/testsuite/results/{result_id}"
+          ],
+          "native": [
+            "Bash",
+            "Read"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "30-60 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 35953,
+          "digest": "sha256:88989b0974c68db8edfd52489ef07bf7871eaefd2ef741acaadb525dfcaa13fc"
+        }
+      ]
+    },
+    {
+      "name": "batch-operations",
+      "path": "skills/admin/batch-operations",
+      "frontmatter": {
+        "name": "batch-operations",
+        "version": "1.1.1",
+        "description": "Bulk create, update, upsert, and delete with relationships, dry runs, and error handling. Use when creating, changing, deleting, or importing many records at once.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "admin",
+          "batch",
+          "bulk",
+          "performance",
+          "optimization",
+          "mass-update",
+          "data-migration"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Batch-Create",
+            "SN-Batch-Update",
+            "SN-Bulk-Update",
+            "SN-Bulk-Delete",
+            "SN-Upsert-Records",
+            "SN-Aggregate",
+            "SN-Query-Table",
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Execute-Background-Script"
+          ],
+          "rest": [
+            "/api/now/table/{table_name}",
+            "/api/now/import/{table_name}"
+          ],
+          "native": [
+            "Bash",
+            "Read"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "20-60 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 23679,
+          "digest": "sha256:ecc2599eb736d76c799fd519e2a1bf2cd68f524464581e9dcc1c1d5114776c6e"
+        }
+      ]
+    },
+    {
+      "name": "business-rules",
+      "path": "skills/development/business-rules",
+      "frontmatter": {
+        "name": "business-rules",
+        "version": "1.0.3",
+        "description": "Use when writing, changing or debugging ServiceNow business rules: timing, conditions, Glide APIs, recursion, error handling and testing.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "development",
+          "business-rules",
+          "scripting",
+          "server-side",
+          "glide",
+          "automation"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Query-Table",
+            "SN-Get-Record",
+            "SN-Get-Table-Schema",
+            "SN-Execute-Background-Script"
+          ],
+          "rest": [
+            "/api/now/table/sys_script",
+            "/api/now/table/sys_dictionary",
+            "/api/now/table/syslog"
+          ],
+          "native": [
+            "Bash",
+            "Read",
+            "Write"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "15-45 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 31008,
+          "digest": "sha256:c77ddd539d392273e9d4c6ee513704dc1c083648f82c42a9059b48323b5c0f0f"
+        }
+      ]
+    },
+    {
+      "name": "change-management",
+      "path": "skills/itsm/change-management",
+      "frontmatter": {
+        "name": "change-management",
+        "version": "1.0.3",
+        "description": "Use when raising, scheduling, approving, implementing or reviewing a change request: RFC creation, CAB preparation, approvals, implementation and PIR.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "itsm",
+          "change",
+          "rfc",
+          "cab",
+          "approval",
+          "implementation",
+          "pir",
+          "itil"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-List-ChangeRequests",
+            "SN-Add-Change-Comment",
+            "SN-Assign-Change",
+            "SN-Approve-Change",
+            "SN-Query-Table",
+            "SN-Create-Record",
+            "SN-Update-Record"
+          ],
+          "rest": [
+            "/api/now/table/change_request",
+            "/api/now/table/change_task",
+            "/api/now/table/sysapproval_approver",
+            "/api/now/table/std_change_record_producer",
+            "/api/now/table/sys_journal_field"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "30-120 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 26561,
+          "digest": "sha256:1444180ac00a09644dc988aac481334e550c44a3dc2713e1f2c7f54a36bba2b8"
+        }
+      ]
+    },
+    {
+      "name": "client-scripts",
+      "path": "skills/development/client-scripts",
+      "frontmatter": {
+        "name": "client-scripts",
+        "version": "1.0.4",
+        "description": "Use when writing or debugging ServiceNow client scripts: onLoad, onChange, onSubmit and onCellEdit, the g_form API, GlideAjax server calls, and form performance.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "development",
+          "client-scripts",
+          "scripting",
+          "client-side",
+          "forms",
+          "g-form",
+          "glide-ajax",
+          "mobile"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Query-Table",
+            "SN-Get-Record",
+            "SN-Get-Table-Schema"
+          ],
+          "rest": [
+            "/api/now/table/sys_script_client",
+            "/api/now/table/sys_ui_script"
+          ],
+          "native": [
+            "Bash",
+            "Read",
+            "Write"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "30-60 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 36573,
+          "digest": "sha256:71c4fcbe79dbf7f8cd447f477a61f94d2ed2cd75f33812914acd213735816988"
+        }
+      ]
+    },
+    {
+      "name": "data-quality",
+      "path": "skills/cmdb/data-quality",
+      "frontmatter": {
+        "name": "data-quality",
+        "version": "1.1.1",
+        "description": "CMDB data quality management including KPIs, duplicate detection, stale records, and reconciliation. Use when assessing CMDB health or cleaning up incomplete, duplicate, stale, or orphaned CIs.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "cmdb",
+          "data-quality",
+          "governance",
+          "reconciliation",
+          "compliance",
+          "itil"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Query-Table",
+            "SN-Update-Record",
+            "SN-Aggregate",
+            "SN-List-CmdbCis",
+            "SN-Execute-Background-Script",
+            "SN-Get-Table-Schema"
+          ],
+          "rest": [
+            "/api/now/table/cmdb_ci",
+            "/api/now/table/cmdb_rel_ci",
+            "/api/now/table/cmdb_ci_service",
+            "/api/now/stats/cmdb_ci"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "45-60 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 16080,
+          "digest": "sha256:ea5146e436e615473ec6e0cb94370bd2fecad5122a583a5ca49bdcdad9c0f2d4"
+        }
+      ]
+    },
+    {
+      "name": "debugging-techniques",
+      "path": "skills/development/debugging-techniques",
+      "frontmatter": {
+        "name": "debugging-techniques",
+        "version": "1.1.1",
+        "description": "Use when a ServiceNow script, business rule, client script, workflow or flow misbehaves: logs, Script Debugger, session debug, transaction and slow query analysis.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "development",
+          "debugging",
+          "troubleshooting",
+          "logs",
+          "errors"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Query-Table",
+            "SN-Aggregate",
+            "SN-Execute-Background-Script",
+            "SN-Get-Record"
+          ],
+          "rest": [
+            "/api/now/table/syslog",
+            "/api/now/table/sys_script_execution_history"
+          ],
+          "native": [
+            "Bash",
+            "Read"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "15-30 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 17055,
+          "digest": "sha256:09aad72bca5d90b741935f6f35744d2721fe83df7b8b1677f7c520048c0d1754"
+        }
+      ]
+    },
+    {
+      "name": "deployment-workflow",
+      "path": "skills/admin/deployment-workflow",
+      "frontmatter": {
+        "name": "deployment-workflow",
+        "version": "1.1.1",
+        "description": "Promote changes between instances: update set export, import, preview, conflicts, validation, and back-out. Use when moving configuration or data records to another instance.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "admin",
+          "deployment",
+          "update-set",
+          "migration",
+          "promotion",
+          "rollback",
+          "devops"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Clone-Update-Set",
+            "SN-Move-Records-To-Update-Set",
+            "SN-Inspect-Update-Set",
+            "SN-Upsert-Records",
+            "SN-Query-Table",
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Execute-Background-Script"
+          ],
+          "rest": [
+            "/api/now/table/sys_update_set",
+            "/api/now/table/sys_update_xml",
+            "/api/now/table/sys_remote_update_set",
+            "/api/now/table/sys_update_set_source"
+          ],
+          "native": [
+            "Bash",
+            "Read",
+            "Write"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "30-90 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 17497,
+          "digest": "sha256:7caa246bb8b9fbf2b13cd683cfbeeddc719d6e2e373e5300df8ddb66415ecc07"
+        }
+      ]
+    },
+    {
+      "name": "generic-crud-operations",
+      "path": "skills/admin/generic-crud-operations",
+      "frontmatter": {
+        "name": "generic-crud-operations",
+        "version": "1.1.1",
+        "description": "Query, count, create, read, update, and delete records in any ServiceNow table. Use when a task reads or writes table records and no more specific skill applies.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "admin",
+          "crud",
+          "tables",
+          "api",
+          "basics"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Query-Table",
+            "SN-Aggregate",
+            "SN-Create-Record",
+            "SN-Get-Record",
+            "SN-Update-Record",
+            "SN-Get-Table-Schema",
+            "SN-Discover-Table-Schema",
+            "SN-Batch-Create",
+            "SN-Batch-Update",
+            "SN-Bulk-Delete"
+          ],
+          "rest": [
+            "/api/now/table/{table}"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "beginner",
+        "estimated_time": "10-15 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 14996,
+          "digest": "sha256:3f23642ad944490aae4c742d39ee1724a7bcd6af205f0b64cdf3210fe8a2ee3a"
+        }
+      ]
+    },
+    {
+      "name": "impact-analysis",
+      "path": "skills/cmdb/impact-analysis",
+      "frontmatter": {
+        "name": "impact-analysis",
+        "version": "1.0.1",
+        "description": "Change impact analysis using CMDB relationships, business service mapping, and risk assessment. Use before changing a CI or when working out which services an outage affects.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "cmdb",
+          "impact",
+          "change-management",
+          "risk",
+          "service-mapping",
+          "itil"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Query-Table",
+            "SN-List-CmdbCis",
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Execute-Background-Script"
+          ],
+          "rest": [
+            "/api/now/table/cmdb_ci",
+            "/api/now/table/cmdb_rel_ci",
+            "/api/now/table/svc_ci_assoc",
+            "/api/now/table/cmdb_ci_service",
+            "/api/sn_chg_rest/change/{change_sys_id}/ci"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "20-40 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 17853,
+          "digest": "sha256:ab8d28b12931592ab9f7ba5764d760f74bc395d07eb4c2dc79010f08c85c14b0"
+        }
+      ]
+    },
+    {
+      "name": "incident-lifecycle",
+      "path": "skills/itsm/incident-lifecycle",
+      "frontmatter": {
+        "name": "incident-lifecycle",
+        "version": "1.0.3",
+        "description": "Use when creating, updating, assigning, resolving or closing incidents: the complete incident lifecycle from creation through closure.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "itsm",
+          "incident",
+          "lifecycle",
+          "resolution",
+          "closure",
+          "itil"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Create-Incident",
+            "SN-Get-Incident",
+            "SN-Update-Record",
+            "SN-Assign-Incident",
+            "SN-Resolve-Incident",
+            "SN-Close-Incident",
+            "SN-Add-Work-Notes",
+            "SN-Add-Comment",
+            "SN-Query-Table"
+          ],
+          "rest": [
+            "/api/now/table/incident"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "varies"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 9002,
+          "digest": "sha256:7fe899754b2bc9bbf63f563b96d4f8e6cdab6e341dcaeb308620625143d4086a"
+        }
+      ]
+    },
+    {
+      "name": "incident-triage",
+      "path": "skills/itsm/incident-triage",
+      "frontmatter": {
+        "name": "incident-triage",
+        "version": "1.0.4",
+        "description": "Use when new or unassigned incidents need triage: classify, prioritize and assign them by impact, urgency, category, escalation risk, ownership and SLA exposure.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "itsm",
+          "incident",
+          "triage",
+          "assignment",
+          "priority",
+          "itil"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Query-Table",
+            "SN-Assign-Incident",
+            "SN-Update-Record",
+            "SN-Add-Work-Notes"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "5-15 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 6089,
+          "digest": "sha256:6c116569a9ca77db01655ba88daa4c132ae13f71a1c3a2ca501e9a623cfac373"
+        }
+      ]
+    },
+    {
+      "name": "instance-management",
+      "path": "skills/admin/instance-management",
+      "frontmatter": {
+        "name": "instance-management",
+        "version": "1.1.3",
+        "description": "Route Happy Platform MCP 7.x calls across ServiceNow instances. Use when choosing, checking, or switching the target, or before writing to a shared or production instance.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "admin",
+          "instance",
+          "multi-instance",
+          "environment",
+          "configuration"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Set-Instance",
+            "SN-Get-Current-Instance",
+            "SN-Query-Table",
+            "SN-Create-Record",
+            "SN-Update-Record"
+          ],
+          "cli": [
+            "happy-platform-mcp instance list",
+            "happy-platform-mcp instance test"
+          ],
+          "native": [
+            "Bash",
+            "Read"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "5-10 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 6366,
+          "digest": "sha256:8e59d8e00417428346cd0dd7befdc6f6595032a8f34875e4b8a3689b69c0aef0"
+        }
+      ]
+    },
+    {
+      "name": "item-creation",
+      "path": "skills/catalog/item-creation",
+      "frontmatter": {
+        "name": "item-creation",
+        "version": "1.1.0",
+        "description": "Complete guide to creating and configuring service catalog items with variables, categories, and fulfillment. Use when building or changing a catalog request form.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "catalog",
+          "item",
+          "variables",
+          "sc-cat-item",
+          "service-catalog",
+          "itil"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Query-Table",
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Catalog-Get-Item"
+          ],
+          "rest": [
+            "/api/now/table/sc_cat_item",
+            "/api/now/table/item_option_new",
+            "/api/now/table/sc_category",
+            "/api/now/table/io_set_item"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "20-45 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 16146,
+          "digest": "sha256:3871531e3ba889d2970ff83b423168d603f916570a1c6d87bda972cacd386f48"
+        }
+      ]
+    },
+    {
+      "name": "major-incident",
+      "path": "skills/itsm/major-incident",
+      "frontmatter": {
+        "name": "major-incident",
+        "version": "1.0.3",
+        "description": "Use when a P1 or major incident needs coordination: declaration, bridge calls, stakeholder communication, incident commander duties and post-incident review.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "itsm",
+          "incident",
+          "major-incident",
+          "p1",
+          "crisis",
+          "bridge-call",
+          "pir",
+          "itil"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Create-Incident",
+            "SN-Update-Record",
+            "SN-Add-Work-Notes",
+            "SN-Add-Comment",
+            "SN-Query-Table",
+            "SN-Assign-Incident",
+            "SN-Natural-Language-Search",
+            "SN-Create-Record",
+            "SN-Resolve-Incident",
+            "SN-Close-Incident"
+          ],
+          "rest": [
+            "/api/now/table/incident",
+            "/api/now/table/sys_journal_field",
+            "/api/now/table/sys_user_group",
+            "/api/now/table/task_ci",
+            "/api/now/table/problem"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "expert",
+        "estimated_time": "30-120 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 19512,
+          "digest": "sha256:509ed361575dc3d350044f94a4654ccb82344d6fa798dc27c6dc43aaaea5386d"
+        }
+      ]
+    },
+    {
+      "name": "natural-language-queries",
+      "path": "skills/itsm/natural-language-queries",
+      "frontmatter": {
+        "name": "natural-language-queries",
+        "version": "1.1.0",
+        "description": "Use parser-verified Happy Platform MCP 7.x natural-language search phrases and fall back to precise encoded table queries",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "itsm",
+          "search",
+          "natural-language",
+          "queries"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Natural-Language-Search",
+            "SN-Query-Table"
+          ],
+          "rest": [
+            "/api/now/table/{table}"
+          ]
+        },
+        "complexity": "beginner",
+        "estimated_time": "5-10 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 6615,
+          "digest": "sha256:ee1224e0e282dd318ba0248784f62e69e480669d0ba6f8c0106b8f70894b6714"
+        }
+      ]
+    },
+    {
+      "name": "problem-analysis",
+      "path": "skills/itsm/problem-analysis",
+      "frontmatter": {
+        "name": "problem-analysis",
+        "version": "1.1.1",
+        "description": "Use when investigating recurring incidents or working a problem record: root cause analysis, known errors, workarounds, permanent fixes and closure.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "itsm",
+          "problem",
+          "rca",
+          "root-cause",
+          "known-error",
+          "workaround",
+          "itil"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-List-Problems",
+            "SN-Add-Problem-Comment",
+            "SN-Query-Table",
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Bulk-Update",
+            "SN-Execute-Background-Script"
+          ],
+          "rest": [
+            "/api/now/table/problem",
+            "/api/now/table/problem_task",
+            "/api/now/table/incident",
+            "/api/now/table/sys_journal_field"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "30-90 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 20609,
+          "digest": "sha256:75aca14d51cb7c44240de1f614e5aca7ff6f8fc962a1e3aa679a931a0ae06f51"
+        }
+      ]
+    },
+    {
+      "name": "query-generation",
+      "path": "skills/reporting/query-generation",
+      "frontmatter": {
+        "name": "query-generation",
+        "version": "1.1.1",
+        "description": "Generate ServiceNow encoded queries, aggregates, and report filters from natural language descriptions. Use when a data question has to become a query, a count or other total, or a report.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "reporting",
+          "queries",
+          "aggregate",
+          "glide-aggregate",
+          "filters",
+          "encoded-query",
+          "sys-report",
+          "natural-language",
+          "data-analysis"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Query-Table",
+            "SN-Aggregate",
+            "SN-Get-Table-Schema",
+            "SN-Discover-Table-Schema",
+            "SN-Create-Record",
+            "SN-Execute-Background-Script"
+          ],
+          "rest": [
+            "/api/now/table/sys_report",
+            "/api/now/table/pa_indicators",
+            "/api/now/table/sys_dictionary"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "15-30 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 18102,
+          "digest": "sha256:2b2666ab13105efc3c1ab1d0eff8cecf7b79590a28614c3700d0ee3398563540"
+        }
+      ]
+    },
+    {
+      "name": "request-fulfillment",
+      "path": "skills/catalog/request-fulfillment",
+      "frontmatter": {
+        "name": "request-fulfillment",
+        "version": "1.1.0",
+        "description": "Service catalog ordering, request processing, fulfillment workflows, and task management. Use when ordering a catalog item or working REQ, RITM, or catalog task records.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "catalog",
+          "request",
+          "fulfillment",
+          "service-catalog",
+          "itil"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Catalog-Get-Categories",
+            "SN-Catalog-Search-Items",
+            "SN-Catalog-Get-Item",
+            "SN-Catalog-Submit",
+            "SN-Query-Table",
+            "SN-Update-Record"
+          ],
+          "rest": [
+            "/api/now/table/sc_request",
+            "/api/now/table/sc_req_item",
+            "/api/now/table/sc_task",
+            "/api/sn_sc/servicecatalog/items"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "15-30 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 9941,
+          "digest": "sha256:9b5ef33ec7e7faabac42c48616792bec851618a9aa2287b106efb288590ab825"
+        }
+      ]
+    },
+    {
+      "name": "schema-discovery",
+      "path": "skills/admin/schema-discovery",
+      "frontmatter": {
+        "name": "schema-discovery",
+        "version": "1.0.2",
+        "description": "Explore table schemas, fields, and relationships. Use when you need field names, types, choice values, or references before querying or scripting an unfamiliar table.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "admin",
+          "schema",
+          "tables",
+          "discovery",
+          "metadata",
+          "development"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Get-Table-Schema",
+            "SN-List-Available-Tables",
+            "SN-Discover-Table-Schema",
+            "SN-Explain-Field",
+            "SN-Query-Table"
+          ],
+          "rest": [
+            "/api/now/table/sys_dictionary",
+            "/api/now/table/sys_db_object",
+            "/api/now/table/sys_documentation"
+          ],
+          "native": [
+            "Bash",
+            "Read"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "10-30 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 16434,
+          "digest": "sha256:b35b03f02648133869dfce70234631fb274067dcfea913cbb93c710ccc303d12"
+        }
+      ]
+    },
+    {
+      "name": "script-execution",
+      "path": "skills/admin/script-execution",
+      "frontmatter": {
+        "name": "script-execution",
+        "version": "1.1.2",
+        "description": "Run background scripts with parsed output, scope selection, and rollback, or generate fix scripts. Use when no record, batch, or bulk tool can do the job.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "admin",
+          "scripts",
+          "automation",
+          "rollback",
+          "fix-scripts",
+          "debugging",
+          "development"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Execute-Background-Script",
+            "SN-Create-Fix-Script",
+            "SN-Query-Table",
+            "SN-Get-Record",
+            "SN-Create-Record",
+            "SN-Set-Update-Set",
+            "SN-Move-Records-To-Update-Set"
+          ],
+          "rest": [
+            "/sys.scripts.do",
+            "/api/now/table/sys_script_execution_history",
+            "/api/now/table/sys_rollback_context",
+            "/api/now/table/sys_trigger",
+            "/api/now/table/syslog",
+            "/api/now/table/sys_script_fix"
+          ],
+          "native": [
+            "Bash",
+            "Read"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "10-30 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 29821,
+          "digest": "sha256:44e3a8b47d01b717a5c6397e658c8715bf377ba99cca5f6c7718e5b9ecfb59ef"
+        }
+      ]
+    },
+    {
+      "name": "script-includes",
+      "path": "skills/development/script-includes",
+      "frontmatter": {
+        "name": "script-includes",
+        "version": "1.0.4",
+        "description": "Use when writing or reviewing ServiceNow Script Includes: classes, client-callable GlideAjax, inheritance, scoping, security and testing.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "development",
+          "script-includes",
+          "scripting",
+          "server-side",
+          "classes",
+          "reusability"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Query-Table",
+            "SN-Get-Record",
+            "SN-Execute-Background-Script",
+            "SN-Get-Table-Schema"
+          ],
+          "rest": [
+            "/api/now/table/sys_script_include",
+            "/api/now/table/sys_scope"
+          ],
+          "native": [
+            "Bash",
+            "Read",
+            "Write"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "45-90 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 50081,
+          "digest": "sha256:1a133d07f7c3ca88c06f9563c1399bffa49de7d968273d13b3f08c845adaf721"
+        }
+      ]
+    },
+    {
+      "name": "scripted-rest-apis",
+      "path": "skills/development/scripted-rest-apis",
+      "frontmatter": {
+        "name": "scripted-rest-apis",
+        "version": "1.0.1",
+        "description": "Use when building, securing, versioning or testing ServiceNow Scripted REST APIs for custom integrations.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "development",
+          "rest-api",
+          "integration",
+          "scripted-rest",
+          "web-services",
+          "api-design",
+          "security"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Create-Record",
+            "SN-Update-Record",
+            "SN-Query-Table",
+            "SN-Get-Table-Schema",
+            "SN-Execute-Background-Script",
+            "SN-Set-Current-Application",
+            "SN-Set-Update-Set"
+          ],
+          "rest": [
+            "/api/now/table/sys_ws_definition",
+            "/api/now/table/sys_ws_operation",
+            "/api/now/table/sys_script_include",
+            "/api/now/table/sys_ws_version"
+          ],
+          "native": [
+            "Bash",
+            "Read",
+            "Write"
+          ]
+        },
+        "complexity": "advanced",
+        "estimated_time": "45-90 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 48733,
+          "digest": "sha256:626fba1e0bced53c80597ccd16ae85aa8a342fdebcf113cfd5ebd34a3f305a5b"
+        }
+      ]
+    },
+    {
+      "name": "servicenow-docs-mcp",
+      "path": "skills/development/servicenow-docs-mcp",
+      "frontmatter": {
+        "name": "servicenow-docs-mcp",
+        "version": "2.0.1",
+        "description": "Find, read and search official ServiceNow product documentation with the documentation tools of Happy Platform MCP 7.x, including the optional local full-text index",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "development",
+          "mcp",
+          "servicenow-docs",
+          "documentation",
+          "search",
+          "sqlite",
+          "fts",
+          "vector",
+          "github",
+          "rag"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Docs-Families",
+            "SN-Docs-Get",
+            "SN-Docs-Search",
+            "SN-Docs-Sync",
+            "SN-Docs-Status"
+          ],
+          "native": [
+            "Read"
+          ]
+        },
+        "complexity": "beginner",
+        "estimated_time": "5-30 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 6255,
+          "digest": "sha256:fffe4fa58eabc2e54c92479eaf623202d52d1808dd4acb0542f03aba7454ba76"
+        }
+      ]
+    },
+    {
+      "name": "update-set-management",
+      "path": "skills/admin/update-set-management",
+      "frontmatter": {
+        "name": "update-set-management",
+        "version": "1.0.3",
+        "description": "Create, track, move, and validate update sets. Use before making configuration changes, or when changes landed in the wrong update set or must go to another instance.",
+        "author": "Happy Technologies LLC",
+        "tags": [
+          "admin",
+          "update-set",
+          "deployment",
+          "migration",
+          "development"
+        ],
+        "platforms": [
+          "claude-code",
+          "claude-desktop",
+          "chatgpt",
+          "cursor",
+          "any"
+        ],
+        "tools": {
+          "mcp": [
+            "SN-Create-Record",
+            "SN-Query-Table",
+            "SN-Set-Update-Set",
+            "SN-Get-Current-Update-Set",
+            "SN-List-Update-Sets",
+            "SN-Inspect-Update-Set",
+            "SN-Move-Records-To-Update-Set",
+            "SN-Clone-Update-Set",
+            "SN-Update-Record",
+            "SN-Upsert-Records"
+          ],
+          "rest": [
+            "/api/now/table/sys_update_set",
+            "/api/now/table/sys_update_xml",
+            "/api/now/table/sys_remote_update_set"
+          ],
+          "native": [
+            "Bash"
+          ]
+        },
+        "complexity": "intermediate",
+        "estimated_time": "15-45 minutes"
+      },
+      "files": [
+        {
+          "path": "SKILL.md",
+          "size": 8963,
+          "digest": "sha256:898e0676f5a6f9909e2cf92c1e3ab37bd066b7548db1e4492f5a5a9829d3dd27"
+        }
+      ]
+    }
+  ]
+}

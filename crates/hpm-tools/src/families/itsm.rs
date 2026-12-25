@@ -10,7 +10,9 @@
 use std::sync::Arc;
 
 use hpm_core::client::http::Method;
-use hpm_core::client::{ClientError, PinnedClient, RecordParams, RecordQuery, path_segment};
+use hpm_core::client::{
+    ClientError, PinnedClient, RecordParams, RecordQuery, path_segment, table_path,
+};
 use hpm_types::BoxFut;
 use hpm_types::context::RequestContext;
 use hpm_types::credential::CredentialNeed;
@@ -30,6 +32,7 @@ mod catalog;
 mod js_out;
 mod ops;
 mod schemas;
+mod verify;
 
 use crate::families::common::failed_outcome;
 use crate::logic::encoded_query::{QueryInfo, add_order_by_fields, analyze_query, query_value};
@@ -216,11 +219,20 @@ trait Sn: Sync {
         table: &str,
         data: &Value,
     ) -> impl Future<Output = Result<Value, ClientError>> + Send;
+    /// The updated record with display values: what the write is judged by.
     fn update(
         &self,
         table: &str,
         sys_id: &str,
         data: &Value,
+    ) -> impl Future<Output = Result<Value, ClientError>> + Send;
+    /// GET returning the whole response body.
+    fn get(&self, path: &str) -> impl Future<Output = Result<Value, ClientError>> + Send;
+    /// PATCH returning the whole response body.
+    fn patch(
+        &self,
+        path: &str,
+        body: &Value,
     ) -> impl Future<Output = Result<Value, ClientError>> + Send;
     /// POST returning the whole response body (`response.data`).
     fn post(
@@ -254,7 +266,18 @@ impl Sn for Live<'_> {
         self.client.create_record(table, data).await
     }
     async fn update(&self, table: &str, sys_id: &str, data: &Value) -> Result<Value, ClientError> {
-        self.client.update_record(table, sys_id, data).await
+        let path = format!(
+            "{}?sysparm_display_value=all",
+            table_path(table, Some(sys_id))?
+        );
+        let mut body = self.client.rest(Method::Put, &path, Some(data)).await?;
+        Ok(body.get_mut("result").map(Value::take).unwrap_or_default())
+    }
+    async fn get(&self, path: &str) -> Result<Value, ClientError> {
+        self.client.rest(Method::Get, path, None).await
+    }
+    async fn patch(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
+        self.client.rest(Method::Patch, path, Some(body)).await
     }
     async fn post(&self, path: &str, body: &Value) -> Result<Value, ClientError> {
         self.client.rest(Method::Post, path, Some(body)).await
@@ -268,6 +291,9 @@ enum Fail {
     Cancelled,
     Client(ClientError),
     Js(String),
+    /// ServiceNow accepted the write but did not (fully) apply it: the text is
+    /// shown as is, also for a committed outcome.
+    NotApplied(String),
 }
 
 impl Fail {
@@ -276,7 +302,7 @@ impl Fail {
         match self {
             Fail::Cancelled => "cancelled".to_owned(),
             Fail::Client(e) => e.message.clone(),
-            Fail::Js(m) => m.clone(),
+            Fail::Js(m) | Fail::NotApplied(m) => m.clone(),
         }
     }
 }
@@ -287,6 +313,7 @@ impl From<Fail> for ToolError {
             Fail::Cancelled => ToolError::Cancelled,
             Fail::Client(e) => e.into(),
             Fail::Js(m) => ToolError::Message(m),
+            Fail::NotApplied(m) => ToolError::Text(m),
         }
     }
 }
@@ -309,6 +336,11 @@ impl<S: Sn> Call<'_, S> {
     async fn records(&self, table: &str, query: RecordQuery) -> Result<Value, Fail> {
         self.check()?;
         self.sn.records(table, &query).await.map_err(Fail::Client)
+    }
+
+    async fn get(&self, path: &str) -> Result<Value, Fail> {
+        self.check()?;
+        self.sn.get(path).await.map_err(Fail::Client)
     }
 
     async fn record(&self, table: &str, sys_id: &str, params: RecordParams) -> Result<Value, Fail> {
@@ -411,6 +443,7 @@ fn query_args(kind: Kind) -> &'static [&'static str] {
         AssignChange => &["change_number", "assigned_to", "assignment_group"],
         AddProblemComment | CloseProblem => &["problem_number"],
         CatalogGetItem => &["sys_id"],
+        CatalogSubmit => &["sys_id", "requested_for"],
         CatalogSearchItems => &["keyword", "category"],
         ValidateConfiguration => &["catalog_item"],
         _ => &[],
@@ -470,8 +503,9 @@ async fn dispatch<S: Sn>(kind: Kind, call: &mut Call<'_, S>, args: &Value) -> Re
             let data = without_instance(args);
             let result = call.mutate(call.sn.create("incident", &data)).await?;
             Ok(format!(
-                "Created Incident: {}\n{}",
+                "Created Incident: {}\n{}{}",
                 tpl(prop(Some(&result), "number")),
+                not_kept(&data, &result),
                 pretty(Some(&result))
             ))
         }
@@ -494,6 +528,54 @@ async fn dispatch<S: Sn>(kind: Kind, call: &mut Call<'_, S>, args: &Value) -> Re
         | AddChangeComment | AssignChange | ApproveChange | AddProblemComment | CloseProblem => {
             ops::run(kind, call, args).await
         }
+    }
+}
+
+/// A warning naming the requested values the created record does not have
+/// (dropped, defaulted or recalculated by the platform); empty when it has them
+/// all. Values are quoted as they are, never escaped: a line break written as
+/// `\n` would join the next word and hide it from an embedder's `DataProtector`.
+fn not_kept(requested: &Value, record: &Value) -> String {
+    let mut lines = String::new();
+    // Whether any line is a value seen to differ, not just a field not returned.
+    let mut differs = false;
+    for (field, want) in requested.as_object().into_iter().flatten() {
+        let want = tpl(Some(want));
+        // Journal fields are never echoed in a returned record.
+        if want.is_empty() || field == "comments" || field == "work_notes" {
+            continue;
+        }
+        let reference = prop(prop(Some(record), field), "link").is_some();
+        let stored = verify::value(record, field);
+        let returned = stored.is_some();
+        let why = match stored {
+            None => "the returned record does not have this field (unknown, or you cannot read it)"
+                .to_owned(),
+            // ServiceNow stores an unmatched name in a reference field as is.
+            Some(stored)
+                if stored == want && reference && !is_sys_id(&want) && want != "global" =>
+            {
+                format!("\"{stored}\" is stored as text and names no record")
+            }
+            Some(stored) if stored == want => continue,
+            // A reference given by name comes back as the sys_id it resolved to.
+            Some(stored) if !stored.is_empty() && !is_sys_id(&want) && reference => {
+                continue;
+            }
+            Some(stored) if field == "priority" => {
+                format!("got \"{stored}\" (calculated from impact and urgency)")
+            }
+            Some(stored) => format!("got \"{stored}\""),
+        };
+        differs |= returned;
+        lines.push_str(&format!("- {field}: requested \"{want}\", {why}\n"));
+    }
+    if lines.is_empty() {
+        lines
+    } else if differs {
+        format!("⚠️ Created, but ServiceNow did not keep these requested values:\n{lines}")
+    } else {
+        format!("⚠️ Created, but these requested values could not be confirmed:\n{lines}")
     }
 }
 
@@ -701,10 +783,10 @@ fn object(pairs: Vec<(&str, Option<Value>)>) -> Value {
     Value::Object(m)
 }
 
-/// `/api/sn_sc/servicecatalog/items/{sys_id}/order_now`.
-fn order_now_path(sys_id: &str) -> Result<String, ClientError> {
+/// `/api/sn_sc/servicecatalog/items/{sys_id}`.
+fn catalog_item_path(sys_id: &str) -> Result<String, ClientError> {
     Ok(format!(
-        "/api/sn_sc/servicecatalog/items/{}/order_now",
+        "/api/sn_sc/servicecatalog/items/{}",
         path_segment(sys_id, "sys_id")?
     ))
 }
@@ -717,6 +799,49 @@ mod tests {
     use super::fake::Fake;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn create_names_the_values_servicenow_did_not_keep() {
+        let link = |v: &str| json!({"link": "https://x/api/now/table/sys_user/y", "value": v});
+        let requested = json!({
+            "short_description": "s", "priority": "1", "assigned_to": "no.such.user",
+            "caller_id": "admin", "u_nope": "x", "comments": "c"
+        });
+        let record = json!({
+            "short_description": "s", "priority": "4",
+            "assigned_to": link("no.such.user"), "caller_id": link("6816f79cc0a8016401c5a33be04be441")
+        });
+        let warning = not_kept(&requested, &record);
+        for line in [
+            "- priority: requested \"1\", got \"4\" (calculated from impact and urgency)",
+            "- assigned_to: requested \"no.such.user\", \"no.such.user\" is stored as text and names no record",
+            "- u_nope: requested \"x\", the returned record does not have this field (unknown, or you cannot read it)",
+        ] {
+            assert!(warning.contains(line), "{warning}");
+        }
+        assert_eq!(warning.lines().count(), 4, "{warning}");
+        assert_eq!(not_kept(&json!({"short_description": "s"}), &record), "");
+        // Values keep their line breaks and quotes: escaped, they would hide
+        // from a data protector's word boundaries.
+        let warning = not_kept(
+            &json!({"description": "a\n123-45-6789"}),
+            &json!({"description": "say \"hi\"\n987-65-4321\t555"}),
+        );
+        assert!(
+            warning.contains(
+                "- description: requested \"a\n123-45-6789\", got \"say \"hi\"\n987-65-4321\t555\"\n"
+            ),
+            "{warning}"
+        );
+        // Nothing seen to differ: the values are unconfirmed, not dropped.
+        let warning = not_kept(&json!({"urgency": "1"}), &record);
+        assert!(
+            warning.starts_with(
+                "\u{26a0}\u{fe0f} Created, but these requested values could not be confirmed:\n"
+            ),
+            "{warning}"
+        );
+    }
 
     #[tokio::test]
     async fn list_incidents_appends_filters_unless_named_and_defaults_limit() {

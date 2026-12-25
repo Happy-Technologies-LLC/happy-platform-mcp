@@ -19,6 +19,7 @@ reqwest.workspace = true # lane E: usage telemetry flush
 tokio = { workspace = true, features = ["time", "sync"] } # lane E: telemetry timer
 getrandom.workspace = true # lane E: telemetry session id
 serde_json.workspace = true
+base64.workspace = true
 thiserror.workspace = true
 jsonschema.workspace = true # C6; root pin disables remote `$ref` fetching
 

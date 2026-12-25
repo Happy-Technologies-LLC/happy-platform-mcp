@@ -309,7 +309,7 @@ async fn check_references(
         };
         let hint = || {
             format!(
-                "{field} is a reference to {target}: {wanted:?} is not the sys_id of an existing {target} record. Pass the record's sys_id (look it up with SN-Query-Table), not its name or display value"
+                "{field} is a reference to {target}: \"{wanted}\" is not the sys_id of an existing {target} record. Pass the record's sys_id (look it up with SN-Query-Table), not its name or display value"
             )
         };
         if !lookup_safe(wanted) {

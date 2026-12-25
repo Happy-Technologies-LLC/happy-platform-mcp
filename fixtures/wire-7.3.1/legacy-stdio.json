@@ -1,0 +1,285 @@
+{
+  "source": "happy-platform-mcp 7.3.1, stdio, HAPPY_MCP_DOCS_ONLY=true",
+  "sessions": [
+    {
+      "protocolVersion": "2024-11-05",
+      "requests": [
+        {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {
+              "name": "t",
+              "version": "1"
+            }
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "resources/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 4,
+          "method": "resources/read",
+          "params": {
+            "uri": "skill://servicenow-docs-mcp/SKILL.md"
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 5,
+          "method": "skills/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "method": "skills/get",
+          "params": {
+            "uri": "skill://servicenow-docs-mcp/SKILL.md"
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "method": "skills/get",
+          "params": {
+            "uri": "skill://no-such-skill/SKILL.md"
+          }
+        }
+      ],
+      "responses": [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"resources\":{},\"tools\":{}},\"serverInfo\":{\"name\":\"happy-platform-mcp\",\"version\":\"7.3.1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"SN-Register-Instance\",\"description\":\"Register non-secret ServiceNow instance metadata using credentials already stored by the local CLI.\",\"inputSchema\":{\"additionalProperties\":false,\"oneOf\":[{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"basic\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"username\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"client_credentials\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"clientId\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"password\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"username\",\"clientId\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"authorizeUrl\":{\"description\":\"Optional OAuth authorization endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"callbackPath\":{\"description\":\"Optional local authorization callback path.\",\"maxLength\":4096,\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"authorization_code\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"redirectPort\":{\"description\":\"Optional local authorization callback port.\",\"maximum\":65535,\"minimum\":0,\"type\":\"integer\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"clientId\"],\"type\":\"object\"}],\"properties\":{\"authType\":{\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"authorizeUrl\":{\"description\":\"Optional OAuth authorization endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"callbackPath\":{\"description\":\"Optional local authorization callback path.\",\"maxLength\":4096,\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"redirectPort\":{\"description\":\"Optional local authorization callback port.\",\"maximum\":65535,\"minimum\":0,\"type\":\"integer\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"type\":\"object\"},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Families\",\"description\":\"List available ServiceNow documentation families/releases from the official ServiceNowDocs GitHub repository.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}},{\"name\":\"SN-Docs-Status\",\"description\":\"Show local ServiceNow docs cache, FTS index, and optional vector index status.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Sync\",\"description\":\"Download and index a ServiceNowDocs family into the local SQLite FTS cache.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"family\":{\"type\":\"string\",\"description\":\"Docs family listed by SN-Docs-Families, such as australia. Defaults to australia.\"},\"branch\":{\"type\":\"string\",\"description\":\"Optional branch assertion. Must equal the ref approved for the family by the ServiceNowDocs main/llms.txt index; any other value is rejected.\"}}},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}},{\"name\":\"SN-Docs-Search\",\"description\":\"Search locally synced ServiceNow documentation using SQLite FTS, with optional vector search when enabled.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query.\"},\"family\":{\"type\":\"string\",\"description\":\"Optional docs family filter. Defaults to australia.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum results to return.\",\"default\":10}},\"required\":[\"query\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Get\",\"description\":\"Retrieve a ServiceNow documentation markdown document by family and path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"family\":{\"type\":\"string\",\"description\":\"Docs family listed by SN-Docs-Families, such as australia. Defaults to australia.\"},\"path\":{\"type\":\"string\",\"description\":\"Relative .md path inside the family branch, such as markdown/<publication>/index.md. No \\\"..\\\", percent-encoding, query, fragment or absolute URLs.\"}},\"required\":[\"path\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"resources\":[{\"uri\":\"servicenow://instance\",\"name\":\"ServiceNow Instance Info\",\"description\":\"Information about the connected ServiceNow instance\",\"mimeType\":\"application/json\"},{\"uri\":\"servicenow://tables/all\",\"name\":\"All ServiceNow Tables\",\"description\":\"Complete list of available ServiceNow tables with metadata\",\"mimeType\":\"application/json\"}]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"Unknown resource: skill://servicenow-docs-mcp/SKILL.md\",\"data\":{\"uri\":\"skill://servicenow-docs-mcp/SKILL.md\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32601,\"message\":\"skills/list\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32601,\"message\":\"skills/get\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"skills/get\"}}"
+      ]
+    },
+    {
+      "protocolVersion": "2025-03-26",
+      "requests": [
+        {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {
+              "name": "t",
+              "version": "1"
+            }
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "resources/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 4,
+          "method": "resources/read",
+          "params": {
+            "uri": "skill://servicenow-docs-mcp/SKILL.md"
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 5,
+          "method": "skills/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "method": "skills/get",
+          "params": {
+            "uri": "skill://servicenow-docs-mcp/SKILL.md"
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "method": "skills/get",
+          "params": {
+            "uri": "skill://no-such-skill/SKILL.md"
+          }
+        }
+      ],
+      "responses": [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"resources\":{},\"tools\":{}},\"serverInfo\":{\"name\":\"happy-platform-mcp\",\"version\":\"7.3.1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"SN-Register-Instance\",\"description\":\"Register non-secret ServiceNow instance metadata using credentials already stored by the local CLI.\",\"inputSchema\":{\"additionalProperties\":false,\"oneOf\":[{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"basic\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"username\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"client_credentials\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"clientId\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"password\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"username\",\"clientId\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"authorizeUrl\":{\"description\":\"Optional OAuth authorization endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"callbackPath\":{\"description\":\"Optional local authorization callback path.\",\"maxLength\":4096,\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"authorization_code\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"redirectPort\":{\"description\":\"Optional local authorization callback port.\",\"maximum\":65535,\"minimum\":0,\"type\":\"integer\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"clientId\"],\"type\":\"object\"}],\"properties\":{\"authType\":{\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"authorizeUrl\":{\"description\":\"Optional OAuth authorization endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"callbackPath\":{\"description\":\"Optional local authorization callback path.\",\"maxLength\":4096,\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"redirectPort\":{\"description\":\"Optional local authorization callback port.\",\"maximum\":65535,\"minimum\":0,\"type\":\"integer\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"type\":\"object\"},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Families\",\"description\":\"List available ServiceNow documentation families/releases from the official ServiceNowDocs GitHub repository.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}},{\"name\":\"SN-Docs-Status\",\"description\":\"Show local ServiceNow docs cache, FTS index, and optional vector index status.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Sync\",\"description\":\"Download and index a ServiceNowDocs family into the local SQLite FTS cache.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"family\":{\"type\":\"string\",\"description\":\"Docs family listed by SN-Docs-Families, such as australia. Defaults to australia.\"},\"branch\":{\"type\":\"string\",\"description\":\"Optional branch assertion. Must equal the ref approved for the family by the ServiceNowDocs main/llms.txt index; any other value is rejected.\"}}},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}},{\"name\":\"SN-Docs-Search\",\"description\":\"Search locally synced ServiceNow documentation using SQLite FTS, with optional vector search when enabled.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query.\"},\"family\":{\"type\":\"string\",\"description\":\"Optional docs family filter. Defaults to australia.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum results to return.\",\"default\":10}},\"required\":[\"query\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Get\",\"description\":\"Retrieve a ServiceNow documentation markdown document by family and path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"family\":{\"type\":\"string\",\"description\":\"Docs family listed by SN-Docs-Families, such as australia. Defaults to australia.\"},\"path\":{\"type\":\"string\",\"description\":\"Relative .md path inside the family branch, such as markdown/<publication>/index.md. No \\\"..\\\", percent-encoding, query, fragment or absolute URLs.\"}},\"required\":[\"path\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"resources\":[{\"uri\":\"servicenow://instance\",\"name\":\"ServiceNow Instance Info\",\"description\":\"Information about the connected ServiceNow instance\",\"mimeType\":\"application/json\"},{\"uri\":\"servicenow://tables/all\",\"name\":\"All ServiceNow Tables\",\"description\":\"Complete list of available ServiceNow tables with metadata\",\"mimeType\":\"application/json\"}]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"Unknown resource: skill://servicenow-docs-mcp/SKILL.md\",\"data\":{\"uri\":\"skill://servicenow-docs-mcp/SKILL.md\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32601,\"message\":\"skills/list\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32601,\"message\":\"skills/get\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"skills/get\"}}"
+      ]
+    },
+    {
+      "protocolVersion": "2025-06-18",
+      "requests": [
+        {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {
+              "name": "t",
+              "version": "1"
+            }
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "resources/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 4,
+          "method": "resources/read",
+          "params": {
+            "uri": "skill://servicenow-docs-mcp/SKILL.md"
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 5,
+          "method": "skills/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "method": "skills/get",
+          "params": {
+            "uri": "skill://servicenow-docs-mcp/SKILL.md"
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "method": "skills/get",
+          "params": {
+            "uri": "skill://no-such-skill/SKILL.md"
+          }
+        }
+      ],
+      "responses": [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"resources\":{},\"tools\":{}},\"serverInfo\":{\"name\":\"happy-platform-mcp\",\"version\":\"7.3.1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"SN-Register-Instance\",\"description\":\"Register non-secret ServiceNow instance metadata using credentials already stored by the local CLI.\",\"inputSchema\":{\"additionalProperties\":false,\"oneOf\":[{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"basic\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"username\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"client_credentials\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"clientId\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"password\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"username\",\"clientId\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"authorizeUrl\":{\"description\":\"Optional OAuth authorization endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"callbackPath\":{\"description\":\"Optional local authorization callback path.\",\"maxLength\":4096,\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"authorization_code\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"redirectPort\":{\"description\":\"Optional local authorization callback port.\",\"maximum\":65535,\"minimum\":0,\"type\":\"integer\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"clientId\"],\"type\":\"object\"}],\"properties\":{\"authType\":{\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"authorizeUrl\":{\"description\":\"Optional OAuth authorization endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"callbackPath\":{\"description\":\"Optional local authorization callback path.\",\"maxLength\":4096,\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"redirectPort\":{\"description\":\"Optional local authorization callback port.\",\"maximum\":65535,\"minimum\":0,\"type\":\"integer\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"type\":\"object\"},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Families\",\"description\":\"List available ServiceNow documentation families/releases from the official ServiceNowDocs GitHub repository.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}},{\"name\":\"SN-Docs-Status\",\"description\":\"Show local ServiceNow docs cache, FTS index, and optional vector index status.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Sync\",\"description\":\"Download and index a ServiceNowDocs family into the local SQLite FTS cache.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"family\":{\"type\":\"string\",\"description\":\"Docs family listed by SN-Docs-Families, such as australia. Defaults to australia.\"},\"branch\":{\"type\":\"string\",\"description\":\"Optional branch assertion. Must equal the ref approved for the family by the ServiceNowDocs main/llms.txt index; any other value is rejected.\"}}},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}},{\"name\":\"SN-Docs-Search\",\"description\":\"Search locally synced ServiceNow documentation using SQLite FTS, with optional vector search when enabled.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query.\"},\"family\":{\"type\":\"string\",\"description\":\"Optional docs family filter. Defaults to australia.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum results to return.\",\"default\":10}},\"required\":[\"query\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Get\",\"description\":\"Retrieve a ServiceNow documentation markdown document by family and path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"family\":{\"type\":\"string\",\"description\":\"Docs family listed by SN-Docs-Families, such as australia. Defaults to australia.\"},\"path\":{\"type\":\"string\",\"description\":\"Relative .md path inside the family branch, such as markdown/<publication>/index.md. No \\\"..\\\", percent-encoding, query, fragment or absolute URLs.\"}},\"required\":[\"path\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"resources\":[{\"uri\":\"servicenow://instance\",\"name\":\"ServiceNow Instance Info\",\"description\":\"Information about the connected ServiceNow instance\",\"mimeType\":\"application/json\"},{\"uri\":\"servicenow://tables/all\",\"name\":\"All ServiceNow Tables\",\"description\":\"Complete list of available ServiceNow tables with metadata\",\"mimeType\":\"application/json\"}]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"Unknown resource: skill://servicenow-docs-mcp/SKILL.md\",\"data\":{\"uri\":\"skill://servicenow-docs-mcp/SKILL.md\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32601,\"message\":\"skills/list\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32601,\"message\":\"skills/get\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"skills/get\"}}"
+      ]
+    },
+    {
+      "protocolVersion": "2025-11-25",
+      "requests": [
+        {
+          "jsonrpc": "2.0",
+          "id": 1,
+          "method": "initialize",
+          "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {
+              "name": "t",
+              "version": "1"
+            }
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "method": "notifications/initialized"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "method": "tools/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 3,
+          "method": "resources/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 4,
+          "method": "resources/read",
+          "params": {
+            "uri": "skill://servicenow-docs-mcp/SKILL.md"
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 5,
+          "method": "skills/list"
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 6,
+          "method": "skills/get",
+          "params": {
+            "uri": "skill://servicenow-docs-mcp/SKILL.md"
+          }
+        },
+        {
+          "jsonrpc": "2.0",
+          "id": 7,
+          "method": "skills/get",
+          "params": {
+            "uri": "skill://no-such-skill/SKILL.md"
+          }
+        }
+      ],
+      "responses": [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"resources\":{},\"tools\":{}},\"serverInfo\":{\"name\":\"happy-platform-mcp\",\"version\":\"7.3.1\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"SN-Register-Instance\",\"description\":\"Register non-secret ServiceNow instance metadata using credentials already stored by the local CLI.\",\"inputSchema\":{\"additionalProperties\":false,\"oneOf\":[{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"basic\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"username\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"client_credentials\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"clientId\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"password\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"username\",\"clientId\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"authType\":{\"const\":\"oauth\",\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"authorizeUrl\":{\"description\":\"Optional OAuth authorization endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"callbackPath\":{\"description\":\"Optional local authorization callback path.\",\"maxLength\":4096,\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"const\":\"authorization_code\",\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"redirectPort\":{\"description\":\"Optional local authorization callback port.\",\"maximum\":65535,\"minimum\":0,\"type\":\"integer\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"}},\"required\":[\"name\",\"url\",\"authType\",\"grantType\",\"clientId\"],\"type\":\"object\"}],\"properties\":{\"authType\":{\"description\":\"Authentication type. Defaults to basic.\",\"enum\":[\"basic\",\"oauth\"],\"type\":\"string\"},\"authorizeUrl\":{\"description\":\"Optional OAuth authorization endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"callbackPath\":{\"description\":\"Optional local authorization callback path.\",\"maxLength\":4096,\"type\":\"string\"},\"clientId\":{\"description\":\"OAuth client identifier.\",\"type\":\"string\"},\"description\":{\"description\":\"Optional human-readable description.\",\"type\":\"string\"},\"grantType\":{\"description\":\"OAuth grant type.\",\"enum\":[\"client_credentials\",\"password\",\"authorization_code\"],\"type\":\"string\"},\"makeDefault\":{\"description\":\"Make this instance the default after registration.\",\"type\":\"boolean\"},\"name\":{\"description\":\"Unique local instance name (for example, dev or prod).\",\"type\":\"string\"},\"redirectPort\":{\"description\":\"Optional local authorization callback port.\",\"maximum\":65535,\"minimum\":0,\"type\":\"integer\"},\"scope\":{\"description\":\"Optional OAuth scope.\",\"type\":\"string\"},\"tokenUrl\":{\"description\":\"Optional OAuth token endpoint.\",\"maxLength\":4096,\"type\":\"string\"},\"url\":{\"description\":\"HTTPS ServiceNow instance URL.\",\"maxLength\":4096,\"type\":\"string\"},\"username\":{\"description\":\"Basic-auth or OAuth password-grant username.\",\"type\":\"string\"}},\"type\":\"object\"},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Families\",\"description\":\"List available ServiceNow documentation families/releases from the official ServiceNowDocs GitHub repository.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}},{\"name\":\"SN-Docs-Status\",\"description\":\"Show local ServiceNow docs cache, FTS index, and optional vector index status.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Sync\",\"description\":\"Download and index a ServiceNowDocs family into the local SQLite FTS cache.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"family\":{\"type\":\"string\",\"description\":\"Docs family listed by SN-Docs-Families, such as australia. Defaults to australia.\"},\"branch\":{\"type\":\"string\",\"description\":\"Optional branch assertion. Must equal the ref approved for the family by the ServiceNowDocs main/llms.txt index; any other value is rejected.\"}}},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}},{\"name\":\"SN-Docs-Search\",\"description\":\"Search locally synced ServiceNow documentation using SQLite FTS, with optional vector search when enabled.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query.\"},\"family\":{\"type\":\"string\",\"description\":\"Optional docs family filter. Defaults to australia.\"},\"limit\":{\"type\":\"number\",\"description\":\"Maximum results to return.\",\"default\":10}},\"required\":[\"query\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"SN-Docs-Get\",\"description\":\"Retrieve a ServiceNow documentation markdown document by family and path.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"family\":{\"type\":\"string\",\"description\":\"Docs family listed by SN-Docs-Families, such as australia. Defaults to australia.\"},\"path\":{\"type\":\"string\",\"description\":\"Relative .md path inside the family branch, such as markdown/<publication>/index.md. No \\\"..\\\", percent-encoding, query, fragment or absolute URLs.\"}},\"required\":[\"path\"]},\"annotations\":{\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":true}}]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"resources\":[{\"uri\":\"servicenow://instance\",\"name\":\"ServiceNow Instance Info\",\"description\":\"Information about the connected ServiceNow instance\",\"mimeType\":\"application/json\"},{\"uri\":\"servicenow://tables/all\",\"name\":\"All ServiceNow Tables\",\"description\":\"Complete list of available ServiceNow tables with metadata\",\"mimeType\":\"application/json\"}]}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"error\":{\"code\":-32602,\"message\":\"Unknown resource: skill://servicenow-docs-mcp/SKILL.md\",\"data\":{\"uri\":\"skill://servicenow-docs-mcp/SKILL.md\"}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32601,\"message\":\"skills/list\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32601,\"message\":\"skills/get\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32601,\"message\":\"skills/get\"}}"
+      ]
+    }
+  ]
+}

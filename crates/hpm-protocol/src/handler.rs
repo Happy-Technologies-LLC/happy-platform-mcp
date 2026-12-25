@@ -1,10 +1,12 @@
 //! rmcp `ServerHandler` shared by every transport: admission, then the dispatcher.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::http::request::Parts;
 use hpm_tools::dispatcher::Dispatcher;
+use hpm_tools::skills::{BundledSkill, SkillContent, SkillFile};
 use hpm_types::BoxFut;
 use hpm_types::context::{
     AdmissionInput, DeploymentMode, Principal, ProgressSink, ProtocolVersion, TransportKind,
@@ -20,11 +22,13 @@ use hpm_types::registry::RegistryStore;
 use hpm_types::tool::{ToolDescriptor, ToolError};
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
-    DiscoverResult, Implementation, InitializeResult, JsonObject, ListPromptsRequestMethod,
-    ListPromptsResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ProgressToken, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig,
-    SubscriptionFilter, Tool, ToolAnnotations,
+    DiscoverResult, GetSkillRequestMethod, GetSkillRequestParams, GetSkillResult, Implementation,
+    InitializeRequestParams, InitializeResult, JsonObject, ListPromptsRequestMethod,
+    ListPromptsResult, ListResourcesResult, ListSkillsRequestMethod, ListSkillsResult,
+    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, ProgressToken,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig, Skill, SkillFrontmatter, SkillResource,
+    SkillResources, SubscriptionFilter, Tool, ToolAnnotations,
 };
 use rmcp::service::{NotificationContext, Peer, RequestContext, SubscriptionContext};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
@@ -49,12 +53,26 @@ struct Inner {
     continuations: Arc<dyn ContinuationStore>,
     registry: Option<Arc<dyn RegistryStore>>,
     list_changes: Option<Arc<dyn ListChangeSource>>,
+    /// The wire entries of `dispatcher.skills()`, in its order.
+    skills: Vec<Skill>,
+}
+
+/// Set by `initialize`, which only protocol versions before `2026-07-28` have:
+/// such a session never sees the skills extension. A clone is a new session.
+#[derive(Default)]
+struct LegacySession(AtomicBool);
+
+impl Clone for LegacySession {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 /// Cheap to clone: Streamable HTTP builds one per session from a factory.
 #[derive(Clone)]
 pub struct McpHandler {
     inner: Arc<Inner>,
+    legacy: LegacySession,
     /// Identity verified when a legacy SSE session was opened. The SSE adapter has
     /// no per-message `Parts`; every message on the session inherits it.
     session_identity: Option<VerifiedHttpIdentity>,
@@ -106,8 +124,16 @@ impl McpHandlerBuilder {
     }
 
     pub fn build(self) -> McpHandler {
+        let skills = self
+            .dispatcher
+            .skills()
+            .iter()
+            .map(|s| skill_entry(s))
+            .collect();
         McpHandler {
+            legacy: LegacySession::default(),
             inner: Arc::new(Inner {
+                skills,
                 root: self.root,
                 dispatcher: self.dispatcher,
                 continuations: self
@@ -149,6 +175,7 @@ impl McpHandler {
     ) -> Self {
         Self {
             inner: self.inner.clone(),
+            legacy: LegacySession::default(),
             session_identity: Some(identity),
             session_closed: Some(closed),
             charges: Some(charges),
@@ -186,6 +213,26 @@ impl McpHandler {
     fn admit(
         &self,
         context: &RequestContext<RoleServer>,
+        instance: Option<&Value>,
+        cancel: CancellationToken,
+    ) -> Result<hpm_types::context::RequestContext, ErrorData> {
+        self.admit_in(context, self.inner.registry.as_deref(), instance, cancel)
+    }
+
+    /// Step 0 of a skill request. Bundled text belongs to no instance, so none is
+    /// resolved: the caller's default is neither authorized against nor audited.
+    fn admit_bundled(
+        &self,
+        context: &RequestContext<RoleServer>,
+        cancel: CancellationToken,
+    ) -> Result<hpm_types::context::RequestContext, ErrorData> {
+        self.admit_in(context, None, None, cancel)
+    }
+
+    fn admit_in(
+        &self,
+        context: &RequestContext<RoleServer>,
+        registry: Option<&dyn RegistryStore>,
         instance: Option<&Value>,
         cancel: CancellationToken,
     ) -> Result<hpm_types::context::RequestContext, ErrorData> {
@@ -238,7 +285,7 @@ impl McpHandler {
             (None, TransportKind::Stdio) => Some(Principal::LocalOperator),
             (None, _) => None,
         };
-        if let (Some(registry), Some(principal)) = (&inner.registry, principal) {
+        if let (Some(registry), Some(principal)) = (registry, principal) {
             match registry
                 .snapshot_for(&principal)
                 .resolve_requested(instance)
@@ -409,10 +456,81 @@ async fn push_list_changes(
     }
 }
 
+/// Skills are a `2026-07-28` feature here: earlier versions keep the 7.3.1 wire.
+fn skills_era(context: &RequestContext<RoleServer>) -> bool {
+    context
+        .protocol_version()
+        .is_some_and(|v| v.as_str() >= rmcp::model::ProtocolVersion::V_2026_07_28.as_str())
+}
+
+/// The `skills/list` and `skills/get` entry of one bundled skill. Digests and
+/// sizes are of the embedded bytes `resources/read` returns.
+fn skill_entry(skill: &BundledSkill) -> Skill {
+    let mut extra = skill.frontmatter.clone();
+    extra.remove("name");
+    let description = match extra.remove("description") {
+        Some(Value::String(text)) => text,
+        // Refused by scripts/sync-skills.mjs.
+        _ => String::new(),
+    };
+    let mut frontmatter = SkillFrontmatter::new(skill.name.clone(), description);
+    frontmatter.extra = extra;
+    let files = skill
+        .files
+        .iter()
+        .map(|f| SkillResource::new(f.uri.clone(), f.digest.clone(), f.bytes.len() as u64))
+        .collect();
+    Skill::new(
+        format!("skill://{}/SKILL.md", skill.name),
+        frontmatter,
+        SkillResources::Files(files),
+    )
+}
+
+impl McpHandler {
+    /// `resources/read` of one bundled skill file.
+    async fn read_skill(
+        &self,
+        file: &'static SkillFile,
+        ctx: hpm_types::context::RequestContext,
+        context: &RequestContext<RoleServer>,
+        cancel: &CancellationToken,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let _permit = until_cancelled(
+            self.session_closed.as_ref(),
+            context,
+            cancel,
+            self.inner.dispatcher.read_skill_file(&ctx, file),
+        )
+        .await
+        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        let uri = file.uri.clone();
+        let mime_type = Some(file.mime_type.to_owned());
+        let contents = match &file.content {
+            SkillContent::Text(text) => ResourceContents::TextResourceContents {
+                uri,
+                mime_type,
+                text: (*text).to_owned(),
+                meta: None,
+            },
+            SkillContent::Blob(blob) => ResourceContents::BlobResourceContents {
+                uri,
+                mime_type,
+                blob: blob.clone(),
+                meta: None,
+            },
+        };
+        let mut result = ReadResourceResult::new(vec![contents]);
+        result.ttl_ms = Some(LIST_TTL_MS);
+        result.cache_scope = Some(self.cache_scope());
+        Ok(result.into())
+    }
+}
+
 impl ServerHandler for McpHandler {
     fn get_info(&self) -> ServerConfig {
         // C9: tools and resources; no logging/prompts/sampling/roots.
-        let capabilities = if self.inner.list_changes.is_some() {
+        let mut capabilities = if self.inner.list_changes.is_some() {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_tool_list_changed()
@@ -425,8 +543,25 @@ impl ServerHandler for McpHandler {
                 .enable_resources()
                 .build()
         };
+        if !self.inner.skills.is_empty() && !self.legacy.0.load(Ordering::Relaxed) {
+            capabilities.extensions = ServerCapabilities::builder()
+                .enable_skills()
+                .build()
+                .extensions;
+        }
         InitializeResult::new(capabilities)
             .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, ErrorData> {
+        self.legacy.0.store(true, Ordering::Relaxed);
+        // The rest is rmcp's default `initialize`.
+        context.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
     }
 
     /// PS-2: only the two list-changed categories, and only when a
@@ -485,15 +620,71 @@ impl ServerHandler for McpHandler {
 
     async fn discover(
         &self,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<DiscoverResult, ErrorData> {
-        // C4: discovery is static per listener.
-        Ok(DiscoverResult::from_server_info(
-            self.supported_protocol_versions().into_owned(),
-            self.get_info(),
+        // C4: discovery is static per listener and protocol era.
+        let mut info = self.get_info();
+        if !skills_era(&context) {
+            info.capabilities.extensions = None;
+        }
+        Ok(
+            DiscoverResult::from_server_info(self.supported_protocol_versions().into_owned(), info)
+                .with_ttl_ms(LIST_TTL_MS)
+                .with_cache_scope(self.cache_scope()),
         )
-        .with_ttl_ms(LIST_TTL_MS)
-        .with_cache_scope(self.cache_scope()))
+    }
+
+    /// A per-caller filter like `list_resources`, failing closed on admission.
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        if !skills_era(&context) {
+            return Err(ErrorData::method_not_found::<ListSkillsRequestMethod>());
+        }
+        let ctx = self.admit_bundled(&context, CancellationToken::new())?;
+        let dispatcher = &self.inner.dispatcher;
+        let mut skills = Vec::with_capacity(self.inner.skills.len());
+        for (skill, entry) in dispatcher.skills().iter().zip(&self.inner.skills) {
+            if dispatcher.skill_visible(&ctx, skill).await {
+                skills.push(entry.clone());
+            }
+        }
+        let mut result = ListSkillsResult::with_all_items(skills);
+        result.ttl_ms = Some(LIST_TTL_MS);
+        result.cache_scope = Some(self.cache_scope());
+        Ok(result)
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        if !skills_era(&context) {
+            return Err(ErrorData::method_not_found::<GetSkillRequestMethod>());
+        }
+        let ctx = self.admit_bundled(&context, CancellationToken::new())?;
+        let dispatcher = &self.inner.dispatcher;
+        let found = dispatcher
+            .skills()
+            .iter()
+            .zip(&self.inner.skills)
+            .find(|(_, entry)| entry.uri == request.uri);
+        if let Some((skill, entry)) = found
+            && dispatcher.skill_visible(&ctx, skill).await
+        {
+            let mut result = GetSkillResult::new(entry.clone());
+            result.ttl_ms = Some(LIST_TTL_MS);
+            result.cache_scope = Some(self.cache_scope());
+            return Ok(result);
+        }
+        // One answer for unknown and not visible.
+        Err(ErrorData::invalid_params(
+            format!("Unknown skill: {}", request.uri),
+            Some(json!({ "uri": request.uri })),
+        ))
     }
 
     async fn list_tools(
@@ -576,14 +767,22 @@ impl ServerHandler for McpHandler {
         // runs the embedder's dispatcher and can last as long as a tool.
         let _charge = self.take_charge(&context);
         let cancel = CancellationToken::new();
-        let ctx = self.admit(&context, None, cancel.clone())?;
-        let Some(res) = self
+        let res = self
             .inner
             .dispatcher
             .resources()
             .iter()
-            .find(|r| r.uri == request.uri)
-        else {
+            .find(|r| r.uri == request.uri);
+        if res.is_none()
+            && skills_era(&context)
+            && let Some(file) = self.inner.dispatcher.skill_file(&request.uri)
+        {
+            let ctx = self.admit_bundled(&context, cancel.clone())?;
+            return self.read_skill(file, ctx, &context, &cancel).await;
+        }
+        // Before the unknown-URI answer: a failed admission wins over it.
+        let ctx = self.admit(&context, None, cancel.clone())?;
+        let Some(res) = res else {
             // Owner decision (SEP-2164), every era: unknown URI is -32602 + data.uri.
             return Err(ErrorData::invalid_params(
                 format!("Unknown resource: {}", request.uri),

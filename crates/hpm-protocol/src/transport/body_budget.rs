@@ -132,8 +132,8 @@ fn retained_cost(len: usize, nodes: usize) -> usize {
 ///
 /// - `ping`, `initialize`, `server/discover`: answered by the engine or from static
 ///   data, without awaiting anything.
-/// - `tools/list`, `resources/list`: a per-caller filter over the registry; they do
-///   not run the tools or read the resources.
+/// - `tools/list`, `resources/list`, `skills/list`, `skills/get`: a per-caller
+///   filter over the registry; they do not run the tools or read the resources.
 /// - `prompts/list`, `resources/templates/list`: no prompts or templates exist;
 ///   the answer is a constant.
 /// - `subscriptions/listen`: lives as long as the stream does, by design. Its
@@ -148,6 +148,8 @@ pub(crate) fn is_short_method(method: Option<&str>) -> bool {
                 | "server/discover"
                 | "tools/list"
                 | "resources/list"
+                | "skills/list"
+                | "skills/get"
                 | "prompts/list"
                 | "resources/templates/list"
                 | "subscriptions/listen"
@@ -1100,6 +1102,8 @@ mod tests {
             "server/discover",
             "tools/list",
             "resources/list",
+            "skills/list",
+            "skills/get",
             "prompts/list",
             "resources/templates/list",
             "subscriptions/listen",

@@ -367,10 +367,10 @@
       "table_escalation": null,
       "side_effect": "instance-data",
       "output_class": "record-data",
-      "output_justification": "echoes updated change_request fields / caller text",
+      "output_justification": "echoes change_request approval/state and caller text",
       "dp_output_class": "records",
       "retry": "conditional",
-      "retry_condition": "approval PUT sets absolute field values, so a repeat is value-idempotent, but business rules/notifications/work-notes fire again and state guards may reject; retry only after a read-back (Get-Record) shows the target state NOT applied",
+      "retry_condition": "the approvals PATCH only acts on the caller's approvals in state requested, so a repeat after success is rejected; retry only after a read-back shows the caller's sysapproval_approver record is still requested",
       "annotation_hints": {
         "readOnlyHint": false,
         "destructiveHint": true,
