@@ -58,6 +58,7 @@ jobs:
           name: supply-chain-sbom
           path: sbom/*.cdx.json
           if-no-files-found: error
+          retention-days: 3
 
   sign:
     name: sign
@@ -159,6 +160,7 @@ jobs:
             dist-out/SHA256SUMS.sigstore.json
             dist-out/*.cdx.json
           if-no-files-found: error
+          retention-days: 3
       - name: Attach to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
