@@ -68,6 +68,7 @@ jobs:
         with:
           name: security-audit
           path: audit.json
+          retention-days: 3
 
   auto-patch:
     needs: check-security-update

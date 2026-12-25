@@ -288,6 +288,11 @@ my $win_verify = q{      - name: Verify Authenticode signatures in the Windows z
 };
 p('windows verify step', 1, sub { $y =~ s{      - id: cargo-dist\n        name: Post-build\n}{$win_verify} });
 
+# 15. Every run artifact gets its own limit (dist has no setting for it). 3 days covers a release run
+#     and its re-runs, and lets the org retention setting rise for run and check history without
+#     keeping these files that long.
+p('artifact retention', 5, sub { $y =~ s{(uses: actions/upload-artifact\@[0-9a-f]{40}\n        with:\n)}{$1          retention-days: 3\n}g });
+
 open my $out, '>', $f or die $!; print $out $y; close $out;
 PERL
 
