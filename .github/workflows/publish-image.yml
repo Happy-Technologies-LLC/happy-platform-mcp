@@ -45,6 +45,8 @@ jobs:
       attestations: write
     env:
       PLAN: ${{ inputs.plan }}
+      # The build record artifact takes the repository default retention, so it is not uploaded.
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
