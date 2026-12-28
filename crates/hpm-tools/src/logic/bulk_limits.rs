@@ -405,7 +405,7 @@ pub fn validate_upsert_input(args: &Value) -> Result<UpsertInput<'_>> {
             }
         }
         // ServiceNow matches text keys without regard to case or trailing
-        // spaces, so "ClevelandAI" and "clevelandai " identify the same record.
+        // spaces, so "AcmeCorp" and "acmecorp " identify the same record.
         let folded: Vec<String> = key.iter().map(|t| t.trim().to_lowercase()).collect();
         if let Some(first) = seen.insert(folded, i) {
             return fail(format!(
