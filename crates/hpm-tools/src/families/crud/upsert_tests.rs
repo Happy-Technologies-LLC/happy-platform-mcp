@@ -794,8 +794,8 @@ async fn manifest_keys_that_differ_only_by_case_or_trailing_spaces_are_duplicate
     let done = run(
         &fake,
         args(json!([
-            {"name": "ClevelandAI", "operation": "read"},
-            {"name": "clevelandai ", "operation": "READ"}
+            {"name": "AcmeCorp", "operation": "read"},
+            {"name": "acmecorp ", "operation": "READ"}
         ])),
     )
     .await;
